@@ -80,12 +80,12 @@ fn a_claim_on_a_turn_joining_segments_enrols_nobody() {
 }
 ```
 
-  - `a_yes_after_a_turn_joining_segments_creates_nobody`: a provisional (not
-    mature) Jack exists from an earlier session; in a new session a
-    multi-segment turn with Jack's embedding and no claim is observed, then a
-    single-segment `"yes"` turn with no embedding. Assert the first identity
-    has `question == None`, and after the yes the number of people and
-    `fixture.signature_count()` are unchanged.
+  - `a_yes_after_a_turn_joining_segments_creates_nobody`: a mature Jack exists
+    from an earlier session; in a new session a multi-segment turn with no
+    claim and a voice in Jack's possible range (about 0.7 against him, not
+    confident) is observed, then a single-segment `"yes"` turn with no
+    embedding. Assert the first identity has `question == None`, and after the
+    yes the number of people and `fixture.signature_count()` are unchanged.
   - `a_turn_joining_segments_is_still_identified`: a mature Jack; a
     multi-segment turn with `Some("Chris")` as claim and Jack's embedding.
     Assert `person_of(&identity) == Some(jack)`, `identity.label.confirmed`,
@@ -207,19 +207,24 @@ processed, speech or not). At a turn's first speech start
 (`!turn.speechStarted`), the turn is marked with
 `markPlaybackOverlap(atMilliseconds:)` when that count is at most the lead in
 windows: the speech-start threshold in whole 100 ms windows, rounded up, plus
-the pre-roll in windows, plus one for window alignment. With a 200 ms
-threshold and the 300 ms pre-roll that is 6 windows. The pre-roll length
-becomes one public constant in `VoiceSidecarCore`
-(`turnAudioPreRollMilliseconds = 300`) that `TurnAudioProcessor`'s default
-(`4_800` samples) is derived from. The count starts as "no playback seen",
+the pre-roll in windows, plus the 1,000 ms capture buffering allowance in
+windows, which also covers window alignment. A window is counted when it is
+processed, and a window captured while playback was active can be processed
+after it ended. With a 200 ms threshold and the 300 ms pre-roll that is
+2 + 3 + 10 = 15 windows. The pre-roll length becomes one public constant in
+`VoiceSidecarCore` (`turnAudioPreRollMilliseconds = 300`) that
+`TurnAudioProcessor`'s default (`4_800` samples) is derived from, and the
+allowance another (`captureBufferingAllowanceMilliseconds = 1_000`), which the
+turn end's next-turn start also uses. The count starts as "no playback seen",
 survives a turn end (the reply's tail belongs to the next turn's lead), and is
 cleared by a capture discontinuity.
 
 - [ ] **Step 1: Write failing tests** in `SidecarSessionTests.swift`, modelled on `overlapThatOvertakesTwoTurnEndsStillMarksItsTurn` and its helpers, each in a version 2 session with a 200 ms speech-start threshold, asserting the turn audio frame's playback flag:
-  - `playbackInThePreRollMarksTheTurn`: one non-speech window with playback active, playback ends, two non-speech windows, speech start, final, turn end with samples → flag set.
-  - `playbackLongBeforeTheTurnDoesNotMarkIt`: the same with seven non-speech windows after playback ends → flag clear.
+  - `playbackInThePreRollMarksTheTurn`: one non-speech window with playback active, playback ends, then 2 or 15 non-speech windows at a 200 ms threshold, or 16 at 250 ms, speech start, final, turn end with samples → flag set.
+  - `playbackLongBeforeTheTurnDoesNotMarkIt`: the same with 16 non-speech windows at 200 ms, or 17 at 250 ms, after playback ends → flag clear.
   - `playbackBeforeACaptureDiscontinuityDoesNotMarkTheNextTurn`: playback window, discontinuity, speech start within the lead → flag clear.
-  - `aSecondSpeechStartInTheTurnDoesNotUseThePreRollRule`: a turn whose first speech start is clean, then a pause without playback and a second speech start → flag clear (the existing pause rule is unchanged).
+  - `playbackInTheLeadMarksTheNextTurnAcrossATurnEnd` and `playbackBeforeTheLeadDoesNotMarkTheNextTurnAcrossATurnEnd`: a reply in a turn's closing silence that stops before that turn's end reaches the session, then the next turn 15 or 16 windows after the reply's last window → the next turn's flag set, then clear.
+  - `aSecondSpeechStartInTheTurnDoesNotMarkTheNextTurnThroughThePreRollRule`: a turn marked by overlap during its speech, then a second speech start right after the playback window, after the next turn's audio can begin → the next turn's flag clear (the rule applies only to a turn's first speech start).
 - [ ] **Step 2: Run them and see the first fail**: `xcrun swift test --package-path platform/macos/voice-sidecar --filter SidecarSessionTests`
 - [ ] **Step 3: Implement the count and the mark.**
 - [ ] **Step 4: Correct the two documents.** `docs/voice-sidecar-protocol.md`: the flag is also set when playback was active in the lead before the turn's first speech start (threshold, pre-roll, one window), and the sentence "those samples are not sent" becomes true only for playback earlier than that lead. `docs/HUMAN-CHECKLIST.md`: replace "The silence before the turn and the companion's reply are not in it" with what is true: silence before the lead is not in it, and a reply that plays inside the lead or in a pause inside the turn is in it and sets the playback flag.
@@ -230,3 +235,9 @@ cleared by a capture discontinuity.
 git add platform/macos/voice-sidecar docs/voice-sidecar-protocol.md docs/HUMAN-CHECKLIST.md
 git commit -m "fix(sidecar): mark a turn whose audio starts with playback in its pre-roll"
 ```
+
+## Added during execution
+
+- A. The lead rule stamps its mark with the time of the last voice window in which playback was active, not the speech start's, so a short turn it marks no longer marks the turn after it too.
+- B. A plain no on a turn that carries the playback flag clears a pending identity question; a flagged yes still neither answers nor clears it.
+- C. The stage skips the name-claim call for a turn that joins several segments, whose claim the engine never acts on.

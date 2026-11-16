@@ -2095,6 +2095,41 @@ func playbackInTheLeadThatCanLieInTheNextTurnStillCarries() async throws {
 }
 
 @Test
+func playbackBeforeACapturePauseMarksOnlyTheFirstTurnAfterIt() async throws {
+    let (session, events) = try await capturingSession(version: 2)
+    // Playback is active in the last window before the pause, at 30,000 ms
+    // on the first capture run's clock; the reply finishes while paused.
+    let frame = try await startPlayback(session)
+    try await speechWindows(session, isSpeech: false, from: 29_000, through: 30_000)
+    try await session.handleControl(
+        ChildFrame(control: .pauseCapture(sessionID: 7, operationID: 2)).atVersion(2)
+    )
+    try await session.playbackRendered(frame.identity)
+    try await session.handleControl(
+        ChildFrame(control: .resumeCapture(sessionID: 7, operationID: 3)).atVersion(2)
+    )
+    // The resumed backend's clock starts again at zero.
+    var from: UInt64 = 0
+    for speechStart: UInt64 in [700, 8_100, 15_100, 60_100] {
+        try await speechWindows(
+            session,
+            isSpeech: false,
+            from: from,
+            through: speechStart - 200
+        )
+        try await backendTurn(
+            session,
+            speechStart: speechStart,
+            speechEnd: speechStart + 1_900
+        )
+        from = speechStart + 2_600
+    }
+
+    let flags = await turnAudioFrames(events).map { $0.turnAudio?.playbackOverlap }
+    #expect(flags == [true, false, false, false])
+}
+
+@Test
 func aCaptureDiscontinuityDropsTheTurn() async throws {
     let (session, events) = try await capturingSession(version: 2)
     let frame = try await startPlayback(session)

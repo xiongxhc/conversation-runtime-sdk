@@ -75,6 +75,13 @@ and rounded to the nearest integer. A two-second turn after a long silence or
 after the companion's reply is therefore a little over two seconds of audio (the
 speech, the pre-roll before it and the voice window that ended it), not ten.
 
+The sidecar measures the final silence that ends a turn from the last voice
+window the voice detector took for speech, while the gateway finalizes the turn
+from its last speech end, so after a stray speech window in the final silence
+the frame arrives later than the gateway's finalization by that window's offset
+from the speech end plus 100 ms. The gateway's speaker identity wait must cover
+that delay, or the turn is unsure.
+
 Nothing is sent for a turn with no speech start, no engine final, an empty
 result, a capture discontinuity, or a version 1 session. A turn that ended
 before a capture discontinuity but whose end reaches the session after it sends
@@ -95,9 +102,16 @@ windows (15 with a 200 ms threshold). Windows are counted as they are
 processed, and a window captured while the reply was still playing can be
 processed after it ended; the buffering allowance covers that delay. The cost
 is that a turn starting within the lead after the reply stopped is flagged, and
-so is not used to learn a voice. A capture discontinuity forgets playback before
-it. Playback in the silence after the turn's last speech end, or earlier than
-that lead, does not mark the turn: those samples are not sent.
+so is not used to learn a voice and cannot answer an identity question except to
+clear it with a no. A capture discontinuity forgets playback before it. Playback
+in the silence after the turn's last speech end does not mark that turn: those
+samples are not sent. Playback earlier than the lead still marks a turn in one
+case: when the previous turn's first speech start lies at or after the time that
+turn's end names for the next turn's audio (described below: 1.3 seconds before
+its reset, which at a 600 ms final silence with no stray window in it holds for
+any turn whose last speech end is at most 700 ms after its first speech start),
+a reply played after it counts as playback in a pause of the next turn, which is
+flagged however long the person waits.
 Voice windows reach the session sooner than the turn end, which follows the
 turn's last hypothesis, so a window can arrive before the end of the turn before
 its own. Each turn end therefore names the earliest time the next turn's audio

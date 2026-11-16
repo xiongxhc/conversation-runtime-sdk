@@ -200,8 +200,8 @@ These come from the product owner and are not open to the builder:
   state.
   Such turns, and barge-in turns, are still identified but are never used to
   enrol or refine a signature. A turn that joins several recognised segments is
-  treated the same way, still identified, its name claim not acted on and no
-  identity question asked, because it may hold two voices.
+  treated the same way, identified when its audio is available, its name claim
+  not acted on and no identity question asked, because it may hold two voices.
 - **What the model sees.** Each user message in the conversation context carries
   a speaker label: a person's display name, or "someone new", plus whether the
   identification was confirmed or unsure. A claim outcome (confirmed, denied,

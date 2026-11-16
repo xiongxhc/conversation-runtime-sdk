@@ -559,6 +559,12 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
     }
 
     private func requestTurnReset() {
+        // A timer cancelled after it ran out is ignored only when something
+        // newer will end the turn; one cancelled by a discontinuity still
+        // closes the turn with its pre-gap audio.
+        guard !(Task.isCancelled && recognitionResetTask != nil) else {
+            return
+        }
         recognitionResetTask = nil
         finalSilenceWait.resetRequested()
         decodeMailbox?.enqueue(.reset)

@@ -1452,7 +1452,13 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         discardingBufferedAudio: Bool
     ) async {
         if !discardingBufferedAudio {
-            // The final-silence timer ran out.
+            // The final-silence timer ran out. A timer cancelled after it ran
+            // out is ignored only when something newer will end the turn; one
+            // cancelled by a discontinuity still closes the turn with its
+            // pre-gap audio.
+            guard !(Task.isCancelled && recognitionResetTask != nil) else {
+                return
+            }
             finalSilenceWait.resetRequested()
         }
         guard preparedConfiguration == configuration,

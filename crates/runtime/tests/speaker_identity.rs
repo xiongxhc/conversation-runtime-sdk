@@ -602,20 +602,57 @@ fn a_claim_on_a_turn_joining_segments_enrols_nobody() {
 #[test]
 fn a_yes_after_a_turn_joining_segments_creates_nobody() {
     let fixture = Fixture::new();
-    fixture.person("Jack", &JACK, false);
-    let people = |f: &Fixture| f.named("jack").len();
+    fixture.person("Jack", &JACK, true);
+    // Scores about 0.7 against Jack: possible (0.60 to 0.80), not confident.
+    let weak_jack = [0.0, 0.7, 0.0, 0.714];
     let mut session = fixture.session(2);
-    let mut joined = turn("hello", None, Some(&JACK), 1_000);
+    let mut joined = turn("hello", None, Some(&weak_jack), 1_000);
     joined.single_segment = false;
 
     let identity = session.observe(joined).unwrap();
     assert_eq!(identity.question, None);
-    let (before_people, before_signatures) = (people(&fixture), fixture.signature_count());
+    let people = fixture.named("jack").len();
+    let signatures = fixture.signature_count();
 
     session.observe(answer("yes")).unwrap();
 
-    assert_eq!(people(&fixture), before_people);
-    assert_eq!(fixture.signature_count(), before_signatures);
+    assert_eq!(fixture.named("jack").len(), people);
+    assert_eq!(fixture.signature_count(), signatures);
+}
+
+#[test]
+fn a_question_from_a_single_segment_turn_is_answered_by_a_turn_joining_segments() {
+    let fixture = Fixture::new();
+    fixture
+        .store
+        .rename(PersonId::OWNER, PersonName::new("Chris", "chris").unwrap())
+        .unwrap();
+    fixture.sample(PersonId::OWNER, SignatureRole::Enrolment, &CHRIS, 6_000);
+    let owner_roles = fixture.roles(PersonId::OWNER);
+    let mut session = fixture.session(2);
+
+    let asked = session
+        .observe(turn("I'm Chris", Some("Chris"), Some(&NEW), 2_000))
+        .unwrap();
+    assert_eq!(
+        asked.question,
+        Some(IdentityQuestion::IsNamed {
+            name: "Chris".to_owned()
+        })
+    );
+    let signatures = fixture.signature_count();
+    let mut yes = answer("yes");
+    yes.single_segment = false;
+    let confirmed = session.observe(yes).unwrap();
+
+    let chrises = fixture.named("chris");
+    assert_eq!(chrises.len(), 2);
+    let duplicate = chrises[1];
+    assert!(fixture.store.person(duplicate).unwrap().needs_review());
+    assert_eq!(fixture.roles(duplicate), vec![SignatureRole::Anchor]);
+    assert_eq!(fixture.signature_count(), signatures + 1);
+    assert_eq!(fixture.roles(PersonId::OWNER), owner_roles);
+    assert_eq!(confirmed.memory_subject, Some(duplicate));
 }
 
 #[test]

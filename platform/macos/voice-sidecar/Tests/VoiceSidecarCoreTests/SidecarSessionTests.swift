@@ -2003,6 +2003,97 @@ func aSecondSpeechStartInTheTurnDoesNotMarkTheNextTurnThroughThePreRollRule()
     )
 }
 
+/// Feeds one voice window every 100 ms from `from` through `through`, as a
+/// backend does.
+private func speechWindows(
+    _ session: SidecarSession,
+    isSpeech: Bool,
+    from: UInt64,
+    through: UInt64
+) async throws {
+    for at in stride(from: from, through: through, by: 100) {
+        try await speechWindow(session, isSpeech: isSpeech, at: at)
+    }
+}
+
+/// One turn as a backend sends it at a 200 ms threshold and a 600 ms final
+/// silence: speech windows up to the speech start, speech until the speech
+/// end, the final silence, then the turn end, whose next turn can start
+/// 1,300 ms before the reset.
+private func backendTurn(
+    _ session: SidecarSession,
+    speechStart: UInt64,
+    speechEnd: UInt64
+) async throws {
+    try await speechWindows(
+        session,
+        isSpeech: true,
+        from: speechStart - 100,
+        through: speechStart
+    )
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: speechStart)
+    )
+    try await speechWindows(
+        session,
+        isSpeech: true,
+        from: speechStart + 100,
+        through: speechEnd - 100
+    )
+    try await speechWindow(session, isSpeech: false, at: speechEnd)
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechEnded(atMilliseconds: speechEnd)
+    )
+    try await session.publishRecognitionHypothesisFromWorker(final(1))
+    let reset = speechEnd + 600
+    try await speechWindows(
+        session,
+        isSpeech: false,
+        from: speechEnd + 100,
+        through: reset
+    )
+    try await endTurn(session, nextTurnFrom: reset - 1_300)
+}
+
+@Test
+func aTurnMarkedByTheLeadDoesNotMarkTheTurnAfterIt() async throws {
+    let (session, events) = try await capturingSession(version: 2)
+    try await speechWindows(session, isSpeech: false, from: 0, through: 800)
+    try await backendTurn(session, speechStart: 1_000, speechEnd: 2_000)
+    // The reply to A plays until 3,900 ms.
+    let frame = try await startPlayback(session)
+    try await speechWindows(session, isSpeech: false, from: 2_700, through: 3_900)
+    try await session.playbackRendered(frame.identity)
+    try await speechWindows(session, isSpeech: false, from: 4_000, through: 4_400)
+    // B starts 700 ms after the reply stopped, inside the lead; its reset
+    // is at 5,500 ms, so the next turn's audio can start at 4,200 ms, after
+    // the reply's last window.
+    try await backendTurn(session, speechStart: 4_600, speechEnd: 4_900)
+    try await speechWindows(session, isSpeech: false, from: 5_600, through: 9_500)
+    try await backendTurn(session, speechStart: 9_700, speechEnd: 10_000)
+
+    let flags = await turnAudioFrames(events).map { $0.turnAudio?.playbackOverlap }
+    #expect(flags == [false, true, false])
+}
+
+@Test
+func playbackInTheLeadThatCanLieInTheNextTurnStillCarries() async throws {
+    let (session, events) = try await capturingSession(version: 2)
+    // A reply's tail plays until 700 ms.
+    let frame = try await startPlayback(session)
+    try await speechWindows(session, isSpeech: false, from: 0, through: 700)
+    try await session.playbackRendered(frame.identity)
+    try await speechWindow(session, isSpeech: false, at: 800)
+    // A short turn: its reset is at 1,700 ms, so the next turn's audio can
+    // start at 400 ms and holds the playback window at 700 ms.
+    try await backendTurn(session, speechStart: 1_000, speechEnd: 1_100)
+    try await speechWindows(session, isSpeech: false, from: 1_800, through: 4_800)
+    try await backendTurn(session, speechStart: 5_000, speechEnd: 5_500)
+
+    let flags = await turnAudioFrames(events).map { $0.turnAudio?.playbackOverlap }
+    #expect(flags == [true, true])
+}
+
 @Test
 func aCaptureDiscontinuityDropsTheTurn() async throws {
     let (session, events) = try await capturingSession(version: 2)

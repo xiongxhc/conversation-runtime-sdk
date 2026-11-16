@@ -189,6 +189,8 @@ public actor SidecarSession {
     /// active; nil when none was since the session began or the latest
     /// capture discontinuity.
     private var windowsSincePlayback: UInt64?
+    /// The time of that window, on the recognition backend's clock.
+    private var latestPlaybackWindowMilliseconds: UInt64?
     private var captureDiscontinuities: UInt64 = 0
 
     public var isTerminated: Bool {
@@ -576,10 +578,15 @@ public actor SidecarSession {
             let playbackInLead =
                 !turn.speechStarted
                 && windowsSincePlayback.map { $0 <= turnAudioLeadWindows } == true
-            if startsOverPlayback || turn.pausePlaybackMilliseconds != nil
-                || playbackInLead
-            {
+            if startsOverPlayback || turn.pausePlaybackMilliseconds != nil {
                 markPlaybackOverlap(atMilliseconds: atMilliseconds)
+            } else if playbackInLead,
+                let playbackAt = latestPlaybackWindowMilliseconds
+            {
+                // The playback the lead stands for was in an earlier window;
+                // the mark carries that window's time, or a short turn would
+                // carry it into the next turn as well.
+                markPlaybackOverlap(atMilliseconds: playbackAt)
             }
             turn.speechStarted = true
             turn.pausePlaybackMilliseconds = nil
@@ -596,6 +603,7 @@ public actor SidecarSession {
             captureDiscontinuities += 1
             turn = VoiceTurn()
             windowsSincePlayback = nil
+            latestPlaybackWindowMilliseconds = nil
         }
     }
 
@@ -640,6 +648,7 @@ public actor SidecarSession {
         let configuration = try requireCapturing()
         if playbackBuffer.isPlaybackActive {
             windowsSincePlayback = 0
+            latestPlaybackWindowMilliseconds = atMilliseconds
             if isSpeech || voiceActivityActive {
                 markPlaybackOverlap(atMilliseconds: atMilliseconds)
             } else if turn.speechStarted {

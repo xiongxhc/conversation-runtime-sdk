@@ -174,7 +174,8 @@ These come from the product owner and are not open to the builder:
   in Chinese and English, unless that turn confidently matches a different known
   person; answer turns ("是", "yes") are usually too short to match by voice.
   Anything other than a yes or no on that turn clears the question with no
-  change. A yes:
+  change. A turn that carries the playback flag neither answers nor clears the
+  question, except that a plain no on it clears the question. A yes:
   - confirms a provisional person for the rest of the session and lets sample
     collection continue; it does not by itself make the person mature. Maturity
     is reached only by the measured minimum of collected speech;

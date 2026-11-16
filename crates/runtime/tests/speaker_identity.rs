@@ -921,6 +921,35 @@ fn playback_overlapped_turn_is_not_an_answer() {
 }
 
 #[test]
+fn a_playback_overlapped_no_clears_the_question() {
+    let fixture = Fixture::new();
+    let chris = fixture.person("Chris", &CHRIS, true);
+    let mut session = fixture.session(2);
+    let asked = session
+        .observe(turn("我是昊辰", Some("昊辰"), Some(&CHRIS), 1_000))
+        .unwrap();
+    assert_eq!(
+        asked.question,
+        Some(IdentityQuestion::IsNewAlias {
+            person: chris,
+            name: "昊辰".to_owned()
+        })
+    );
+    let people = fixture.store.people().unwrap().len();
+    let signatures = fixture.signature_count();
+    let mut denied = answer("no");
+    denied.playback_overlap = true;
+
+    session.observe(denied).unwrap();
+    let later = session.observe(answer("yes")).unwrap();
+
+    assert_eq!(fixture.store.people().unwrap().len(), people);
+    assert_eq!(fixture.signature_count(), signatures);
+    assert!(fixture.named("haochen").is_empty());
+    assert!(!(person_of(&later) == Some(chris) && later.label.confirmed));
+}
+
+#[test]
 fn someone_confirmed_this_session_is_not_asked_about_again() {
     let fixture = Fixture::new();
     fixture.person("Chris", &CHRIS, true);

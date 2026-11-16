@@ -206,8 +206,15 @@ impl SpeakerIdentitySession {
             .as_deref()
             .map(|scores| classify(scores, &self.policy));
 
-        // The companion's own playback can echo "yes"; such a turn neither answers nor clears.
+        // The companion's own playback can echo "yes"; such a turn neither answers nor clears,
+        // except that a plain no clears the question, which is always safe.
         let answerable = !turn.playback_overlap;
+        if !answerable
+            && self.pending.is_some()
+            && identity_answer(&turn.transcript) == Some(IdentityAnswer::No)
+        {
+            self.pending = None;
+        }
         if let Some(pending) = self.pending.take_if(|_| answerable) {
             let another_voice = matches!(
                 evidence,

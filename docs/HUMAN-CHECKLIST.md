@@ -284,7 +284,10 @@ speaker identity is configured:
 
 1. After more than ten seconds of silence, one person speaks a short turn (about two seconds).
    Then, after the companion's reply has finished playing, the person speaks a long turn (more
-   than ten seconds). The person pauses past the configured final silence after each turn.
+   than ten seconds). The person waits at least two seconds after the companion stops speaking
+   before starting a turn, such as saying their name, because a turn that starts sooner carries
+   the playback flag and enrols nobody. The person pauses past the configured final silence
+   after each turn.
 2. The same person speaks one more turn while the companion's reply is playing.
 3. The person must observe, from the record, that each finished turn produced exactly one
    turn-audio frame, after that turn's finals and before the next turn's hypotheses; that the

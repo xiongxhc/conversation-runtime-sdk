@@ -600,14 +600,19 @@ public actor SidecarSession {
     }
 
     /// The voice windows a turn's audio can start before the window its
-    /// first speech start follows: the speech-start threshold in whole
-    /// windows, the pre-roll, and one window for alignment.
+    /// first speech start follows: the speech-start threshold and the
+    /// pre-roll, each in whole windows, and the capture buffering allowance,
+    /// which also covers alignment. A window is counted when it is
+    /// processed, and windows captured while playback was active can be
+    /// processed after it ended.
     private var turnAudioLeadWindows: UInt64 {
-        let window = BargeInGate.windowMilliseconds
-        let threshold = configuration?.speechStartMilliseconds ?? 0
-        return (threshold + window - 1) / window
-            + (turnAudioPreRollMilliseconds + window - 1) / window
-            + 1
+        func windows(_ milliseconds: UInt64) -> UInt64 {
+            let window = BargeInGate.windowMilliseconds
+            return (milliseconds + window - 1) / window
+        }
+        return windows(configuration?.speechStartMilliseconds ?? 0)
+            + windows(turnAudioPreRollMilliseconds)
+            + windows(captureBufferingAllowanceMilliseconds)
     }
 
     private func sendRecognitionHypothesis(

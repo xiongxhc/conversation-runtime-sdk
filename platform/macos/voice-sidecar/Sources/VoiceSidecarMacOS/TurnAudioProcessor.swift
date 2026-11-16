@@ -347,7 +347,8 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
         atMilliseconds now: UInt64,
         discontinuities: UInt64
     ) -> RecognitionTurnEnd {
-        let lead = UInt64(preRollSampleLimit / 16) + 1_000
+        let lead = UInt64(preRollSampleLimit / 16)
+            + captureBufferingAllowanceMilliseconds
         // The gate starts after whole 100 ms windows of speech.
         let thresholdSamples = (configuration.speechStartMilliseconds + 99)
             / 100 * 1_600

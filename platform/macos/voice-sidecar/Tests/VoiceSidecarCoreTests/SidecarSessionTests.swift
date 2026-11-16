@@ -1356,6 +1356,7 @@ private func turnAudioFrame(
 
 private func capturingSession(
     version: UInt16,
+    speechStartMilliseconds: UInt64 = 200,
     audioService: any SidecarAudioService = RecordingAudioService()
 ) async throws -> (SidecarSession, RecordingEventSink) {
     let events = RecordingEventSink()
@@ -1369,7 +1370,7 @@ private func capturingSession(
         ChildFrame(
             control: .startSession(
                 sessionID: 7,
-                speechStartMilliseconds: 200,
+                speechStartMilliseconds: speechStartMilliseconds,
                 finalSilenceMilliseconds: 600
             )
         ).atVersion(version)
@@ -1589,18 +1590,18 @@ func playbackThatEndedBeforeSpeechDoesNotMarkTheTurn() async throws {
     try await speechWindow(session, isSpeech: false, at: 10)
     try await session.playbackRendered(frame.identity)
     // Silence after it, longer than the lead a turn's audio starts with.
-    for at in stride(from: UInt64(110), through: 610, by: 100) {
+    for at in stride(from: UInt64(110), through: 1_510, by: 100) {
         try await speechWindow(session, isSpeech: false, at: at)
     }
 
-    try await speechWindow(session, at: 710)
-    try await speechWindow(session, at: 810)
+    try await speechWindow(session, at: 1_610)
+    try await speechWindow(session, at: 1_710)
     try await session.publishVoiceActivityFromRecognitionWorker(
-        .speechStarted(atMilliseconds: 810)
+        .speechStarted(atMilliseconds: 1_710)
     )
     try await session.publishRecognitionHypothesisFromWorker(final(1))
     try await session.publishVoiceActivityFromRecognitionWorker(
-        .speechEnded(atMilliseconds: 900)
+        .speechEnded(atMilliseconds: 2_400)
     )
     try await endTurn(session)
 
@@ -1700,17 +1701,17 @@ func theNextTurnStartsUnmarked() async throws {
     // The reset ended the turn at 1,500 ms; the next turn's audio can start
     // at 900 ms, after the overlap at 10 ms.
     try await endTurn(session, nextTurnFrom: 900)
-    for at in stride(from: UInt64(1_000), through: 1_900, by: 100) {
+    for at in stride(from: UInt64(1_000), through: 2_500, by: 100) {
         try await speechWindow(session, isSpeech: false, at: at)
     }
 
-    try await speechWindow(session, at: 2_000)
+    try await speechWindow(session, at: 2_600)
     try await session.publishVoiceActivityFromRecognitionWorker(
-        .speechStarted(atMilliseconds: 2_000)
+        .speechStarted(atMilliseconds: 2_600)
     )
     try await session.publishRecognitionHypothesisFromWorker(final(1))
     try await session.publishVoiceActivityFromRecognitionWorker(
-        .speechEnded(atMilliseconds: 2_900)
+        .speechEnded(atMilliseconds: 3_500)
     )
     try await endTurn(session)
 
@@ -1822,10 +1823,14 @@ func overlapThatOvertakesTwoTurnEndsStillMarksItsTurn() async throws {
 /// Playback active in one silent window, then `silentWindows` silent windows
 /// without it, then a turn whose speech starts in the next window.
 private func turnAfterPlayback(
+    speechStartMilliseconds: UInt64 = 200,
     silentWindows: Int,
     discontinuityAfterPlayback: Bool = false
 ) async throws -> [ChildFrame] {
-    let (session, events) = try await capturingSession(version: 2)
+    let (session, events) = try await capturingSession(
+        version: 2,
+        speechStartMilliseconds: speechStartMilliseconds
+    )
     let frame = try await startPlayback(session)
     try await speechWindow(session, isSpeech: false, at: 100)
     try await session.playbackRendered(frame.identity)
@@ -1855,21 +1860,41 @@ private func turnAfterPlayback(
     return await turnAudioFrames(events)
 }
 
-@Test(arguments: [2, 6])
-func playbackInThePreRollMarksTheTurn(silentWindows: Int) async throws {
-    // With a 200 ms speech start the turn's audio starts two windows, plus
-    // 300 ms of pre-roll, plus up to one window of alignment, before the
-    // window the speech start follows: six windows hold the lead.
+// The lead is the speech-start threshold and the 300 ms pre-roll, each in
+// whole 100 ms windows, plus 1,000 ms of capture buffering: 2 + 3 + 10 = 15
+// windows at 200 ms, and 3 + 3 + 10 = 16 at 250 ms.
+
+@Test(arguments: [
+    (UInt64(200), 2),
+    (UInt64(200), 15),
+    (UInt64(250), 16),
+])
+func playbackInThePreRollMarksTheTurn(
+    speechStartMilliseconds: UInt64,
+    silentWindows: Int
+) async throws {
     #expect(
-        try await turnAfterPlayback(silentWindows: silentWindows)
+        try await turnAfterPlayback(
+            speechStartMilliseconds: speechStartMilliseconds,
+            silentWindows: silentWindows
+        )
             == [turnAudioFrame(segmentID: 1, finalSegments: 1, playbackOverlap: true)]
     )
 }
 
-@Test
-func playbackLongBeforeTheTurnDoesNotMarkIt() async throws {
+@Test(arguments: [
+    (UInt64(200), 16),
+    (UInt64(250), 17),
+])
+func playbackLongBeforeTheTurnDoesNotMarkIt(
+    speechStartMilliseconds: UInt64,
+    silentWindows: Int
+) async throws {
     #expect(
-        try await turnAfterPlayback(silentWindows: 7)
+        try await turnAfterPlayback(
+            speechStartMilliseconds: speechStartMilliseconds,
+            silentWindows: silentWindows
+        )
             == [turnAudioFrame(segmentID: 1, finalSegments: 1, playbackOverlap: false)]
     )
 }
@@ -1885,37 +1910,96 @@ func playbackBeforeACaptureDiscontinuityDoesNotMarkTheNextTurn() async throws {
     )
 }
 
-@Test
-func aSecondSpeechStartInTheTurnDoesNotUseThePreRollRule() async throws {
+/// Turn A, then a reply in A's closing silence that has stopped before A's
+/// turn end reaches the session, then the next turn, whose speech starts
+/// `silentWindows` windows after the reply's last window. No overlap or
+/// pause playback can carry over to the next turn; only the count can mark
+/// it.
+private func turnAfterAReplyThatEndedBeforeTheLastTurnEnd(
+    silentWindows: Int
+) async throws -> [Bool?] {
     let (session, events) = try await capturingSession(version: 2)
-    // Playback well before the turn: its first speech start is clean.
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: 10)
+    )
+    try await session.publishRecognitionHypothesisFromWorker(final(1))
+    try await speechWindow(session, isSpeech: false, at: 500)
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechEnded(atMilliseconds: 500)
+    )
     let frame = try await startPlayback(session)
-    try await speechWindow(session, isSpeech: false, at: 100)
+    try await speechWindow(session, isSpeech: false, at: 600)
     try await session.playbackRendered(frame.identity)
-    for at in stride(from: UInt64(200), through: 900, by: 100) {
-        try await speechWindow(session, isSpeech: false, at: at)
+    try await speechWindow(session, isSpeech: false, at: 700)
+    try await endTurn(session)
+    for window in 1..<silentWindows {
+        try await speechWindow(
+            session,
+            isSpeech: false,
+            at: 700 + UInt64(window) * 100
+        )
     }
+    let speechStart = 700 + UInt64(silentWindows) * 100
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: speechStart)
+    )
+    try await session.publishRecognitionHypothesisFromWorker(final(1))
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechEnded(atMilliseconds: speechStart + 900)
+    )
+    try await endTurn(session)
+    return await turnAudioFrames(events).map { $0.turnAudio?.playbackOverlap }
+}
+
+@Test
+func playbackInTheLeadMarksTheNextTurnAcrossATurnEnd() async throws {
+    #expect(
+        try await turnAfterAReplyThatEndedBeforeTheLastTurnEnd(silentWindows: 15)
+            == [false, true]
+    )
+}
+
+@Test
+func playbackBeforeTheLeadDoesNotMarkTheNextTurnAcrossATurnEnd() async throws {
+    #expect(
+        try await turnAfterAReplyThatEndedBeforeTheLastTurnEnd(silentWindows: 16)
+            == [false, false]
+    )
+}
+
+@Test
+func aSecondSpeechStartInTheTurnDoesNotMarkTheNextTurnThroughThePreRollRule()
+    async throws
+{
+    let (session, events) = try await capturingSession(version: 2)
     try await session.publishVoiceActivityFromRecognitionWorker(
         .speechStarted(atMilliseconds: 1_000)
     )
-    try await speechWindow(session, isSpeech: false, at: 1_500)
+    // Overlap during the turn's speech marks it.
+    let frame = try await startPlayback(session)
+    try await speechWindow(session, at: 1_500)
+    try await session.playbackRendered(frame.identity)
     try await session.publishVoiceActivityFromRecognitionWorker(
-        .speechEnded(atMilliseconds: 1_500)
+        .speechEnded(atMilliseconds: 1_600)
     )
-    // A pause without playback, then the person speaks again.
-    try await speechWindow(session, isSpeech: false, at: 1_600)
+    // The turn speaks again right after the playback window. Were the
+    // pre-roll rule applied to this speech start, it would mark at 1,800 ms,
+    // after the next turn's audio can begin, and so mark the next turn too.
     try await session.publishVoiceActivityFromRecognitionWorker(
-        .speechStarted(atMilliseconds: 1_700)
+        .speechStarted(atMilliseconds: 1_800)
     )
     try await session.publishRecognitionHypothesisFromWorker(final(1))
+    try await endTurn(session, nextTurnFrom: 1_700)
+
+    try await session.publishRecognitionHypothesisFromWorker(final(2))
     try await session.publishVoiceActivityFromRecognitionWorker(
         .speechEnded(atMilliseconds: 2_500)
     )
     try await endTurn(session)
 
     #expect(
-        await turnAudioFrames(events)
-            == [turnAudioFrame(segmentID: 1, finalSegments: 1, playbackOverlap: false)]
+        await turnAudioFrames(events).map { $0.turnAudio?.playbackOverlap }
+            == [true, false]
     )
 }
 

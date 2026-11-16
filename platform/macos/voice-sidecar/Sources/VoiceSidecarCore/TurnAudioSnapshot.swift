@@ -2,6 +2,11 @@
 /// keeps, on top of the speech-start threshold.
 public let turnAudioPreRollMilliseconds: UInt64 = 300
 
+/// How long after its capture a voice window can still be processed: capture
+/// arrives in buffers of up to 8,192 frames (512 ms at 16 kHz) and then waits
+/// for the recognition worker.
+public let captureBufferingAllowanceMilliseconds: UInt64 = 1_000
+
 /// The audio a `TurnAudio` frame carries for a finished turn.
 public enum TurnAudioSnapshot {
     /// The part of a turn buffer that holds the turn's speech: from the

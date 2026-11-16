@@ -237,7 +237,8 @@ impl SessionSpeakerIdentity {
             Some((audio, embedding))
         };
         let claim = async {
-            if !has_name_claim_cue(&request.transcript) {
+            // The engine acts on a claim only from a single-segment turn.
+            if request.final_segments != 1 || !has_name_claim_cue(&request.transcript) {
                 return None;
             }
             self.inputs

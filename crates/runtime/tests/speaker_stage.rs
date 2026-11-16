@@ -177,6 +177,22 @@ async fn the_claim_detector_runs_only_on_a_cue() {
 }
 
 #[tokio::test]
+async fn the_claim_detector_never_runs_for_a_turn_joining_segments() {
+    let fixture = StageFixture::new();
+    let session = fixture
+        .stage(WAIT)
+        .start_session(SessionId::new(1))
+        .unwrap();
+    fixture.audio.speak_segments(1, 3.0, 1_000, 2);
+
+    session
+        .identify(joined_request(1, "我叫昊辰", 2), CancellationToken::new())
+        .await;
+
+    assert_eq!(fixture.claims.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn detector_or_embedder_failures_degrade_to_no_claim_or_no_voice() {
     let fixture = StageFixture::new();
     fixture.person("Chris", &CHRIS);

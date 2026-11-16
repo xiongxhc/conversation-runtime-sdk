@@ -105,13 +105,13 @@ is that a turn starting within the lead after the reply stopped is flagged, and
 so is not used to learn a voice and cannot answer an identity question except to
 clear it with a no. A capture discontinuity forgets playback before it. Playback
 in the silence after the turn's last speech end does not mark that turn: those
-samples are not sent. Playback earlier than the lead still marks a turn in one
-case: when the previous turn's first speech start lies at or after the time that
-turn's end names for the next turn's audio (described below: 1.3 seconds before
-its reset, which at a 600 ms final silence with no stray window in it holds for
-any turn whose last speech end is at most 700 ms after its first speech start),
-a reply played after it counts as playback in a pause of the next turn, which is
-flagged however long the person waits.
+samples are not sent. Playback earlier than the lead also marks a turn when the
+previous turn's last speech start lies at or after the time that turn's end
+names for the next turn's audio (described below: 1.3 seconds before its reset,
+which at a 600 ms final silence with no stray window in it holds for any turn
+whose last speech end is at most 700 ms after its last speech start): a reply
+played after it counts as playback in a pause of the next turn, which is flagged
+however long the person waits.
 Voice windows reach the session sooner than the turn end, which follows the
 turn's last hypothesis, so a window can arrive before the end of the turn before
 its own. Each turn end therefore names the earliest time the next turn's audio

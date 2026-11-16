@@ -429,3 +429,62 @@ func senseVoiceSendsOnlyTheSpeechOfAShortTurnAfterALongSilence() async throws {
     #expect(turnAudio.samples.contains { abs(Int($0)) > 1_000 })
     #expect(!turnAudio.playbackOverlap)
 }
+
+@Test(.enabled(if: senseVoiceModelAvailable()))
+func aStraySpeechWindowAfterTheSpeechEndStillLetsTheTurnEnd() async throws {
+    let audioProcessor = VoiceProcessingAudioProcessor(
+        engine: VoiceProcessingEngine()
+    )
+    let recognition = SenseVoiceRecognition(
+        modelPath: senseVoiceModelDirectory.path,
+        audioProcessor: audioProcessor
+    )
+    let sink = TurnAudioTestSink()
+    let session = SidecarSession(
+        audioService: IdleAudioService(),
+        recognitionService: recognition,
+        playbackService: IdlePlaybackService(),
+        eventSink: sink
+    )
+    let publisher = SidecarRecognitionEventPublisher(session: session)
+    await recognition.setEventHandler { event in
+        try await publisher.publish(event)
+    }
+    try await session.handleControl(
+        ChildFrame(
+            control: .startSession(
+                sessionID: 7,
+                speechStartMilliseconds: 200,
+                finalSilenceMilliseconds: 1_000
+            )
+        ).atVersion(2)
+    )
+    try await session.handleControl(
+        ChildFrame(control: .startCapture(sessionID: 7, operationID: 1))
+            .atVersion(2)
+    )
+
+    // The whole clip, five times faster than real time. Past its first
+    // 4.4 s, a lone window the VAD takes for speech follows the speech end.
+    let speech = try loadTestWavSamples("zh.wav")
+    for start in stride(from: 0, to: speech.count, by: 1_600) {
+        audioProcessor.consumeCaptureEvent(
+            .buffer(try captureBuffer(speech[start..<min(start + 1_600, speech.count)]))
+        )
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    let silence = [Float](repeating: 0, count: 1_600)
+    let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+    while await !sink.hasTurnAudio, ContinuousClock.now < deadline {
+        audioProcessor.consumeCaptureEvent(.buffer(try captureBuffer(silence[...])))
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    try await session.handleControl(
+        ChildFrame(control: .shutdown(sessionID: 7)).atVersion(2)
+    )
+
+    // The silence after the stray window ends the turn.
+    let turnAudio = try #require(await sink.frames.compactMap(\.turnAudio).first)
+    #expect(turnAudio.samples.contains { abs(Int($0)) > 1_000 })
+    #expect(!turnAudio.playbackOverlap)
+}

@@ -266,11 +266,12 @@ frames in any content-free form today. A record of each frame's segment id, fina
 count, sample count and playback flag, never its samples or the words, has to exist first.
 
 The automated tests drive the sidecar session with fakes, and drive the turn buffer and speech
-gate with synthetic windows. For SenseVoice only, two tests also feed a recorded clip from the
+gate with synthetic windows. For SenseVoice only, three tests also feed a recorded clip from the
 installed model's `test_wavs` through the real backend, one of them after twelve seconds of
-silence. No test uses a microphone, a speaker or a person. The WhisperKit final-silence reset
-path has no automated test. The SenseVoice tests are skipped when the SenseVoice model is not
-installed.
+silence and one with a stray speech window after the speech end. No test uses a microphone, a
+speaker or a person. The rule deciding when the final-silence reset timer is started is
+unit-tested and shared by both backends; the WhisperKit restart itself still has no automated
+test. The SenseVoice tests are skipped when the SenseVoice model is not installed.
 
 A turn's frame holds only that turn's speech: from its first speech start, moved earlier by the
 speech-start threshold and the 300 ms pre-roll, to its last speech end, and at most 160,000

@@ -194,6 +194,102 @@ func captureDiscontinuityResetsRecognitionSpeechAccumulation() {
     #expect(gate.observe(isSpeech: true) == .started)
 }
 
+/// Feeds the windows to the gate and then to the wait, as a backend does,
+/// and returns whether each window started the final-silence timer.
+private func finalSilenceTimerStarts(
+    _ windows: [Bool],
+    gate: inout RecognitionSpeechGate,
+    wait: inout FinalSilenceWait
+) -> [Bool] {
+    var starts: [Bool] = []
+    for isSpeech in windows {
+        let transition = gate.observe(isSpeech: isSpeech)
+        starts.append(wait.observe(isSpeech: isSpeech, transition: transition))
+    }
+    return starts
+}
+
+@Test
+func aStraySpeechWindowPutsTheFinalSilenceResetOffAndTheNextSilenceSchedulesItAgain() {
+    var gate = RecognitionSpeechGate(thresholdMilliseconds: 200)
+    var wait = FinalSilenceWait()
+
+    #expect(
+        finalSilenceTimerStarts(
+            [true, true, false, true, false, false],
+            gate: &gate,
+            wait: &wait
+        ) == [false, false, true, false, true, false]
+    )
+}
+
+@Test
+func straySpeechWindowsKeepPuttingTheResetOff() {
+    var gate = RecognitionSpeechGate(thresholdMilliseconds: 200)
+    var wait = FinalSilenceWait()
+
+    #expect(
+        finalSilenceTimerStarts([true, true, false], gate: &gate, wait: &wait)
+            == [false, false, true]
+    )
+    for _ in 0..<3 {
+        #expect(
+            finalSilenceTimerStarts([true, false], gate: &gate, wait: &wait)
+                == [false, true]
+        )
+    }
+}
+
+@Test
+func aStrayWindowAfterTheResetRanSchedulesNothing() {
+    var gate = RecognitionSpeechGate(thresholdMilliseconds: 200)
+    var wait = FinalSilenceWait()
+
+    #expect(
+        finalSilenceTimerStarts([true, true, false], gate: &gate, wait: &wait)
+            == [false, false, true]
+    )
+    wait.resetRequested()
+    #expect(
+        finalSilenceTimerStarts([true, false], gate: &gate, wait: &wait)
+            == [false, false]
+    )
+}
+
+@Test
+func realSpeechAfterAStrayWindowLeavesSchedulingToItsOwnEnd() {
+    var gate = RecognitionSpeechGate(thresholdMilliseconds: 200)
+    var wait = FinalSilenceWait()
+
+    #expect(
+        finalSilenceTimerStarts([true, true, false], gate: &gate, wait: &wait)
+            == [false, false, true]
+    )
+    #expect(
+        finalSilenceTimerStarts(
+            [true, true, true, false],
+            gate: &gate,
+            wait: &wait
+        ) == [false, false, false, true]
+    )
+}
+
+@Test
+func aDiscontinuityStopsTheWait() {
+    var gate = RecognitionSpeechGate(thresholdMilliseconds: 200)
+    var wait = FinalSilenceWait()
+
+    #expect(
+        finalSilenceTimerStarts([true, true, false], gate: &gate, wait: &wait)
+            == [false, false, true]
+    )
+    gate.resetForDiscontinuity()
+    wait.discontinuity()
+    #expect(
+        finalSilenceTimerStarts([false], gate: &gate, wait: &wait) == [false]
+    )
+}
+
 @Test
 func authorizedMicrophoneDoesNotRequestPermission() async throws {
     let requests = PermissionRequestCounter()

@@ -195,6 +195,7 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
     private var speechGate = RecognitionSpeechGate(
         thresholdMilliseconds: 200
     )
+    private var finalSilenceWait = FinalSilenceWait()
     private var tracker = SenseVoiceSegmentTracker()
     private var turnEpoch: UInt64 = 0
     /// Capture discontinuities published to the session, which counts them
@@ -298,6 +299,7 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
         speechGate = RecognitionSpeechGate(
             thresholdMilliseconds: configuration.speechStartMilliseconds
         )
+        finalSilenceWait = FinalSilenceWait()
         tracker = SenseVoiceSegmentTracker()
         lastPartialRequestMilliseconds = 0
         startTimeNanoseconds = DispatchTime.now().uptimeNanoseconds
@@ -558,6 +560,7 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
 
     private func requestTurnReset() {
         recognitionResetTask = nil
+        finalSilenceWait.resetRequested()
         decodeMailbox?.enqueue(.reset)
     }
 
@@ -577,6 +580,7 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
             // emit took the pre-gap buffer and must carry the older count.
             discontinuityCount += 1
             speechGate.resetForDiscontinuity()
+            finalSilenceWait.discontinuity()
             turnEpoch += 1
             tracker.resetForNewTurn()
             lastPartialRequestMilliseconds = 0
@@ -662,6 +666,8 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
                 )
             )
             decodeMailbox?.enqueue(.final)
+        }
+        if finalSilenceWait.observe(isSpeech: isSpeech, transition: transition) {
             scheduleRecognitionReset()
         }
     }

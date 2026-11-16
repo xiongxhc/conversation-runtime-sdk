@@ -854,6 +854,54 @@ struct RecognitionSpeechGate: Sendable {
     }
 }
 
+/// Whether a turn is waiting for its final-silence reset. Final silence is
+/// measured from the last window the voice detector took for speech, so a
+/// stray speech window too short to start speech puts the reset off instead
+/// of cancelling it.
+struct FinalSilenceWait: Sendable {
+    private var waiting = false
+    private var timerRunning = false
+
+    /// Call once per voice window, after the speech gate observed it.
+    /// Returns true when the final-silence timer must be started now.
+    mutating func observe(
+        isSpeech: Bool,
+        transition: RecognitionSpeechTransition
+    ) -> Bool {
+        switch transition {
+        case .ended:
+            waiting = true
+            timerRunning = true
+            return true
+        case .started:
+            waiting = false
+            return false
+        case .none where waiting:
+            if isSpeech {
+                timerRunning = false
+                return false
+            }
+            guard !timerRunning else {
+                return false
+            }
+            timerRunning = true
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// The timer ran out and the reset was requested.
+    mutating func resetRequested() {
+        waiting = false
+    }
+
+    /// A capture discontinuity dropped the turn.
+    mutating func discontinuity() {
+        waiting = false
+    }
+}
+
 public struct SidecarRecognitionEventPublisher: Sendable {
     private let session: SidecarSession
 
@@ -1055,6 +1103,7 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
     private var speechGate = RecognitionSpeechGate(
         thresholdMilliseconds: 200
     )
+    private var finalSilenceWait = FinalSilenceWait()
     /// Capture discontinuities published to the session, which counts them
     /// too; a turn end carries the count it was taken at.
     private var discontinuityCount: UInt64 = 0
@@ -1191,6 +1240,7 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         speechGate = RecognitionSpeechGate(
             thresholdMilliseconds: configuration.speechStartMilliseconds
         )
+        finalSilenceWait = FinalSilenceWait()
         startTimeNanoseconds = DispatchTime.now().uptimeNanoseconds
 
         let eventRelay = eventRelay
@@ -1401,6 +1451,10 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         configuration: SidecarConfiguration,
         discardingBufferedAudio: Bool
     ) async {
+        if !discardingBufferedAudio {
+            // The final-silence timer ran out.
+            finalSilenceWait.resetRequested()
+        }
         guard preparedConfiguration == configuration,
             !speechGate.isSpeaking,
             !workerStopState.isStopping,
@@ -1490,6 +1544,7 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             // emit took the pre-gap buffer and must carry the older count.
             discontinuityCount += 1
             speechGate.resetForDiscontinuity()
+            finalSilenceWait.discontinuity()
             if let configuration = preparedConfiguration {
                 // Discard the stitched pre-gap audio immediately, but run the
                 // transcriber restart off this worker: stopping a transcriber
@@ -1584,6 +1639,8 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
                     )
                 )
             )
+        }
+        if finalSilenceWait.observe(isSpeech: isSpeech, transition: transition) {
             scheduleRecognitionReset()
         }
     }

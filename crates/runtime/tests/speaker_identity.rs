@@ -950,6 +950,35 @@ fn a_playback_overlapped_no_clears_the_question() {
 }
 
 #[test]
+fn a_playback_overlapped_no_with_a_voice_asks_nothing_and_stores_nothing() {
+    let fixture = Fixture::new();
+    let chris = fixture.person("Chris", &CHRIS, true);
+    let jack = fixture.person("Jack", &JACK, true);
+    let mut session = fixture.session(2);
+    session
+        .observe(turn("我是昊辰", Some("昊辰"), Some(&CHRIS), 1_000))
+        .unwrap();
+    let people = fixture.store.people().unwrap().len();
+    let signatures = fixture.signature_count();
+    // Scores about 0.7 against Jack: possible, so an unflagged turn would ask about him.
+    let weak_jack = [0.0, 0.7, 0.0, 0.714];
+    let mut denied = turn("no", None, Some(&weak_jack), 2_000);
+    denied.playback_overlap = true;
+
+    let flagged = session.observe(denied).unwrap();
+    assert_eq!(flagged.question, None);
+    assert_eq!(fixture.signature_count(), signatures);
+    let later = session.observe(answer("yes")).unwrap();
+
+    assert_eq!(fixture.store.people().unwrap().len(), people);
+    assert_eq!(fixture.signature_count(), signatures);
+    assert!(fixture.named("haochen").is_empty());
+    for person in [chris, jack] {
+        assert!(!(person_of(&later) == Some(person) && later.label.confirmed));
+    }
+}
+
+#[test]
 fn someone_confirmed_this_session_is_not_asked_about_again() {
     let fixture = Fixture::new();
     fixture.person("Chris", &CHRIS, true);

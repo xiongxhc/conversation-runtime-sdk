@@ -1,3 +1,7 @@
+/// How much audio before the window where speech started a turn's audio
+/// keeps, on top of the speech-start threshold.
+public let turnAudioPreRollMilliseconds: UInt64 = 300
+
 /// The audio a `TurnAudio` frame carries for a finished turn.
 public enum TurnAudioSnapshot {
     /// The part of a turn buffer that holds the turn's speech: from the

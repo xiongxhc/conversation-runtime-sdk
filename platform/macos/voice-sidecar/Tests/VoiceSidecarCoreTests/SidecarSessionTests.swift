@@ -1588,11 +1588,15 @@ func playbackThatEndedBeforeSpeechDoesNotMarkTheTurn() async throws {
     // Silence during playback is not speech over it.
     try await speechWindow(session, isSpeech: false, at: 10)
     try await session.playbackRendered(frame.identity)
+    // Silence after it, longer than the lead a turn's audio starts with.
+    for at in stride(from: UInt64(110), through: 610, by: 100) {
+        try await speechWindow(session, isSpeech: false, at: at)
+    }
 
-    try await speechWindow(session, at: 110)
-    try await speechWindow(session, at: 210)
+    try await speechWindow(session, at: 710)
+    try await speechWindow(session, at: 810)
     try await session.publishVoiceActivityFromRecognitionWorker(
-        .speechStarted(atMilliseconds: 210)
+        .speechStarted(atMilliseconds: 810)
     )
     try await session.publishRecognitionHypothesisFromWorker(final(1))
     try await session.publishVoiceActivityFromRecognitionWorker(
@@ -1654,6 +1658,9 @@ func playbackInTheClosingSilenceDoesNotMarkTheTurn() async throws {
     try await endTurn(session)
     try await speechWindow(session, isSpeech: false, at: 1_200)
     try await session.playbackRendered(frame.identity)
+    for at in stride(from: UInt64(1_300), through: 2_900, by: 100) {
+        try await speechWindow(session, isSpeech: false, at: at)
+    }
 
     // The next turn starts after the reply has finished.
     try await speechWindow(session, at: 3_000)
@@ -1693,6 +1700,9 @@ func theNextTurnStartsUnmarked() async throws {
     // The reset ended the turn at 1,500 ms; the next turn's audio can start
     // at 900 ms, after the overlap at 10 ms.
     try await endTurn(session, nextTurnFrom: 900)
+    for at in stride(from: UInt64(1_000), through: 1_900, by: 100) {
+        try await speechWindow(session, isSpeech: false, at: at)
+    }
 
     try await speechWindow(session, at: 2_000)
     try await session.publishVoiceActivityFromRecognitionWorker(
@@ -1806,6 +1816,106 @@ func overlapThatOvertakesTwoTurnEndsStillMarksItsTurn() async throws {
     #expect(
         await turnAudioFrames(events).map { $0.turnAudio?.playbackOverlap }
             == [true, true, true, false]
+    )
+}
+
+/// Playback active in one silent window, then `silentWindows` silent windows
+/// without it, then a turn whose speech starts in the next window.
+private func turnAfterPlayback(
+    silentWindows: Int,
+    discontinuityAfterPlayback: Bool = false
+) async throws -> [ChildFrame] {
+    let (session, events) = try await capturingSession(version: 2)
+    let frame = try await startPlayback(session)
+    try await speechWindow(session, isSpeech: false, at: 100)
+    try await session.playbackRendered(frame.identity)
+    var discontinuities: UInt64 = 0
+    if discontinuityAfterPlayback {
+        try await session.observeCaptureDiscontinuityFromRecognitionWorker(
+            atMilliseconds: 150
+        )
+        discontinuities = 1
+    }
+    for window in 0..<silentWindows {
+        try await speechWindow(
+            session,
+            isSpeech: false,
+            at: 200 + UInt64(window) * 100
+        )
+    }
+    let speechStart = 200 + UInt64(silentWindows) * 100
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: speechStart)
+    )
+    try await session.publishRecognitionHypothesisFromWorker(final(1))
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechEnded(atMilliseconds: speechStart + 900)
+    )
+    try await endTurn(session, discontinuities: discontinuities)
+    return await turnAudioFrames(events)
+}
+
+@Test(arguments: [2, 6])
+func playbackInThePreRollMarksTheTurn(silentWindows: Int) async throws {
+    // With a 200 ms speech start the turn's audio starts two windows, plus
+    // 300 ms of pre-roll, plus up to one window of alignment, before the
+    // window the speech start follows: six windows hold the lead.
+    #expect(
+        try await turnAfterPlayback(silentWindows: silentWindows)
+            == [turnAudioFrame(segmentID: 1, finalSegments: 1, playbackOverlap: true)]
+    )
+}
+
+@Test
+func playbackLongBeforeTheTurnDoesNotMarkIt() async throws {
+    #expect(
+        try await turnAfterPlayback(silentWindows: 7)
+            == [turnAudioFrame(segmentID: 1, finalSegments: 1, playbackOverlap: false)]
+    )
+}
+
+@Test
+func playbackBeforeACaptureDiscontinuityDoesNotMarkTheNextTurn() async throws {
+    #expect(
+        try await turnAfterPlayback(
+            silentWindows: 1,
+            discontinuityAfterPlayback: true
+        )
+            == [turnAudioFrame(segmentID: 1, finalSegments: 1, playbackOverlap: false)]
+    )
+}
+
+@Test
+func aSecondSpeechStartInTheTurnDoesNotUseThePreRollRule() async throws {
+    let (session, events) = try await capturingSession(version: 2)
+    // Playback well before the turn: its first speech start is clean.
+    let frame = try await startPlayback(session)
+    try await speechWindow(session, isSpeech: false, at: 100)
+    try await session.playbackRendered(frame.identity)
+    for at in stride(from: UInt64(200), through: 900, by: 100) {
+        try await speechWindow(session, isSpeech: false, at: at)
+    }
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: 1_000)
+    )
+    try await speechWindow(session, isSpeech: false, at: 1_500)
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechEnded(atMilliseconds: 1_500)
+    )
+    // A pause without playback, then the person speaks again.
+    try await speechWindow(session, isSpeech: false, at: 1_600)
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: 1_700)
+    )
+    try await session.publishRecognitionHypothesisFromWorker(final(1))
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechEnded(atMilliseconds: 2_500)
+    )
+    try await endTurn(session)
+
+    #expect(
+        await turnAudioFrames(events)
+            == [turnAudioFrame(segmentID: 1, finalSegments: 1, playbackOverlap: false)]
     )
 }
 

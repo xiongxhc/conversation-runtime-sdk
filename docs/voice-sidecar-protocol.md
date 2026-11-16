@@ -87,8 +87,13 @@ The playback flag is set when playback was active in any voice window between
 the turn's first speech start and its last speech end, speech or not, so a pause
 inside the turn cannot hide playback; when playback was active in a window the
 voice detector took for speech; or when a speech start was sent while playback
-was active. Playback in the silence after the turn's last speech end, or before
-its first speech start, does not mark the turn: those samples are not sent.
+was active. It is also set when playback was active in a voice window of the
+lead the turn's audio starts with: the window the turn's first speech start
+follows, or one of the windows before it that the speech-start threshold in
+whole 100 ms windows, the 300 ms pre-roll and one more window for alignment
+cover (six with a 200 ms threshold). A capture discontinuity forgets playback
+before it. Playback in the silence after the turn's last speech end, or earlier
+than that lead, does not mark the turn: those samples are not sent.
 Voice windows reach the session sooner than the turn end, which follows the
 turn's last hypothesis, so a window can arrive before the end of the turn before
 its own. Each turn end therefore names the earliest time the next turn's audio

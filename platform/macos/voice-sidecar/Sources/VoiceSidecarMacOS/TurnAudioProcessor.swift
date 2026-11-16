@@ -69,7 +69,7 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
     }
 
     init(
-        preRollSamples: Int = 4_800,
+        preRollSamples: Int = Int(turnAudioPreRollMilliseconds) * 16,
         maxTurnSamples: Int = 9_600_000,
         maxTransitionSamples: Int = 480_000
     ) {

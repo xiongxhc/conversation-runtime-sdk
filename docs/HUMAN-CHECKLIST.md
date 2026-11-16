@@ -275,7 +275,8 @@ test. The SenseVoice tests are skipped when the SenseVoice model is not installe
 
 A turn's frame holds only that turn's speech: from its first speech start, moved earlier by the
 speech-start threshold and the 300 ms pre-roll, to its last speech end, and at most 160,000
-samples. The silence before the turn and the companion's reply are not in it.
+samples. Silence before that lead is not in it. A reply that plays inside the lead, or in a pause
+inside the turn, is in it and sets the frame's playback flag.
 
 When that record exists, run this once per recognition backend (`--asr-backend whisperkit` and
 `--asr-backend sensevoice`), each in a version 2 session, which the gateway selects when

@@ -185,6 +185,10 @@ public actor SidecarSession {
     private var latestOverlapMilliseconds: UInt64?
     /// The latest speech start, on the same clock.
     private var latestSpeechStartMilliseconds: UInt64?
+    /// Voice windows processed since the latest one in which playback was
+    /// active; nil when none was since the session began or the latest
+    /// capture discontinuity.
+    private var windowsSincePlayback: UInt64?
     private var captureDiscontinuities: UInt64 = 0
 
     public var isTerminated: Bool {
@@ -566,8 +570,15 @@ public actor SidecarSession {
             voiceActivityActive = true
             // Playback in a pause after an earlier speech start of the turn
             // lies between the turn's first speech start and a later speech
-            // end, inside the turn's audio.
-            if startsOverPlayback || turn.pausePlaybackMilliseconds != nil {
+            // end, inside the turn's audio. Playback shortly before the
+            // turn's first speech start lies in the lead its audio starts
+            // with.
+            let playbackInLead =
+                !turn.speechStarted
+                && windowsSincePlayback.map { $0 <= turnAudioLeadWindows } == true
+            if startsOverPlayback || turn.pausePlaybackMilliseconds != nil
+                || playbackInLead
+            {
                 markPlaybackOverlap(atMilliseconds: atMilliseconds)
             }
             turn.speechStarted = true
@@ -584,7 +595,19 @@ public actor SidecarSession {
             // A discontinuity drops the turn in progress.
             captureDiscontinuities += 1
             turn = VoiceTurn()
+            windowsSincePlayback = nil
         }
+    }
+
+    /// The voice windows a turn's audio can start before the window its
+    /// first speech start follows: the speech-start threshold in whole
+    /// windows, the pre-roll, and one window for alignment.
+    private var turnAudioLeadWindows: UInt64 {
+        let window = BargeInGate.windowMilliseconds
+        let threshold = configuration?.speechStartMilliseconds ?? 0
+        return (threshold + window - 1) / window
+            + (turnAudioPreRollMilliseconds + window - 1) / window
+            + 1
     }
 
     private func sendRecognitionHypothesis(
@@ -611,6 +634,7 @@ public actor SidecarSession {
     ) async throws -> Bool {
         let configuration = try requireCapturing()
         if playbackBuffer.isPlaybackActive {
+            windowsSincePlayback = 0
             if isSpeech || voiceActivityActive {
                 markPlaybackOverlap(atMilliseconds: atMilliseconds)
             } else if turn.speechStarted {
@@ -618,6 +642,8 @@ public actor SidecarSession {
                 // later speech start of the same turn tells them apart.
                 turn.pausePlaybackMilliseconds = atMilliseconds
             }
+        } else if let windows = windowsSincePlayback {
+            windowsSincePlayback = windows + 1
         }
         guard playbackBuffer.isPlaybackActive,
             let generationID = playbackBuffer.activeGenerationID

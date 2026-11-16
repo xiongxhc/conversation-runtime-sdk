@@ -584,6 +584,57 @@ fn playback_overlapped_claim_enrols_nobody() {
 }
 
 #[test]
+fn a_claim_on_a_turn_joining_segments_enrols_nobody() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session(1);
+    let mut joined = turn("I'm Jack", Some("Jack"), Some(&NEW), 2_000);
+    joined.single_segment = false;
+
+    let identity = session.observe(joined).unwrap();
+
+    assert_someone_new(&identity);
+    assert_eq!(identity.claim, None);
+    assert_eq!(identity.question, None);
+    assert!(fixture.named("jack").is_empty());
+    assert_eq!(fixture.signature_count(), 0);
+}
+
+#[test]
+fn a_yes_after_a_turn_joining_segments_creates_nobody() {
+    let fixture = Fixture::new();
+    fixture.person("Jack", &JACK, false);
+    let people = |f: &Fixture| f.named("jack").len();
+    let mut session = fixture.session(2);
+    let mut joined = turn("hello", None, Some(&JACK), 1_000);
+    joined.single_segment = false;
+
+    let identity = session.observe(joined).unwrap();
+    assert_eq!(identity.question, None);
+    let (before_people, before_signatures) = (people(&fixture), fixture.signature_count());
+
+    session.observe(answer("yes")).unwrap();
+
+    assert_eq!(people(&fixture), before_people);
+    assert_eq!(fixture.signature_count(), before_signatures);
+}
+
+#[test]
+fn a_turn_joining_segments_is_still_identified() {
+    let fixture = Fixture::new();
+    let jack = fixture.person("Jack", &JACK, true);
+    let mut session = fixture.session(2);
+    let mut joined = turn("I'm Chris", Some("Chris"), Some(&JACK), 3_000);
+    joined.single_segment = false;
+
+    let identity = session.observe(joined).unwrap();
+
+    assert_eq!(person_of(&identity), Some(jack));
+    assert!(identity.label.confirmed);
+    assert_eq!(identity.claim, None);
+    assert!(fixture.named("chris").is_empty());
+}
+
+#[test]
 fn barge_in_turns_are_identified_but_never_sampled() {
     let fixture = Fixture::new();
     let jack = fixture.person("Jack", &JACK, true);

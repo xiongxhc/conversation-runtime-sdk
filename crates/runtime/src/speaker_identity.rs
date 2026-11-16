@@ -225,8 +225,9 @@ impl SpeakerIdentitySession {
         let (Some(evidence), Some(scores), Some(embedding)) = (evidence, scores, embedding) else {
             return Ok(TurnIdentity::someone_new());
         };
-        // The companion's own voice and interruptions never enrol anyone or raise a question.
-        let can_enrol = !turn.playback_overlap && !turn.barge_in;
+        // The companion's own voice, interruptions and turns joining several segments (which may
+        // hold two voices) never enrol anyone or raise a question.
+        let can_enrol = !turn.playback_overlap && !turn.barge_in && turn.single_segment;
         let claim = turn
             .claimed_name
             .as_deref()

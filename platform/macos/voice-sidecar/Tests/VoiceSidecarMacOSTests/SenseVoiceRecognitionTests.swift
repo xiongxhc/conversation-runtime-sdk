@@ -222,6 +222,64 @@ private actor TurnEndRecorder {
     }
 }
 
+/// The order of speech windows, speech starts, speech ends and turn ends a
+/// backend published. Holds window times, never audio or text.
+private actor SpeechEventLog {
+    private enum Mark {
+        case speechWindow(atMilliseconds: UInt64)
+        case speechStarted
+        case speechEnded(atMilliseconds: UInt64)
+        case turnEnded
+    }
+
+    private var marks: [Mark] = []
+
+    func record(_ event: WhisperKitRecognitionEvent) {
+        switch event {
+        case .voiceWindow(isSpeech: true, frameMilliseconds: _, let atMilliseconds):
+            marks.append(.speechWindow(atMilliseconds: atMilliseconds))
+        case .activity(.speechStarted):
+            marks.append(.speechStarted)
+        case .activity(.speechEnded(let atMilliseconds)):
+            marks.append(.speechEnded(atMilliseconds: atMilliseconds))
+        case .turnEnded:
+            marks.append(.turnEnded)
+        default:
+            break
+        }
+    }
+
+    /// Whether, before the first turn end, a window the detector took for
+    /// speech came while the gate was not speaking, after the last speech
+    /// end and before that end's final silence ran out, with no speech start
+    /// after it: the window that put the first final-silence timer off.
+    func strayWindowPutTheFirstResetOff(
+        finalSilenceMilliseconds: UInt64
+    ) -> Bool {
+        var lastEnd: UInt64?
+        var stray = false
+        for mark in marks {
+            switch mark {
+            case .speechWindow(let atMilliseconds):
+                if let lastEnd,
+                    atMilliseconds < lastEnd + finalSilenceMilliseconds
+                {
+                    stray = true
+                }
+            case .speechStarted:
+                lastEnd = nil
+                stray = false
+            case .speechEnded(let atMilliseconds):
+                lastEnd = atMilliseconds
+                stray = false
+            case .turnEnded:
+                return stray
+            }
+        }
+        return stray
+    }
+}
+
 private struct IdleAudioService: SidecarAudioService {
     func start(configuration _: SidecarConfiguration) async throws {}
     func pauseCapture() async throws {}
@@ -296,9 +354,9 @@ func finalSilencePublishesTheTurnBeforeItsBufferIsCleared(version: UInt16) async
 
     // The clip goes in five times faster than real time, so pauses inside
     // it stay far shorter than the final silence and the clip is one turn.
-    // It stops after its first 4.4 s, which end in speech: past that, a lone
-    // window the VAD takes for speech follows the speech end and cancels the
-    // final-silence reset without a later speech end to schedule another.
+    // It stops after its first 4.4 s, which end in speech, so the turn ends
+    // on its last speech end with no lone speech window after it; the whole
+    // clip, which has one, is the stray-window test's case below.
     // Three times over, 13.2 s, is longer than the 10 s a turn keeps.
     let clip = Array(try loadTestWavSamples("zh.wav").prefix(70_400))
     let speech = clip + clip + clip
@@ -447,8 +505,10 @@ func aStraySpeechWindowAfterTheSpeechEndStillLetsTheTurnEnd() async throws {
         eventSink: sink
     )
     let publisher = SidecarRecognitionEventPublisher(session: session)
+    let log = SpeechEventLog()
     await recognition.setEventHandler { event in
-        try await publisher.publish(event)
+        await log.record(event)
+        return try await publisher.publish(event)
     }
     try await session.handleControl(
         ChildFrame(
@@ -483,6 +543,10 @@ func aStraySpeechWindowAfterTheSpeechEndStillLetsTheTurnEnd() async throws {
         ChildFrame(control: .shutdown(sessionID: 7)).atVersion(2)
     )
 
+    #expect(
+        await log.strayWindowPutTheFirstResetOff(finalSilenceMilliseconds: 1_000),
+        "premise did not hold: no lone speech window came after the speech end and before its final silence ran out, so this run did not test the stray-window path"
+    )
     // The silence after the stray window ends the turn.
     let turnAudio = try #require(await sink.frames.compactMap(\.turnAudio).first)
     #expect(turnAudio.samples.contains { abs(Int($0)) > 1_000 })

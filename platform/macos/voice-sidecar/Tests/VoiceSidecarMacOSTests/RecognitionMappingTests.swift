@@ -285,8 +285,10 @@ func aDiscontinuityStopsTheWait() {
     )
     gate.resetForDiscontinuity()
     wait.discontinuity()
+    // A stray speech window and silence after the gap start no timer.
     #expect(
-        finalSilenceTimerStarts([false], gate: &gate, wait: &wait) == [false]
+        finalSilenceTimerStarts([true, false], gate: &gate, wait: &wait)
+            == [false, false]
     )
 }
 

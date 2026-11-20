@@ -317,16 +317,34 @@ CONVERSATION_WHISPERKIT_MODEL_PATH=/absolute/path/to/whisperkit-model \
 xcrun swift test --package-path platform/macos/voice-sidecar --filter optInPlaybackFlagHardwareCheck
 ```
 
-The test plays a 1.5 second 440 Hz tone as the companion's reply, three times. After each tone
-it waits up to 30 seconds for one turn and prints one line; the next tone follows that line. In
-each round the person speaks one short sentence, then stays silent until the next tone:
+The test plays a 1.5 second 440 Hz tone as the companion's reply, three times. Before each tone
+it prints `playback-flag-check round=<n>`. A round waits up to 30 seconds from the start of its
+tone for a turn, and at most 3 seconds more after its first turn; the next round's marker
+follows. In each round the person speaks one short sentence, then stays silent until the next
+tone:
 
 1. Answer straight after the tone ends.
 2. Answer after a clear pause.
 3. Start speaking before the tone ends.
 
-Each line is `turn-audio samples=<n> flagged=<true|false> trimmed=<n> since_playback_ms=<n|none>
-margin_ms=<n> input_latency_ms=<n> output_latency_ms=<n>`, or `turn-audio none` when no turn
-arrived. It holds counts and times only. The first two rounds print `flagged=false`, the first
-with `since_playback_ms` near `margin_ms` and possibly a non-zero `trimmed`. The third prints
-`flagged=true`. Write down the three lines and the device used for each run.
+Every turn prints one line, `turn-audio samples=<n> flagged=<true|false> trimmed=<n>
+since_playback_ms=<n|none> margin_ms=<n> input_latency_ms=<n> output_latency_ms=<n>`, as it
+arrives. A round with no turn prints `turn-audio none`. Turns that arrive in the 5 seconds after
+the third round print under its marker. The lines hold counts and times only. If the session
+fails during the rounds, the test prints `playback-flag-check session-failed` and fails.
+
+The lines under a marker belong to that round. A round with more than one line, or with `none`,
+is repeated by running the check again. The first two rounds should print `flagged=false`, the first with
+`since_playback_ms` near `margin_ms` and possibly a non-zero `trimmed`. The third should print
+`flagged=true`, usually with `since_playback_ms=none`, because the tone was still playing when
+the speech began.
+
+A turn spoken after the tone ended is flagged exactly when the tone ended less than the margin
+before its first speech sample, so a line with `since_playback_ms` below `margin_ms` reads
+`flagged=true`. Both are rounded down, so equal values can go either way. A turn that began
+while the tone was playing is flagged whatever `since_playback_ms` reads. A quick answer on a
+device that reports a large latency can therefore print `flagged=true` in the first round
+without the rule being wrong; the check is then run again with a slightly longer pause in that
+round.
+
+Write down the three lines, with their markers, and the device used for each run.

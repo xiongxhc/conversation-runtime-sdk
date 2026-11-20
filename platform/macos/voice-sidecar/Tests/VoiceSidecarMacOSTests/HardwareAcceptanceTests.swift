@@ -115,8 +115,8 @@ private func hardwareModelPath() throws -> String {
     return modelPath
 }
 
-/// A person answers three tones; each round prints what the session decided
-/// for the turn it sent. Only counts and times are printed.
+/// A person answers three tones; under each round's marker it prints what the
+/// session decided for every turn it sent. Only counts and times are printed.
 @Test
 func optInPlaybackFlagHardwareCheck() async throws {
     let environment = ProcessInfo.processInfo.environment
@@ -140,9 +140,12 @@ func optInPlaybackFlagHardwareCheck() async throws {
         playbackService: playback,
         eventSink: InMemoryFrameSink()
     )
+    let reports = TurnPlaybackReportQueue()
     let failureController = SidecarFailureController(
         session: session,
-        exitHandler: {}
+        exitHandler: {
+            reports.markSessionFailed()
+        }
     )
     await playback.setRenderedHandler { identity in
         await failureController.perform {
@@ -170,7 +173,6 @@ func optInPlaybackFlagHardwareCheck() async throws {
             fallbackSessionID: sessionID
         )
     }
-    let reports = TurnPlaybackReportQueue()
     await session.setTurnPlaybackReportHandler { report in
         reports.append(report)
     }
@@ -192,16 +194,19 @@ func optInPlaybackFlagHardwareCheck() async throws {
                     control: .startCapture(sessionID: sessionID, operationID: 1)
                 ).atVersion(ChildProtocol.turnAudioVersion)
             )
-            for round in UInt64(1)...3 {
-                try await session.handleMedia(
-                    ChildFrame(
-                        audioSessionID: sessionID,
-                        frame: try toneFrame(generationID: round)
-                    ).atVersion(ChildProtocol.turnAudioVersion)
-                )
-                let report = try await reports.next(timeout: .seconds(30))
-                print(report.map(playbackFlagCheckLine) ?? "turn-audio none")
-            }
+            try await runPlaybackFlagCheckRounds(
+                3,
+                reports: reports,
+                playTone: { round in
+                    try await session.handleMedia(
+                        ChildFrame(
+                            audioSessionID: sessionID,
+                            frame: try toneFrame(generationID: round)
+                        ).atVersion(ChildProtocol.turnAudioVersion)
+                    )
+                },
+                printLine: { print($0) }
+            )
         },
         cleanup: {
             if !(await session.isTerminated) {
@@ -266,31 +271,109 @@ private actor InMemoryFrameSink: SidecarEventSink {
     }
 }
 
+/// How long the hardware check waits for the person's turns.
+private struct PlaybackFlagCheckTiming {
+    /// How long a round waits for its first turn, from the start of its tone.
+    let roundWait: Duration
+    /// How long a round stays open after its first turn, for any further one.
+    let roundSettle: Duration
+    /// How long the check keeps printing turns after the last round.
+    let finalWait: Duration
+
+    static let person = PlaybackFlagCheckTiming(
+        roundWait: .seconds(30),
+        roundSettle: .seconds(3),
+        finalWait: .seconds(5)
+    )
+}
+
+/// Plays each round's tone after a marker line and prints every report as it
+/// arrives, so the lines under a marker are the turns of that round. A round
+/// with none prints `turn-audio none`. Reports after the last round are
+/// printed for `finalWait`. A failed session prints one line and throws.
+private func runPlaybackFlagCheckRounds(
+    _ rounds: UInt64,
+    reports: TurnPlaybackReportQueue,
+    timing: PlaybackFlagCheckTiming = .person,
+    playTone: (UInt64) async throws -> Void,
+    printLine: (String) -> Void
+) async throws {
+    func sessionFailed() -> HardwareAcceptanceError {
+        printLine("playback-flag-check session-failed")
+        return .sessionFailed
+    }
+    /// Prints reports until the deadline, or until `settle` after the first.
+    func printReports(
+        until deadline: ContinuousClock.Instant,
+        settle: Duration?
+    ) async throws -> Int {
+        var deadline = deadline
+        var printed = 0
+        while let report = try await reports.next(before: deadline) {
+            printLine(playbackFlagCheckLine(report))
+            if printed == 0, let settle {
+                deadline = min(deadline, .now + settle)
+            }
+            printed += 1
+        }
+        if reports.sessionFailed {
+            throw sessionFailed()
+        }
+        return printed
+    }
+
+    for round in 1...rounds {
+        printLine("playback-flag-check round=\(round)")
+        let toneStart = ContinuousClock.now
+        do {
+            try await playTone(round)
+        } catch {
+            throw sessionFailed()
+        }
+        let printed = try await printReports(
+            until: toneStart + timing.roundWait,
+            settle: timing.roundSettle
+        )
+        if printed == 0 {
+            printLine("turn-audio none")
+        }
+    }
+    _ = try await printReports(until: .now + timing.finalWait, settle: nil)
+}
+
 /// The session's turn reports, taken one at a time in the order they came.
 private final class TurnPlaybackReportQueue: @unchecked Sendable {
     private let lock = NSLock()
     private var reports: [TurnPlaybackReport] = []
+    private var failed = false
 
     func append(_ report: TurnPlaybackReport) {
         lock.withLock { reports.append(report) }
     }
 
-    /// The next report, or nil when none comes within the timeout.
-    func next(timeout: Duration) async throws -> TurnPlaybackReport? {
-        let deadline = ContinuousClock.now + timeout
-        while true {
-            if let report = takeFirst() {
-                return report
-            }
-            guard ContinuousClock.now < deadline else {
-                return nil
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
+    func markSessionFailed() {
+        lock.withLock { failed = true }
     }
 
-    private func takeFirst() -> TurnPlaybackReport? {
-        lock.withLock { reports.isEmpty ? nil : reports.removeFirst() }
+    var sessionFailed: Bool {
+        lock.withLock { failed }
+    }
+
+    /// The next report, or nil at the deadline or once the session has
+    /// failed with no report left.
+    func next(before deadline: ContinuousClock.Instant) async throws -> TurnPlaybackReport? {
+        while true {
+            let (report, failed) = lock.withLock {
+                (reports.isEmpty ? nil : reports.removeFirst(), self.failed)
+            }
+            if let report {
+                return report
+            }
+            guard !failed, ContinuousClock.now < deadline else {
+                return nil
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
 }
 
@@ -326,6 +409,95 @@ func thePlaybackFlagCheckLineHoldsOnlyCounts() {
         playbackFlagCheckLine(flagged)
             == "turn-audio samples=32000 flagged=true trimmed=0 since_playback_ms=none "
             + "margin_ms=113 input_latency_ms=12 output_latency_ms=1"
+    )
+}
+
+/// A report told apart from others by its sample count alone.
+private func report(samples: Int) -> TurnPlaybackReport {
+    TurnPlaybackReport(
+        sampleCount: samples,
+        playbackOverlap: false,
+        trimmedSamples: 0,
+        sinceLastPlaybackEndNanoseconds: nil,
+        marginNanoseconds: 100_000_000,
+        latency: ReportedAudioLatency(inputNanoseconds: 0, outputNanoseconds: 0)
+    )
+}
+
+private let shortCheckTiming = PlaybackFlagCheckTiming(
+    roundWait: .milliseconds(200),
+    roundSettle: .milliseconds(100),
+    finalWait: .seconds(2)
+)
+
+@Test
+func theHardwareCheckPrintsEveryReportUnderItsRound() async throws {
+    let reports = TurnPlaybackReportQueue()
+    var lines: [String] = []
+    try await runPlaybackFlagCheckRounds(
+        3,
+        reports: reports,
+        timing: shortCheckTiming,
+        playTone: { round in
+            switch round {
+            case 1:
+                // A sentence split in two by a long pause.
+                reports.append(report(samples: 1))
+                reports.append(report(samples: 2))
+            case 3:
+                // A turn that finalizes after the last round's wait.
+                Task {
+                    try await Task.sleep(for: .milliseconds(400))
+                    reports.append(report(samples: 3))
+                }
+            default:
+                break
+            }
+        },
+        printLine: { lines.append($0) }
+    )
+
+    #expect(
+        lines == [
+            "playback-flag-check round=1",
+            playbackFlagCheckLine(report(samples: 1)),
+            playbackFlagCheckLine(report(samples: 2)),
+            "playback-flag-check round=2",
+            "turn-audio none",
+            "playback-flag-check round=3",
+            "turn-audio none",
+            playbackFlagCheckLine(report(samples: 3)),
+        ]
+    )
+}
+
+@Test
+func theHardwareCheckStopsWithALineWhenTheSessionFails() async throws {
+    let reports = TurnPlaybackReportQueue()
+    var lines: [String] = []
+    await #expect(throws: HardwareAcceptanceError.sessionFailed) {
+        try await runPlaybackFlagCheckRounds(
+            3,
+            reports: reports,
+            timing: shortCheckTiming,
+            playTone: { round in
+                if round == 1 {
+                    reports.append(report(samples: 1))
+                } else {
+                    reports.markSessionFailed()
+                }
+            },
+            printLine: { lines.append($0) }
+        )
+    }
+
+    #expect(
+        lines == [
+            "playback-flag-check round=1",
+            playbackFlagCheckLine(report(samples: 1)),
+            "playback-flag-check round=2",
+            "playback-flag-check session-failed",
+        ]
     )
 }
 
@@ -427,6 +599,7 @@ final class CaptureBufferWaiter: @unchecked Sendable {
 private enum HardwareAcceptanceError: Error {
     case captureTimedOut
     case playbackTimedOut
+    case sessionFailed
 }
 
 private actor CleanupRecorder {

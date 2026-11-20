@@ -319,3 +319,21 @@ func anAnswerStraightAfterTheReplyIsTrimmedAndUnmarked() async throws {
     #expect(audio.samples == TurnAudioSnapshot.pcm16(ContiguousArray(end.samples.dropFirst(trimmed))))
     #expect(!audio.playbackOverlap)
 }
+
+@Test
+func aTurnEndAfterTheTransitionOpenedNamesTheTransitionSamplesFirstSample() async throws {
+    let driver = try await BackendDriver()
+    try await driver.windows(30, speech: false)
+    try await driver.windows(15, speech: true)
+    try await driver.final()
+    try await driver.windows(6, speech: false)
+    // WhisperKit opens the transition before it cuts the turn, and a capture
+    // buffer can arrive in between: the next turn still starts with the
+    // pre-roll the transition took, 300 ms before the reset at 6.1 s.
+    driver.turn.beginTransition()
+    driver.windowEnd += 100_000_000
+    driver.turn.append([Float](repeating: 0, count: 1_600), arrivedAtNanoseconds: driver.windowEnd)
+    let end = driver.turn.turnEnd(configuration: configuration, discontinuities: 0)
+
+    #expect(end.capture?.nextTurnEarliestNanoseconds == s(5.8))
+}

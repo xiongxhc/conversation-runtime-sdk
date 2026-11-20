@@ -369,7 +369,8 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
     /// end; a turn without both has none. Its pre-roll is the samples before
     /// the first window the gate took for speech, none when the 160,000
     /// sample limit cut the speech later. The next turn starts with the
-    /// pre-roll held now. When any of these capture times is no longer
+    /// transition samples when a transition is open, and with the pre-roll
+    /// held now otherwise. When any of these capture times is no longer
     /// held, the turn hands on no speech. The marks are consumed: what the
     /// speech gate reports from here on belongs to the next turn.
     func turnEnd(
@@ -405,8 +406,14 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
             let preRoll = speechPosition > firstPosition
                 ? Int(min(speechPosition - firstPosition, UInt64(range.count)))
                 : 0
+            // An open transition already holds the next turn's audio, from
+            // the pre-roll it took; capture after that only extends it.
             let nextTurnPosition = state.capturePosition
-                &- UInt64(state.preRoll.count)
+                &- UInt64(
+                    state.isTransitioning
+                        ? state.transitionSamples.count
+                        : state.preRoll.count
+                )
             guard let first = captureNanoseconds(heldAt: firstPosition),
                 let last = captureNanoseconds(heldAt: lastPosition),
                 let nextTurnEarliest = captureNanoseconds(heldAt: nextTurnPosition)

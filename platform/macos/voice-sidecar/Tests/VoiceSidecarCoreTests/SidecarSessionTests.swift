@@ -1754,6 +1754,54 @@ func processingDelayChangesNoFlag() async throws {
 }
 
 @Test
+func aTurnEndKeepsPlaybackThatTheNextTurnCanHold() async throws {
+    let clock = ManualClock()
+    let (session, events) = try await capturingSession(version: 2, clock: clock)
+    // The person speaks over the tail of a reply at the end of turn A.
+    clock.set(s(11.5))
+    let frame = try await startPlayback(session)
+    clock.set(s(11.85))
+    try await session.playbackRendered(frame.identity)
+    // A 200 ms final silence: the next turn's pre-roll begins at s(11.9),
+    // before A's last sample.
+    try await session.publishRecognitionHypothesisFromWorker(final(1))
+    try await endTurn(
+        session,
+        capture: TurnCapture(
+            firstSampleNanoseconds: s(10),
+            lastSampleNanoseconds: s(12),
+            preRollSamples: 4_800,
+            nextTurnEarliestNanoseconds: s(11.9)
+        )
+    )
+    // Turn B starts with that pre-roll; the reply's end plus the margin,
+    // s(11.95), lies 800 samples into it.
+    try await session.publishRecognitionHypothesisFromWorker(final(1))
+    try await endTurn(
+        session,
+        capture: TurnCapture(
+            firstSampleNanoseconds: s(11.9),
+            lastSampleNanoseconds: s(13.9),
+            preRollSamples: 4_800,
+            nextTurnEarliestNanoseconds: s(14.2)
+        )
+    )
+
+    #expect(
+        await turnAudioFrames(events)
+            == [
+                turnAudioFrame(segmentID: 1, finalSegments: 1, playbackOverlap: true),
+                turnAudioFrame(
+                    segmentID: 1,
+                    finalSegments: 1,
+                    playbackOverlap: false,
+                    samples: Array(turnPCM.dropFirst(800))
+                ),
+            ]
+    )
+}
+
+@Test
 func aTurnWhoseSamplesAreAllTrimmedSendsNothing() async throws {
     let (session, events, _, _) = try await sessionWithReply(renderedAt: 11.9)
     try await session.publishRecognitionHypothesisFromWorker(final(1))

@@ -14,6 +14,13 @@ public final class VoiceProcessingAudioProcessor:
         _ window: [Float],
         _ samplesAfter: Int
     ) -> Void
+    /// Each buffer's converted samples and when the capture tap received
+    /// the buffer, on the uptime clock. It runs before the buffer's voice
+    /// windows are handed on.
+    public typealias StampedSamplesHandler = @Sendable (
+        _ samples: [Float],
+        _ arrivedAtNanoseconds: UInt64
+    ) -> Void
     public typealias DiscontinuityHandler = @Sendable () -> Void
     public typealias ConversionFailureHandler =
         @Sendable (SidecarServiceFailure) -> Void
@@ -24,6 +31,7 @@ public final class VoiceProcessingAudioProcessor:
         var relativeEnergyWindow = 20
         var callback: (([Float]) -> Void)?
         var voiceWindowHandler: VoiceWindowHandler?
+        var stampedSamplesHandler: StampedSamplesHandler?
         var discontinuityHandler: DiscontinuityHandler?
         var conversionFailureHandler: ConversionFailureHandler?
         var windowSamples: [Float] = []
@@ -125,6 +133,12 @@ public final class VoiceProcessingAudioProcessor:
     public func setVoiceWindowHandler(_ handler: VoiceWindowHandler?) {
         stateLock.withLock {
             state.voiceWindowHandler = handler
+        }
+    }
+
+    public func setStampedSamplesHandler(_ handler: StampedSamplesHandler?) {
+        stateLock.withLock {
+            state.stampedSamplesHandler = handler
         }
     }
 
@@ -245,6 +259,7 @@ public final class VoiceProcessingAudioProcessor:
             state.paused = true
             state.callback = nil
             state.voiceWindowHandler = nil
+            state.stampedSamplesHandler = nil
             state.discontinuityHandler = nil
             state.conversionFailureHandler = nil
             state.windowSamples = []
@@ -255,8 +270,8 @@ public final class VoiceProcessingAudioProcessor:
 
     func consumeCaptureEvent(_ event: CapturePCMEvent) {
         switch event {
-        case .buffer(let buffer):
-            process(buffer)
+        case .buffer(let buffer, let arrivedAtNanoseconds):
+            process(buffer, arrivedAtNanoseconds: arrivedAtNanoseconds)
         case .discontinuity:
             recognizerConverter.reset()
             let handler = stateLock.withLock {
@@ -267,7 +282,10 @@ public final class VoiceProcessingAudioProcessor:
         }
     }
 
-    private func process(_ buffer: AVAudioPCMBuffer) {
+    private func process(
+        _ buffer: AVAudioPCMBuffer,
+        arrivedAtNanoseconds: UInt64
+    ) {
         let samples: [Float]
         do {
             samples = try recognizerConverter.convert(buffer)
@@ -291,6 +309,7 @@ public final class VoiceProcessingAudioProcessor:
             guard !state.paused else {
                 return (
                     callback: Optional<(([Float]) -> Void)>.none,
+                    stampedSamplesHandler: Optional<StampedSamplesHandler>.none,
                     handler: Optional<VoiceWindowHandler>.none,
                     windows: [[Float]](),
                     remainder: 0
@@ -333,6 +352,7 @@ public final class VoiceProcessingAudioProcessor:
             }
             return (
                 callback: state.callback,
+                stampedSamplesHandler: state.stampedSamplesHandler,
                 handler: state.voiceWindowHandler,
                 windows: windows,
                 remainder: state.windowSamples.count
@@ -340,6 +360,7 @@ public final class VoiceProcessingAudioProcessor:
         }
 
         delivery.callback?(samples)
+        delivery.stampedSamplesHandler?(samples, arrivedAtNanoseconds)
         for (index, window) in delivery.windows.enumerated() {
             delivery.handler?(
                 window,

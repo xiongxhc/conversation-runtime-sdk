@@ -46,7 +46,38 @@ func voiceProcessingCaptureRingAcceptsOneHundredMillisecondBuffers() throws {
 
     let ring = try VoiceProcessingEngine.makeCaptureRing(format: format)
 
-    #expect(ring.copyFromTap(buffer) == .enqueued)
+    #expect(ring.copyFromTap(buffer, arrivedAtNanoseconds: 0) == .enqueued)
+}
+
+@Test
+func theCaptureRingCarriesEachBuffersArrivalTime() throws {
+    let format = try #require(
+        AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 48_000,
+            channels: 1,
+            interleaved: false
+        )
+    )
+    let buffer = try #require(
+        AVAudioPCMBuffer(
+            pcmFormat: format,
+            frameCapacity: 4_800
+        )
+    )
+    buffer.frameLength = 4_800
+    let ring = try VoiceProcessingEngine.makeCaptureRing(format: format)
+
+    #expect(ring.copyFromTap(buffer, arrivedAtNanoseconds: 111) == .enqueued)
+    #expect(ring.copyFromTap(buffer, arrivedAtNanoseconds: 222) == .enqueued)
+
+    var arrivals: [UInt64] = []
+    ring.drain { event in
+        if case .buffer(_, let arrivedAtNanoseconds) = event {
+            arrivals.append(arrivedAtNanoseconds)
+        }
+    }
+    #expect(arrivals == [111, 222])
 }
 
 @Test

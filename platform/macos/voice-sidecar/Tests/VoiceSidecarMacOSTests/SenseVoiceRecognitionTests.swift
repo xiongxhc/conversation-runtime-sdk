@@ -362,7 +362,10 @@ func finalSilencePublishesTheTurnBeforeItsBufferIsCleared(version: UInt16) async
     let speech = clip + clip + clip
     for start in stride(from: 0, to: speech.count, by: 1_600) {
         audioProcessor.consumeCaptureEvent(
-            .buffer(try captureBuffer(speech[start..<min(start + 1_600, speech.count)]))
+            .buffer(
+                try captureBuffer(speech[start..<min(start + 1_600, speech.count)]),
+                arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+            )
         )
         try await Task.sleep(for: .milliseconds(20))
     }
@@ -374,7 +377,10 @@ func finalSilencePublishesTheTurnBeforeItsBufferIsCleared(version: UInt16) async
     )
     while await !sink.hasTurnAudio, ContinuousClock.now < deadline {
         audioProcessor.consumeCaptureEvent(
-            .buffer(try captureBuffer(silence[...]))
+            .buffer(
+                try captureBuffer(silence[...]),
+                arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+            )
         )
         try await Task.sleep(for: .milliseconds(50))
     }
@@ -459,20 +465,33 @@ func senseVoiceSendsOnlyTheSpeechOfAShortTurnAfterALongSilence() async throws {
     // reset, and the turn buffer holds all of it.
     let silence = [Float](repeating: 0, count: 1_600)
     for _ in 0..<120 {
-        audioProcessor.consumeCaptureEvent(.buffer(try captureBuffer(silence[...])))
+        audioProcessor.consumeCaptureEvent(
+            .buffer(
+                try captureBuffer(silence[...]),
+                arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+            )
+        )
         try await Task.sleep(for: .milliseconds(20))
     }
     // Then 4.4 s of speech, as in the test above.
     let speech = Array(try loadTestWavSamples("zh.wav").prefix(70_400))
     for start in stride(from: 0, to: speech.count, by: 1_600) {
         audioProcessor.consumeCaptureEvent(
-            .buffer(try captureBuffer(speech[start..<min(start + 1_600, speech.count)]))
+            .buffer(
+                try captureBuffer(speech[start..<min(start + 1_600, speech.count)]),
+                arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+            )
         )
         try await Task.sleep(for: .milliseconds(20))
     }
     let deadline = ContinuousClock.now.advanced(by: .seconds(30))
     while await !sink.hasTurnAudio, ContinuousClock.now < deadline {
-        audioProcessor.consumeCaptureEvent(.buffer(try captureBuffer(silence[...])))
+        audioProcessor.consumeCaptureEvent(
+            .buffer(
+                try captureBuffer(silence[...]),
+                arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+            )
+        )
         try await Task.sleep(for: .milliseconds(50))
     }
     try await session.handleControl(
@@ -529,14 +548,22 @@ func aStraySpeechWindowAfterTheSpeechEndStillLetsTheTurnEnd() async throws {
     let speech = try loadTestWavSamples("zh.wav")
     for start in stride(from: 0, to: speech.count, by: 1_600) {
         audioProcessor.consumeCaptureEvent(
-            .buffer(try captureBuffer(speech[start..<min(start + 1_600, speech.count)]))
+            .buffer(
+                try captureBuffer(speech[start..<min(start + 1_600, speech.count)]),
+                arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+            )
         )
         try await Task.sleep(for: .milliseconds(20))
     }
     let silence = [Float](repeating: 0, count: 1_600)
     let deadline = ContinuousClock.now.advanced(by: .seconds(30))
     while await !sink.hasTurnAudio, ContinuousClock.now < deadline {
-        audioProcessor.consumeCaptureEvent(.buffer(try captureBuffer(silence[...])))
+        audioProcessor.consumeCaptureEvent(
+            .buffer(
+                try captureBuffer(silence[...]),
+                arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+            )
+        )
         try await Task.sleep(for: .milliseconds(50))
     }
     try await session.handleControl(

@@ -246,21 +246,30 @@ func captureRingDropsOverflowAndPreservesOrder() throws {
     )
 
     #expect(
-        ring.copyFromTap(try int16Buffer(format: format, samples: [1]))
+        ring.copyFromTap(
+            try int16Buffer(format: format, samples: [1]),
+            arrivedAtNanoseconds: 0
+        )
             == .enqueued
     )
     #expect(
-        ring.copyFromTap(try int16Buffer(format: format, samples: [2]))
+        ring.copyFromTap(
+            try int16Buffer(format: format, samples: [2]),
+            arrivedAtNanoseconds: 0
+        )
             == .enqueued
     )
     #expect(
-        ring.copyFromTap(try int16Buffer(format: format, samples: [3]))
+        ring.copyFromTap(
+            try int16Buffer(format: format, samples: [3]),
+            arrivedAtNanoseconds: 0
+        )
             == .capacityOverflow
     )
 
     var received: [Int16] = []
     ring.drain { event in
-        if case .buffer(let buffer) = event {
+        if case .buffer(let buffer, _) = event {
             received.append(
                 interleavedSamples(from: buffer, as: Int16.self)[0]
             )
@@ -270,7 +279,10 @@ func captureRingDropsOverflowAndPreservesOrder() throws {
     #expect(received == [1, 2])
     #expect(ring.droppedBufferCount == 1)
     #expect(
-        ring.copyFromTap(try int16Buffer(format: format, samples: [4]))
+        ring.copyFromTap(
+            try int16Buffer(format: format, samples: [4]),
+            arrivedAtNanoseconds: 0
+        )
             == .enqueued
     )
     var resumedEvents: [CaptureEventSnapshot] = []
@@ -278,7 +290,7 @@ func captureRingDropsOverflowAndPreservesOrder() throws {
         switch event {
         case .discontinuity:
             resumedEvents.append(.discontinuity)
-        case .buffer(let buffer):
+        case .buffer(let buffer, _):
             resumedEvents.append(
                 .sample(
                     interleavedSamples(
@@ -404,7 +416,7 @@ func captureRingConcurrentSPSCStressPreservesOrderAndBounds() throws {
                 switch event {
                 case .discontinuity:
                     received.recordDiscontinuity()
-                case .buffer(let buffer):
+                case .buffer(let buffer, _):
                     received.record(
                         interleavedSamples(
                             from: buffer,
@@ -422,7 +434,9 @@ func captureRingConcurrentSPSCStressPreservesOrderAndBounds() throws {
     producer.async {
         for value in 0..<iterations {
             sourceSamples[0] = Int16(value)
-            while ring.copyFromTap(source) == .capacityOverflow {
+            while ring.copyFromTap(source, arrivedAtNanoseconds: 0)
+                == .capacityOverflow
+            {
                 sched_yield()
             }
         }
@@ -460,16 +474,25 @@ func captureDiscontinuityPreventsVoiceWindowBridging() throws {
     )
 
     processor.consumeCaptureEvent(
-        .buffer(try floatBuffer(format: format, count: 800))
+        .buffer(
+            try floatBuffer(format: format, count: 800),
+            arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+        )
     )
     processor.consumeCaptureEvent(.discontinuity)
     processor.consumeCaptureEvent(
-        .buffer(try floatBuffer(format: format, count: 800))
+        .buffer(
+            try floatBuffer(format: format, count: 800),
+            arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+        )
     )
     #expect(recorder.count == 0)
 
     processor.consumeCaptureEvent(
-        .buffer(try floatBuffer(format: format, count: 800))
+        .buffer(
+            try floatBuffer(format: format, count: 800),
+            arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+        )
     )
     #expect(recorder.count == 1)
 }
@@ -502,15 +525,24 @@ func continuousCaptureSurvivesLogicalTurnRotation() throws {
     }
     try turn.startRecordingLive(inputDeviceID: nil, callback: nil)
     source.consumeCaptureEvent(
-        .buffer(try floatBuffer(format: format, count: 1_600))
+        .buffer(
+            try floatBuffer(format: format, count: 1_600),
+            arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+        )
     )
     turn.stopRecording()
     source.consumeCaptureEvent(
-        .buffer(try floatBuffer(format: format, count: 1_600))
+        .buffer(
+            try floatBuffer(format: format, count: 1_600),
+            arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+        )
     )
     try turn.startRecordingLive(inputDeviceID: nil, callback: nil)
     source.consumeCaptureEvent(
-        .buffer(try floatBuffer(format: format, count: 1_600))
+        .buffer(
+            try floatBuffer(format: format, count: 1_600),
+            arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+        )
     )
 
     #expect(recorder.count == 3)
@@ -538,7 +570,10 @@ func voiceProcessingAudioProcessorBoundsSessionHistory() throws {
     }
     for _ in 0..<4 {
         processor.consumeCaptureEvent(
-            .buffer(try floatBuffer(format: format, count: 1_600))
+            .buffer(
+                try floatBuffer(format: format, count: 1_600),
+                arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+            )
         )
     }
 

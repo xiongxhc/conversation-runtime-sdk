@@ -38,7 +38,8 @@ public enum CaptureRingPushResult: Equatable, Sendable {
 }
 
 public enum CapturePCMEvent: @unchecked Sendable {
-    case buffer(AVAudioPCMBuffer)
+    /// A captured buffer and when the tap received it, on the uptime clock.
+    case buffer(AVAudioPCMBuffer, arrivedAtNanoseconds: UInt64)
     case discontinuity
 }
 
@@ -72,6 +73,7 @@ private struct SystemMicrophonePermissionProvider: MicrophonePermissionProviding
 public final class CapturePCMBufferRing: @unchecked Sendable {
     private final class Slot {
         let buffer: AVAudioPCMBuffer
+        var arrivedAtNanoseconds: UInt64 = 0
         var discontinuityBefore = false
 
         init(buffer: AVAudioPCMBuffer) {
@@ -146,7 +148,8 @@ public final class CapturePCMBufferRing: @unchecked Sendable {
 
     @discardableResult
     public func copyFromTap(
-        _ source: AVAudioPCMBuffer
+        _ source: AVAudioPCMBuffer,
+        arrivedAtNanoseconds: UInt64
     ) -> CaptureRingPushResult {
         guard FormatSignature(source.format) == formatSignature else {
             OSAtomicIncrement64Barrier(&droppedBuffers)
@@ -199,6 +202,7 @@ public final class CapturePCMBufferRing: @unchecked Sendable {
             destinationList[index].mDataByteSize =
                 sourceList[index].mDataByteSize
         }
+        slot.arrivedAtNanoseconds = arrivedAtNanoseconds
         slot.discontinuityBefore = OSAtomicCompareAndSwap32Barrier(
             1,
             0,
@@ -220,7 +224,12 @@ public final class CapturePCMBufferRing: @unchecked Sendable {
                 slot.discontinuityBefore = false
                 handler(.discontinuity)
             }
-            handler(.buffer(slot.buffer))
+            handler(
+                .buffer(
+                    slot.buffer,
+                    arrivedAtNanoseconds: slot.arrivedAtNanoseconds
+                )
+            )
             read += 1
             OSAtomicIncrement64Barrier(&readSequence)
         }
@@ -273,7 +282,13 @@ final class CaptureBufferPump: @unchecked Sendable {
 
     @discardableResult
     func enqueue(_ buffer: AVAudioPCMBuffer) -> CaptureRingPushResult {
-        let result = ring.copyFromTap(buffer)
+        // Read in the tap callback, before anything else, so the stamp is
+        // as close to the buffer's arrival as the tap allows.
+        let arrivedAtNanoseconds = DispatchTime.now().uptimeNanoseconds
+        let result = ring.copyFromTap(
+            buffer,
+            arrivedAtNanoseconds: arrivedAtNanoseconds
+        )
         switch result {
         case .enqueued, .capacityOverflow:
             semaphore.signal()

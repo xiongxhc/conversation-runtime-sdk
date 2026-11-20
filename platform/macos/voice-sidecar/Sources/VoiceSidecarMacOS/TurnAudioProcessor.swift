@@ -11,6 +11,13 @@ enum TurnAudioProcessorError: Error, Equatable {
 final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
     typealias FailureHandler = @Sendable () -> Void
 
+    /// One appended chunk: the capture position just past its last sample
+    /// and when its buffer arrived, on the uptime clock.
+    private struct CaptureStamp {
+        let endPosition: UInt64
+        let arrivedAtNanoseconds: UInt64
+    }
+
     private struct State {
         var preRoll: ContiguousArray<Float> = []
         var transitionSamples: ContiguousArray<Float> = []
@@ -35,6 +42,9 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
         var firstSpeechStart: UInt64?
         /// The voice window that published the turn's last speech end.
         var lastSpeechEnd: UInt64?
+        /// One stamp per appended chunk still held by the turn buffer, the
+        /// pre-roll or the transition samples, oldest first.
+        var captureStamps: [CaptureStamp] = []
     }
 
     private let preRollSampleLimit: Int
@@ -139,7 +149,10 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
         )
     }
 
-    func append(_ samples: [Float]) {
+    func append(
+        _ samples: [Float],
+        arrivedAtNanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds
+    ) {
         guard !samples.isEmpty else {
             return
         }
@@ -190,6 +203,13 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
             } else if !state.audioSamples.isEmpty {
                 state.audioHasGap = true
             }
+            state.captureStamps.append(
+                CaptureStamp(
+                    endPosition: state.capturePosition,
+                    arrivedAtNanoseconds: arrivedAtNanoseconds
+                )
+            )
+            forgetUnheldCaptureStamps()
             return (callback: callback, failure: failure)
         }
         delivery.failure?()
@@ -204,6 +224,7 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
                 state.audioSamples.removeFirst(removed)
                 state.audioStartPosition &+= UInt64(removed)
             }
+            forgetUnheldCaptureStamps()
         }
     }
 
@@ -307,6 +328,41 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
     var capturePosition: UInt64 {
         stateLock.withLock {
             state.capturePosition
+        }
+    }
+
+    /// When the sample at a capture position was captured, on the uptime
+    /// clock: its chunk's arrival less one sample period for every sample
+    /// after it in the chunk. Nil for a position not yet captured or no
+    /// longer held.
+    func captureNanoseconds(ofPosition position: UInt64) -> UInt64? {
+        stateLock.withLock {
+            guard position >= earliestHeldPosition(),
+                position < state.capturePosition
+            else {
+                return nil
+            }
+            let stamps = state.captureStamps
+            var low = stamps.startIndex
+            var high = stamps.endIndex
+            while low < high {
+                let middle = low + (high - low) / 2
+                if stamps[middle].endPosition > position {
+                    high = middle
+                } else {
+                    low = middle + 1
+                }
+            }
+            guard low < stamps.endIndex else {
+                return nil
+            }
+            let stamp = stamps[low]
+            let (after, overflow) = (stamp.endPosition - position)
+                .multipliedReportingOverflow(by: turnAudioSampleNanoseconds)
+            guard !overflow, after < stamp.arrivedAtNanoseconds else {
+                return 0
+            }
+            return stamp.arrivedAtNanoseconds - after
         }
     }
 
@@ -420,6 +476,31 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
     func reset() {
         stateLock.withLock {
             state = State()
+        }
+    }
+
+    /// The earliest capture position the turn buffer, the pre-roll or the
+    /// transition samples hold; the latest position when none holds any.
+    /// The pre-roll and the transition samples run up to the latest sample.
+    /// Call with the state lock held.
+    private func earliestHeldPosition() -> UInt64 {
+        var earliest = state.capturePosition
+            &- UInt64(max(state.preRoll.count, state.transitionSamples.count))
+        if !state.audioSamples.isEmpty {
+            earliest = min(earliest, state.audioStartPosition)
+        }
+        return earliest
+    }
+
+    /// Drops the stamps of chunks that no held sample belongs to. Call with
+    /// the state lock held.
+    private func forgetUnheldCaptureStamps() {
+        let earliest = earliestHeldPosition()
+        let unheld = state.captureStamps.prefix {
+            $0.endPosition <= earliest
+        }.count
+        if unheld > 0 {
+            state.captureStamps.removeFirst(unheld)
         }
     }
 

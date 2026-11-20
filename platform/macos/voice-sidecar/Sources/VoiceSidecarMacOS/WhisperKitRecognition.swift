@@ -1268,10 +1268,13 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
 
         let voiceMailbox = RecognitionVoiceMailbox(capacity: 8)
         self.voiceMailbox = voiceMailbox
+        audioProcessor.setStampedSamplesHandler { [turnAudioProcessor] samples, arrived in
+            turnAudioProcessor.append(samples, arrivedAtNanoseconds: arrived)
+        }
         audioProcessor.setVoiceWindowHandler { [turnAudioProcessor] window, samplesAfter in
-            // The capture callback fed the turn buffer before the window
-            // handler runs, so the window ends `samplesAfter` samples before
-            // the turn buffer's latest position.
+            // The stamped-samples handler fed the turn buffer before the
+            // window handler runs, so the window ends `samplesAfter` samples
+            // before the turn buffer's latest position.
             voiceMailbox.enqueue(
                 .window(
                     window,
@@ -1305,10 +1308,9 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         )
 
         try audioProcessor.startRecordingLive(
-            inputDeviceID: nil
-        ) { [turnAudioProcessor] samples in
-            turnAudioProcessor.append(samples)
-        }
+            inputDeviceID: nil,
+            callback: nil
+        )
         startTranscriptionWorker(
             transcriber: transcriber,
             stopState: stopState,
@@ -1323,6 +1325,7 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         recognitionResetTask = nil
         turnAudioProcessor.cancelTransition()
         audioProcessor.setVoiceWindowHandler(nil)
+        audioProcessor.setStampedSamplesHandler(nil)
         audioProcessor.setDiscontinuityHandler(nil)
         voiceMailbox?.finish()
         voiceMailbox = nil

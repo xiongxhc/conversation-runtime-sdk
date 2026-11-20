@@ -828,8 +828,8 @@ public actor SidecarSession {
             recognitionState = .startAttempted
             try await recognitionService.start(configuration: configuration)
             recognitionState = .started
-            // The default device can change while capture is paused, so the
-            // resumed session reports the devices it actually came back on.
+            // A device change while capture is paused ends the session, so
+            // the resumed session re-reports the devices it resumed on.
             try await emitAudioDeviceStatus(configuration)
             try await send(
                 ChildFrame(

@@ -90,36 +90,40 @@ restarting recognition after a recoverable recognition failure, discards the
 turn in progress, which then sends nothing either. In a version 1 session the
 recognition backend copies no turn audio at all.
 
-The playback flag is set when playback was active in any voice window between
-the turn's first speech start and its last speech end, speech or not, so a pause
-inside the turn cannot hide playback; when playback was active in a window the
-voice detector took for speech; or when a speech start was sent while playback
-was active. It is also set when playback was active in a voice window of the
-lead before the turn's first speech start: the window that speech start follows,
-or one of the windows before it that the speech-start threshold, the 300 ms
-pre-roll and one second for capture buffering cover, each in whole 100 ms
-windows (15 with a 200 ms threshold). Windows are counted as they are
-processed, and a window captured while the reply was still playing can be
-processed after it ended; the buffering allowance covers that delay. The cost
-is that a turn starting within the lead after the reply stopped is flagged, and
-so is not used to learn a voice and cannot answer an identity question except to
-clear it with a no. A capture discontinuity forgets playback before it. Playback
-in the silence after the turn's last speech end does not mark that turn: those
-samples are not sent. Playback earlier than the lead also marks a turn when the
-previous turn's last speech start lies at or after the time that turn's end
-names for the next turn's audio (described below: 1.3 seconds before its reset,
-which at a 600 ms final silence with no stray window in it holds for any turn
-whose last speech end is at most 700 ms after its last speech start): a reply
-played after it counts as playback in a pause of the next turn, which is flagged
-however long the person waits.
-Voice windows reach the session sooner than the turn end, which follows the
-turn's last hypothesis, so a window can arrive before the end of the turn before
-its own. Each turn end therefore names the earliest time the next turn's audio
-can begin (the backend's 300 ms pre-roll plus one second for capture buffering),
-and any overlap, speech start, or playback in a pause seen at or after that time
-also counts for the next turn. A turn can be marked for overlap that falls just
-outside its audio; it is not left unmarked for overlap between its first speech
-start and last speech end that reached the session before its end.
+The playback flag is decided from capture and playback times on one clock, the
+machine's monotonic uptime clock. Each captured buffer is stamped when it
+arrives, and a sample's capture time is its buffer's arrival less one sample
+period for every sample after it in that buffer. The companion's playback is
+kept as intervals on the same clock: an interval opens when a frame is enqueued
+while nothing is queued for playback, and closes when the last queued frame has
+been rendered, or when a flush that leaves nothing queued has returned from the
+player. An interval that is still open has no end. A turn whose capture times
+the turn buffer no longer holds sends nothing.
+
+Every interval is widened on both sides by a margin of 100 ms plus the input
+and output latency the audio engine reports for the devices in use. An interval
+touches the turn when its start, less the margin, is before the capture time of
+the turn's last sample and its end, plus the margin, is after that of its first.
+The turn's pre-roll is the samples captured before the first voice window the
+voice detector took for speech; none when the 160,000-sample limit cuts the turn
+later.
+
+- No interval touches the turn: the samples are sent whole and unflagged.
+- Every touching interval ends, plus the margin, no later than the capture time
+  of the first sample after the pre-roll: the leading samples captured before
+  the latest of those ends plus the margin are dropped, and the rest are sent
+  unflagged. If none remain, nothing is sent.
+- Otherwise the samples are sent whole and flagged.
+
+The samples can therefore begin later than the pre-roll, when a reply ended
+inside it. A turn spoken over a reply, playback in a pause inside the turn, and
+playback still going on at the turn's end all flag it. A flagged turn is not used
+to learn a voice and cannot answer an identity question except to clear it with
+a no. Nothing carries from one turn to the next: each turn is judged only on the
+capture times of its own samples, so when its voice windows, its speech start or
+its end reach the session changes nothing. At each turn end, intervals that
+ended, plus the margin, before the earliest sample the next turn can hold are
+forgotten.
 
 Both recognition backends queue the turn's end behind the turn's last
 hypothesis and ahead of the next turn's first, and standard output preserves

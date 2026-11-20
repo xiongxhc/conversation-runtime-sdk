@@ -7,7 +7,8 @@ import Testing
 // A version 2 session fed the way a recognition backend feeds it: every
 // 100 ms window goes into the turn buffer, through the speech gate and to the
 // session, and the turn ends with the buffer's own turn end. Only the
-// backend's model and clock are replaced.
+// backend's model and the uptime clock are replaced; the session and the
+// buffer's stamps read the same clock.
 
 private actor FrameSink: SidecarEventSink {
     private(set) var frames: [ChildFrame] = []
@@ -47,20 +48,45 @@ private let configuration = SidecarConfiguration(
 /// the speech began, and the sent audio starts the 300 ms pre-roll before it.
 private let preRollSamples = 4_800
 
+private func s(_ seconds: Double) -> UInt64 {
+    UInt64((seconds * 1_000_000_000).rounded())
+}
+
+private final class ManualClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nanoseconds: UInt64 = 0
+
+    func set(_ nanoseconds: UInt64) {
+        lock.withLock {
+            self.nanoseconds = nanoseconds
+        }
+    }
+
+    var read: @Sendable () -> UInt64 {
+        { [self] in
+            lock.withLock { nanoseconds }
+        }
+    }
+}
+
 private final class BackendDriver {
     let session: SidecarSession
     let sink = FrameSink()
     let turn = TurnAudioProcessor()
+    let clock = ManualClock()
     var gate = RecognitionSpeechGate(thresholdMilliseconds: 200)
-    var clock: UInt64 = 0
+    /// When the latest window's buffer arrived, on the uptime clock.
+    var windowEnd = s(1)
     var segmentID: UInt64 = 0
 
     init() async throws {
+        clock.set(windowEnd)
         session = SidecarSession(
             audioService: QuietAudio(),
             recognitionService: QuietRecognition(),
             playbackService: QuietPlayback(),
-            eventSink: sink
+            eventSink: sink,
+            clock: clock.read
         )
         try await session.handleControl(
             ChildFrame(
@@ -80,23 +106,28 @@ private final class BackendDriver {
 
     func windows(_ count: Int, speech: Bool) async throws {
         for _ in 0..<count {
-            clock += 100
-            turn.append([Float](repeating: speech ? 0.25 : 0, count: 1_600))
+            windowEnd += 100_000_000
+            clock.set(windowEnd)
+            let milliseconds = windowEnd / 1_000_000
+            turn.append(
+                [Float](repeating: speech ? 0.25 : 0, count: 1_600),
+                arrivedAtNanoseconds: windowEnd
+            )
             try await session.observeBargeInFromRecognitionWorker(
                 isSpeech: speech,
                 frameMilliseconds: 100,
-                atMilliseconds: clock
+                atMilliseconds: milliseconds
             )
             let transition = gate.observe(isSpeech: speech)
             turn.observe(transition, windowEndingAt: turn.capturePosition)
             switch transition {
             case .started:
                 try await session.publishVoiceActivityFromRecognitionWorker(
-                    .speechStarted(atMilliseconds: clock)
+                    .speechStarted(atMilliseconds: milliseconds)
                 )
             case .ended:
                 try await session.publishVoiceActivityFromRecognitionWorker(
-                    .speechEnded(atMilliseconds: clock)
+                    .speechEnded(atMilliseconds: milliseconds)
                 )
             case .continued, .none:
                 break
@@ -112,17 +143,14 @@ private final class BackendDriver {
     }
 
     /// The final-silence reset, as SenseVoice runs it.
-    func endTurn() async throws {
-        try await session.publishTurnEndedFromRecognitionWorker(
-            turn.turnEnd(
-                configuration: configuration,
-                atMilliseconds: clock,
-                discontinuities: 0
-            )
-        )
+    @discardableResult
+    func endTurn() async throws -> RecognitionTurnEnd {
+        let end = turn.turnEnd(configuration: configuration, discontinuities: 0)
+        try await session.publishTurnEndedFromRecognitionWorker(end)
         turn.beginTransition()
         try turn.startRecordingLive(inputDeviceID: nil, callback: nil)
         segmentID = 0
+        return end
     }
 
     func startPlayback(generationID: UInt64) async throws -> PCMFrame {
@@ -142,6 +170,13 @@ private final class BackendDriver {
             ChildFrame(audioSessionID: 7, frame: frame).atVersion(2)
         )
         return frame
+    }
+
+    /// The reply's last frame is rendered `after` nanoseconds past the latest
+    /// window's arrival.
+    func render(_ frame: PCMFrame, after: UInt64 = 0) async throws {
+        clock.set(windowEnd + after)
+        try await session.playbackRendered(frame.identity)
     }
 
     func turnAudio() async -> [TurnAudioFrame] {
@@ -176,7 +211,7 @@ func playbackInTheGapThatEndedBeforeThePersonSpeaksLeavesTheTurnUnmarked() async
     try await driver.endTurn()
     let reply = try await driver.startPlayback(generationID: 5)
     try await driver.windows(60, speech: false)
-    try await driver.session.playbackRendered(reply.identity)
+    try await driver.render(reply)
     try await driver.windows(20, speech: false)
 
     try await driver.windows(15, speech: true)
@@ -198,7 +233,7 @@ func playbackInAPauseInsideTheTurnMarksIt() async throws {
     try await driver.windows(1, speech: false)
     let reply = try await driver.startPlayback(generationID: 5)
     try await driver.windows(2, speech: false)
-    try await driver.session.playbackRendered(reply.identity)
+    try await driver.render(reply)
     try await driver.windows(1, speech: false)
     try await driver.windows(10, speech: true)
     try await driver.final()
@@ -222,4 +257,65 @@ func aTurnWithAFinalButNoSpeechStartSendsNothing() async throws {
     try await driver.endTurn()
 
     #expect(await driver.turnAudio().isEmpty)
+}
+
+@Test
+func thePreRollCountIsTheSamplesBeforeTheFirstSpeechWindow() async throws {
+    let driver = try await BackendDriver()
+    try await driver.windows(150, speech: false)
+    try await driver.windows(15, speech: true)
+    try await driver.final()
+    try await driver.windows(6, speech: false)
+    let end = try await driver.endTurn()
+
+    // Speech began in the window that arrived at 16.1 s; the sent samples
+    // start 300 ms before it and end with the window that ended the speech.
+    let capture = try #require(end.capture)
+    #expect(capture.preRollSamples == 4_800)
+    #expect(capture.firstSampleNanoseconds == s(15.7))
+    #expect(capture.lastSampleNanoseconds == s(17.6) - turnAudioSampleNanoseconds)
+    // The pre-roll the next turn starts from: the last 300 ms before the reset.
+    #expect(capture.nextTurnEarliestNanoseconds == s(17.8))
+}
+
+@Test
+func playbackOverOnlyTheUnsentStartOfALongTurnLeavesItUnmarked() async throws {
+    let driver = try await BackendDriver()
+    try await driver.windows(30, speech: false)
+    // The person speaks over a reply, which the barge-in stops within the
+    // turn's first second; only the last 160,000 samples are sent.
+    _ = try await driver.startPlayback(generationID: 5)
+    try await driver.windows(120, speech: true)
+    try await driver.final()
+    try await driver.windows(6, speech: false)
+    let end = try await driver.endTurn()
+
+    let audio = try #require(await driver.turnAudio().first)
+    #expect(audio.samples.count == 160_000)
+    #expect(!audio.playbackOverlap)
+    #expect(end.capture?.preRollSamples == 0)
+}
+
+@Test
+func anAnswerStraightAfterTheReplyIsTrimmedAndUnmarked() async throws {
+    let driver = try await BackendDriver()
+    try await driver.windows(30, speech: false)
+    let reply = try await driver.startPlayback(generationID: 5)
+    try await driver.windows(20, speech: false)
+    try await driver.render(reply, after: 50_000_000)
+    // The first speech window begins 150 ms after the reply was rendered.
+    try await driver.windows(2, speech: false)
+    try await driver.windows(15, speech: true)
+    try await driver.final()
+    try await driver.windows(6, speech: false)
+    let end = try await driver.endTurn()
+
+    // The reply's end plus the 100 ms margin falls 250 ms into the turn's
+    // samples, inside the 300 ms pre-roll.
+    let trimmed = 4_000
+    let audio = try #require(await driver.turnAudio().first)
+    #expect(end.samples.count == preRollSamples + 24_000 + 1_600)
+    #expect(audio.samples.count == end.samples.count - trimmed)
+    #expect(audio.samples == TurnAudioSnapshot.pcm16(ContiguousArray(end.samples.dropFirst(trimmed))))
+    #expect(!audio.playbackOverlap)
 }

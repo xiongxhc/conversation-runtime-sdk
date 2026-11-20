@@ -525,7 +525,6 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
             hypothesisPipeline?.enqueueTurnEnded(
                 turnAudioProcessor.turnEnd(
                     configuration: configuration,
-                    atMilliseconds: elapsedMilliseconds(),
                     discontinuities: discontinuityCount
                 )
             )
@@ -600,7 +599,7 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
                 hypothesisPipeline?.enqueueTurnEnded(
                     RecognitionTurnEnd(
                         samples: [],
-                        nextTurnFromMilliseconds: 0,
+                        capture: nil,
                         discontinuities: discontinuityCount - 1
                     )
                 )

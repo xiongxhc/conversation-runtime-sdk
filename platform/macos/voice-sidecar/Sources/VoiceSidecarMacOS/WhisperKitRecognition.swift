@@ -1487,7 +1487,7 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             endedTurn = configuration.collectsTurnAudio
                 ? RecognitionTurnEnd(
                     samples: [],
-                    nextTurnFromMilliseconds: 0,
+                    capture: nil,
                     discontinuities: discontinuityCount &- 1
                 )
                 : nil
@@ -1496,7 +1496,6 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             endedTurn = configuration.collectsTurnAudio
                 ? turnAudioProcessor.turnEnd(
                     configuration: configuration,
-                    atMilliseconds: elapsedMilliseconds(),
                     discontinuities: discontinuityCount
                 )
                 : nil

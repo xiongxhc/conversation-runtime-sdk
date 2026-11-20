@@ -137,7 +137,12 @@ func printingTurnAudioNeverPrintsItsSamples() {
     )
     let end = RecognitionTurnEnd(
         samples: [0.123_45, -0.234_56],
-        nextTurnFromMilliseconds: 900,
+        capture: TurnCapture(
+            firstSampleNanoseconds: 1_000_000_000,
+            lastSampleNanoseconds: 1_000_062_500,
+            preRollSamples: 0,
+            nextTurnEarliestNanoseconds: 1_300_000_000
+        ),
         discontinuities: 0
     )
     var dumped = ""
@@ -154,4 +159,5 @@ func printingTurnAudioNeverPrintsItsSamples() {
         #expect(!printed.contains("0.234"))
     }
     #expect(String(describing: frame).contains("sampleCount: 2"))
+    #expect(String(describing: end).contains("sampleCount: 2"))
 }

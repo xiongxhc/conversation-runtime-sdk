@@ -547,6 +547,28 @@ actor ControllablePlaybackService: SidecarPlaybackService {
     }
 }
 
+/// An uptime clock the test sets by hand, in nanoseconds.
+final class ManualClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nanoseconds: UInt64
+
+    init(_ nanoseconds: UInt64 = 0) {
+        self.nanoseconds = nanoseconds
+    }
+
+    func set(_ nanoseconds: UInt64) {
+        lock.withLock {
+            self.nanoseconds = nanoseconds
+        }
+    }
+
+    var read: @Sendable () -> UInt64 {
+        { [self] in
+            lock.withLock { nanoseconds }
+        }
+    }
+}
+
 func waitUntil(
     timeout: Duration = .seconds(1),
     condition: @escaping @Sendable () async -> Bool

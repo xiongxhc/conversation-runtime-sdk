@@ -1514,7 +1514,12 @@ private actor AsyncGate {
 private func turnEnd(_ samples: ContiguousArray<Float>) -> RecognitionTurnEnd {
     RecognitionTurnEnd(
         samples: samples,
-        nextTurnFromMilliseconds: 0,
+        capture: TurnCapture(
+            firstSampleNanoseconds: 0,
+            lastSampleNanoseconds: UInt64(samples.count - 1) * turnAudioSampleNanoseconds,
+            preRollSamples: 0,
+            nextTurnEarliestNanoseconds: 0
+        ),
         discontinuities: 0
     )
 }

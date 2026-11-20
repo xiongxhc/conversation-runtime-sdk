@@ -26,12 +26,11 @@ public struct RecognitionTurnEnd: Equatable, Sendable {
     /// The turn's speech in its 16 kHz mono buffer, as it stood before the
     /// reset cleared it: from the first speech start, moved earlier by the
     /// speech-start threshold and the pre-roll, to the last speech end, and
-    /// at most 160,000 samples. Empty for a turn with no speech start.
+    /// at most 160,000 samples. Empty for a turn with no speech start, and
+    /// for one whose capture times the buffer no longer holds.
     public let samples: ContiguousArray<Float>
-    /// On the clock of the backend's voice windows and voice activity: the
-    /// earliest time the next turn's audio can begin. Playback overlap seen
-    /// at or after it also marks the next turn.
-    public let nextTurnFromMilliseconds: UInt64
+    /// When `samples` were captured. Nil exactly when `samples` is empty.
+    public let capture: TurnCapture?
     /// How many capture discontinuities the backend had published when the
     /// turn ended. A turn end the session receives after a later
     /// discontinuity sends nothing.
@@ -39,11 +38,11 @@ public struct RecognitionTurnEnd: Equatable, Sendable {
 
     public init(
         samples: ContiguousArray<Float>,
-        nextTurnFromMilliseconds: UInt64,
+        capture: TurnCapture?,
         discontinuities: UInt64
     ) {
         self.samples = samples
-        self.nextTurnFromMilliseconds = nextTurnFromMilliseconds
+        self.capture = capture
         self.discontinuities = discontinuities
     }
 }
@@ -54,7 +53,7 @@ extension RecognitionTurnEnd: CustomStringConvertible, CustomDebugStringConverti
 {
     public var description: String {
         "RecognitionTurnEnd(sampleCount: \(samples.count), "
-            + "nextTurnFromMilliseconds: \(nextTurnFromMilliseconds), "
+            + "capture: \(capture.map(String.init(describing:)) ?? "nil"), "
             + "discontinuities: \(discontinuities))"
     }
 
@@ -67,7 +66,7 @@ extension RecognitionTurnEnd: CustomStringConvertible, CustomDebugStringConverti
             self,
             children: [
                 "sampleCount": samples.count,
-                "nextTurnFromMilliseconds": nextTurnFromMilliseconds,
+                "capture": capture as Any,
                 "discontinuities": discontinuities,
             ]
         )
@@ -162,6 +161,8 @@ public actor SidecarSession {
     private let recognitionService: any SidecarRecognitionService
     private let playbackService: any SidecarPlaybackService
     private let eventSink: any SidecarEventSink
+    /// The uptime clock capture is stamped on, in nanoseconds.
+    private let clock: @Sendable () -> UInt64
 
     private static let deferredMediaLimit = 32
 
@@ -180,18 +181,10 @@ public actor SidecarSession {
     /// received after it carries this version.
     private var protocolVersion: UInt16?
     private var turn = VoiceTurn()
-    /// The latest voice window or speech start that overlapped playback, on
-    /// the recognition backend's clock.
-    private var latestOverlapMilliseconds: UInt64?
-    /// The latest speech start, on the same clock.
-    private var latestSpeechStartMilliseconds: UInt64?
-    /// Voice windows processed since the latest one in which playback was
-    /// active; nil when none was since the session began or the latest
-    /// capture discontinuity.
-    private var windowsSincePlayback: UInt64?
-    /// The time of that window, on the recognition backend's clock; nil also
-    /// after recognition restarts, since that clock restarts with it.
-    private var latestPlaybackWindowMilliseconds: UInt64?
+    /// When the companion's playback was audible, on `clock`.
+    private var playbackIntervals = PlaybackIntervals()
+    /// How far each playback interval is widened on both sides.
+    private var playbackMarginNanoseconds = playbackMarginBaseNanoseconds
     private var captureDiscontinuities: UInt64 = 0
 
     public var isTerminated: Bool {
@@ -202,12 +195,14 @@ public actor SidecarSession {
         audioService: any SidecarAudioService,
         recognitionService: any SidecarRecognitionService,
         playbackService: any SidecarPlaybackService,
-        eventSink: any SidecarEventSink
+        eventSink: any SidecarEventSink,
+        clock: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
     ) {
         self.audioService = audioService
         self.recognitionService = recognitionService
         self.playbackService = playbackService
         self.eventSink = eventSink
+        self.clock = clock
     }
 
     public func handleControl(_ frame: ChildFrame) async throws {
@@ -287,9 +282,13 @@ public actor SidecarSession {
                 return
             }
 
+            let startsPlayback = !playbackBuffer.isPlaybackActive
             var nextBuffer = playbackBuffer
             try nextBuffer.enqueue(audio.frame)
             playbackBuffer = nextBuffer
+            if startsPlayback {
+                playbackIntervals.open(atNanoseconds: clock())
+            }
             try await playbackService.enqueue(audio.frame)
             guard phase == playbackPhase,
                   playbackBuffer.contains(audio.frame.identity)
@@ -325,7 +324,11 @@ public actor SidecarSession {
             // repeat after their frame already left the buffer. Playback is
             // strictly ordered, so resolve the prefix through the completed
             // frame and report each acknowledgement in order.
-            for rendered in playbackBuffer.markRenderedThrough(identity) {
+            let renderedFrames = playbackBuffer.markRenderedThrough(identity)
+            if !renderedFrames.isEmpty, !playbackBuffer.isPlaybackActive {
+                playbackIntervals.close(atNanoseconds: clock())
+            }
+            for rendered in renderedFrames {
                 try await send(
                     ChildFrame(
                         control: .playbackRendered(
@@ -445,33 +448,41 @@ public actor SidecarSession {
         guard end.discontinuities == captureDiscontinuities else {
             // The turn ended before a discontinuity the session has already
             // dropped it for. What reached the session since then is the
-            // old turn's last finals, which no later turn may claim, and
-            // speech and overlap after the gap, which stay.
+            // old turn's last finals, which no later turn may claim.
             turn.dropFinals()
             return
         }
         let ended = turn
-        // What reached the session at or after the time the next turn's
-        // audio can begin may belong to the next turn, so it carries over:
-        // overlap, a speech start (or speech still going on), and playback
-        // in a pause after it.
-        let nextFrom = end.nextTurnFromMilliseconds
-        turn = VoiceTurn(
-            playbackOverlap: latestOverlapMilliseconds.map { $0 >= nextFrom } ?? false
-        )
-        if voiceActivityActive
-            || latestSpeechStartMilliseconds.map({ $0 >= nextFrom }) == true
-        {
-            turn.speechStarted = true
-            turn.pausePlaybackMilliseconds = ended.pausePlaybackMilliseconds
-                .flatMap { $0 >= nextFrom ? $0 : nil }
+        turn = VoiceTurn()
+        guard let capture = end.capture, !end.samples.isEmpty else {
+            return
         }
+        // The verdict reads only capture and playback times, so when the
+        // session hears of the turn does not change it.
+        let verdict = playbackIntervals.verdict(
+            for: capture,
+            marginNanoseconds: playbackMarginNanoseconds
+        )
+        playbackIntervals.forget(
+            endedBefore: capture.nextTurnEarliestNanoseconds,
+            marginNanoseconds: playbackMarginNanoseconds
+        )
         guard protocolVersion == ChildProtocol.turnAudioVersion,
             let segmentID = ended.lastFinalSegmentID
         else {
             return
         }
-        let pcm = TurnAudioSnapshot.pcm16(end.samples)
+        var samples = end.samples
+        var playbackOverlap = false
+        switch verdict {
+        case .clear:
+            break
+        case .trimmed(let leadingSamples):
+            samples = ContiguousArray(samples.dropFirst(leadingSamples))
+        case .flagged:
+            playbackOverlap = true
+        }
+        let pcm = TurnAudioSnapshot.pcm16(samples)
         guard !pcm.isEmpty else {
             return
         }
@@ -481,7 +492,7 @@ public actor SidecarSession {
                     sessionID: configuration.sessionID,
                     segmentID: segmentID,
                     finalSegments: UInt16(clamping: ended.finalSegmentIDs.count),
-                    playbackOverlap: ended.playbackOverlap,
+                    playbackOverlap: playbackOverlap,
                     samples: pcm
                 )
             )
@@ -554,12 +565,6 @@ public actor SidecarSession {
         if case .speechStarted = activity, voiceActivityActive {
             return
         }
-        let startsOverPlayback: Bool
-        if case .speechStarted = activity {
-            startsOverPlayback = playbackBuffer.isPlaybackActive
-        } else {
-            startsOverPlayback = false
-        }
         try await send(
             ChildFrame(
                 control: .voiceActivity(
@@ -569,35 +574,7 @@ public actor SidecarSession {
             )
         )
         switch activity {
-        case .speechStarted(let atMilliseconds):
-            voiceActivityActive = true
-            // Playback in a pause after an earlier speech start of the turn
-            // lies between the turn's first speech start and a later speech
-            // end, inside the turn's audio. Playback shortly before the
-            // turn's first speech start lies in the lead its audio starts
-            // with.
-            let playbackInLead =
-                !turn.speechStarted
-                && windowsSincePlayback.map { $0 <= turnAudioLeadWindows } == true
-            if startsOverPlayback || turn.pausePlaybackMilliseconds != nil {
-                markPlaybackOverlap(atMilliseconds: atMilliseconds)
-            } else if playbackInLead {
-                // The playback the lead stands for was in an earlier window;
-                // the mark carries that window's time, or a short turn would
-                // carry it into the next turn as well. A recognition restart
-                // clears that time with its clock; the speech start's stands
-                // in for it.
-                markPlaybackOverlap(
-                    atMilliseconds: latestPlaybackWindowMilliseconds ?? atMilliseconds
-                )
-            }
-            turn.speechStarted = true
-            turn.pausePlaybackMilliseconds = nil
-            latestSpeechStartMilliseconds = max(
-                latestSpeechStartMilliseconds ?? atMilliseconds,
-                atMilliseconds
-            )
-        case .speechContinued:
+        case .speechStarted, .speechContinued:
             voiceActivityActive = true
         case .speechEnded:
             voiceActivityActive = false
@@ -605,25 +582,7 @@ public actor SidecarSession {
             // A discontinuity drops the turn in progress.
             captureDiscontinuities += 1
             turn = VoiceTurn()
-            windowsSincePlayback = nil
-            latestPlaybackWindowMilliseconds = nil
         }
-    }
-
-    /// The voice windows a turn's audio can start before the window its
-    /// first speech start follows: the speech-start threshold and the
-    /// pre-roll, each in whole windows, and the capture buffering allowance,
-    /// which also covers alignment. A window is counted when it is
-    /// processed, and windows captured while playback was active can be
-    /// processed after it ended.
-    private var turnAudioLeadWindows: UInt64 {
-        func windows(_ milliseconds: UInt64) -> UInt64 {
-            let window = BargeInGate.windowMilliseconds
-            return (milliseconds + window - 1) / window
-        }
-        return windows(configuration?.speechStartMilliseconds ?? 0)
-            + windows(turnAudioPreRollMilliseconds)
-            + windows(captureBufferingAllowanceMilliseconds)
     }
 
     private func sendRecognitionHypothesis(
@@ -649,19 +608,6 @@ public actor SidecarSession {
         atMilliseconds: UInt64
     ) async throws -> Bool {
         let configuration = try requireCapturing()
-        if playbackBuffer.isPlaybackActive {
-            windowsSincePlayback = 0
-            latestPlaybackWindowMilliseconds = atMilliseconds
-            if isSpeech || voiceActivityActive {
-                markPlaybackOverlap(atMilliseconds: atMilliseconds)
-            } else if turn.speechStarted {
-                // A pause inside the turn, or its closing silence: only a
-                // later speech start of the same turn tells them apart.
-                turn.pausePlaybackMilliseconds = atMilliseconds
-            }
-        } else if let windows = windowsSincePlayback {
-            windowsSincePlayback = windows + 1
-        }
         guard playbackBuffer.isPlaybackActive,
             let generationID = playbackBuffer.activeGenerationID
         else {
@@ -684,6 +630,7 @@ public actor SidecarSession {
             try await playbackService.flush(
                 throughGenerationID: generationID
             )
+            closePlaybackIntervalAfterFlush()
             bargeInGate?.reset()
             try await sendVoiceActivity(
                 .speechStarted(atMilliseconds: atMilliseconds),
@@ -829,6 +776,7 @@ public actor SidecarSession {
                 try await playbackService.flush(
                     throughGenerationID: generationID
                 )
+                closePlaybackIntervalAfterFlush()
                 bargeInGate?.reset()
             }
             try await send(
@@ -897,21 +845,18 @@ public actor SidecarSession {
         )
     }
 
-    private func markPlaybackOverlap(atMilliseconds: UInt64) {
-        turn.playbackOverlap = true
-        latestOverlapMilliseconds = max(
-            latestOverlapMilliseconds ?? atMilliseconds,
-            atMilliseconds
-        )
+    /// The session empties its buffer before the player is stopped, so
+    /// playback is audible until the playback service's flush returns. Frames
+    /// of a later generation can remain, and keep the interval open.
+    private func closePlaybackIntervalAfterFlush() {
+        if !playbackBuffer.isPlaybackActive {
+            playbackIntervals.close(atNanoseconds: clock())
+        }
     }
 
-    /// Stopping recognition discards the turn in progress, and the backend's
-    /// clock restarts with it.
+    /// Stopping recognition discards the turn in progress.
     private func dropTurnForRecognitionRestart() {
         turn = VoiceTurn()
-        latestOverlapMilliseconds = nil
-        latestSpeechStartMilliseconds = nil
-        latestPlaybackWindowMilliseconds = nil
     }
 
     /// Every frame the session sends leaves through here, in the session's
@@ -1137,16 +1082,6 @@ public actor SidecarSession {
 private struct VoiceTurn {
     private(set) var finalSegmentIDs: Set<UInt64> = []
     private(set) var lastFinalSegmentID: UInt64?
-    var playbackOverlap = false
-    /// The turn has published a speech start.
-    var speechStarted = false
-    /// Playback was active in a voice window after the turn's latest speech
-    /// end; it marks the turn if the turn speaks again.
-    var pausePlaybackMilliseconds: UInt64?
-
-    init(playbackOverlap: Bool = false) {
-        self.playbackOverlap = playbackOverlap
-    }
 
     mutating func recordFinal(segmentID: UInt64) {
         finalSegmentIDs.insert(segmentID)

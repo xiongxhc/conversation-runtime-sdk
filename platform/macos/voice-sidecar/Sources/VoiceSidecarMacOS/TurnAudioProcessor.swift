@@ -337,32 +337,7 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
     /// longer held.
     func captureNanoseconds(ofPosition position: UInt64) -> UInt64? {
         stateLock.withLock {
-            guard position >= earliestHeldPosition(),
-                position < state.capturePosition
-            else {
-                return nil
-            }
-            let stamps = state.captureStamps
-            var low = stamps.startIndex
-            var high = stamps.endIndex
-            while low < high {
-                let middle = low + (high - low) / 2
-                if stamps[middle].endPosition > position {
-                    high = middle
-                } else {
-                    low = middle + 1
-                }
-            }
-            guard low < stamps.endIndex else {
-                return nil
-            }
-            let stamp = stamps[low]
-            let (after, overflow) = (stamp.endPosition - position)
-                .multipliedReportingOverflow(by: turnAudioSampleNanoseconds)
-            guard !overflow, after < stamp.arrivedAtNanoseconds else {
-                return 0
-            }
-            return stamp.arrivedAtNanoseconds - after
+            captureNanoseconds(heldAt: position)
         }
     }
 
@@ -388,47 +363,69 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
     }
 
     /// The turn that a final-silence reset ends, as a backend hands it on:
-    /// only the turn's speech, and the earliest time on the voice window
-    /// clock that the next turn's audio can begin. The speech runs from the
-    /// turn's first speech start, moved earlier by the speech-start
+    /// only the turn's speech, and when it was captured. The speech runs
+    /// from the turn's first speech start, moved earlier by the speech-start
     /// threshold and the pre-roll so the onset is kept, to its last speech
-    /// end; a turn without both has none. The marks are consumed: what the
-    /// speech gate reports from here on belongs to the next turn. The next
-    /// turn starts with the pre-roll; a voice window's time is when it was
-    /// processed, never before its samples arrived, and capture arrives in
-    /// buffers of up to 8,192 frames (512 ms at 16 kHz), so one second more
-    /// than the pre-roll covers every window that can hold its audio.
+    /// end; a turn without both has none. Its pre-roll is the samples before
+    /// the first window the gate took for speech, none when the 160,000
+    /// sample limit cut the speech later. The next turn starts with the
+    /// pre-roll held now. When any of these capture times is no longer
+    /// held, the turn hands on no speech. The marks are consumed: what the
+    /// speech gate reports from here on belongs to the next turn.
     func turnEnd(
         configuration: SidecarConfiguration,
-        atMilliseconds now: UInt64,
         discontinuities: UInt64
     ) -> RecognitionTurnEnd {
-        let lead = UInt64(preRollSampleLimit / 16)
-            + captureBufferingAllowanceMilliseconds
         // The gate starts after whole 100 ms windows of speech.
         let thresholdSamples = (configuration.speechStartMilliseconds + 99)
             / 100 * 1_600
-        let speech = stateLock.withLock {
+        let (speech, capture) = stateLock.withLock {
+            () -> (ContiguousArray<Float>, TurnCapture?) in
             defer {
                 state.firstSpeechStart = nil
                 state.lastSpeechEnd = nil
             }
             guard !state.audioHasGap,
+                let firstSpeechStart = state.firstSpeechStart,
                 let range = TurnAudioSnapshot.speechRange(
                     bufferStart: state.audioStartPosition,
                     bufferCount: state.audioSamples.count,
-                    firstSpeechStart: state.firstSpeechStart,
+                    firstSpeechStart: firstSpeechStart,
                     lastSpeechEnd: state.lastSpeechEnd,
                     leadSamples: thresholdSamples + UInt64(preRollSampleLimit)
                 )
             else {
-                return ContiguousArray<Float>()
+                return ([], nil)
             }
-            return ContiguousArray(state.audioSamples[range])
+            let firstPosition = state.audioStartPosition + UInt64(range.lowerBound)
+            let lastPosition = state.audioStartPosition + UInt64(range.upperBound - 1)
+            let speechPosition = firstSpeechStart > thresholdSamples
+                ? firstSpeechStart - thresholdSamples
+                : 0
+            let preRoll = speechPosition > firstPosition
+                ? Int(min(speechPosition - firstPosition, UInt64(range.count)))
+                : 0
+            let nextTurnPosition = state.capturePosition
+                &- UInt64(state.preRoll.count)
+            guard let first = captureNanoseconds(heldAt: firstPosition),
+                let last = captureNanoseconds(heldAt: lastPosition),
+                let nextTurnEarliest = captureNanoseconds(heldAt: nextTurnPosition)
+            else {
+                return ([], nil)
+            }
+            return (
+                ContiguousArray(state.audioSamples[range]),
+                TurnCapture(
+                    firstSampleNanoseconds: first,
+                    lastSampleNanoseconds: last,
+                    preRollSamples: preRoll,
+                    nextTurnEarliestNanoseconds: nextTurnEarliest
+                )
+            )
         }
         return RecognitionTurnEnd(
             samples: speech,
-            nextTurnFromMilliseconds: now > lead ? now - lead : 0,
+            capture: capture,
             discontinuities: discontinuities
         )
     }
@@ -490,6 +487,36 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
             earliest = min(earliest, state.audioStartPosition)
         }
         return earliest
+    }
+
+    /// `captureNanoseconds(ofPosition:)`. Call with the state lock held.
+    private func captureNanoseconds(heldAt position: UInt64) -> UInt64? {
+        guard position >= earliestHeldPosition(),
+            position < state.capturePosition
+        else {
+            return nil
+        }
+        let stamps = state.captureStamps
+        var low = stamps.startIndex
+        var high = stamps.endIndex
+        while low < high {
+            let middle = low + (high - low) / 2
+            if stamps[middle].endPosition > position {
+                high = middle
+            } else {
+                low = middle + 1
+            }
+        }
+        guard low < stamps.endIndex else {
+            return nil
+        }
+        let stamp = stamps[low]
+        let (after, overflow) = (stamp.endPosition - position)
+            .multipliedReportingOverflow(by: turnAudioSampleNanoseconds)
+        guard !overflow, after < stamp.arrivedAtNanoseconds else {
+            return 0
+        }
+        return stamp.arrivedAtNanoseconds - after
     }
 
     /// Drops the stamps of chunks that no held sample belongs to. Call with

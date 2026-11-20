@@ -9,8 +9,14 @@ import Testing
 @Test
 func turnAudioProcessorCapsInactivePreRollAndStartsFromItsTail() throws {
     let processor = TurnAudioProcessor(preRollSamples: 4)
-    processor.append([1, 2, 3])
-    processor.append([4, 5, 6])
+    processor.append(
+        [1, 2, 3],
+        arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+    )
+    processor.append(
+        [4, 5, 6],
+        arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+    )
 
     try processor.startRecordingLive(inputDeviceID: nil, callback: nil)
 
@@ -21,9 +27,15 @@ func turnAudioProcessorCapsInactivePreRollAndStartsFromItsTail() throws {
 func turnAudioProcessorRestartDropsClosedTurnButKeepsRestartSpeech() throws {
     let processor = TurnAudioProcessor(preRollSamples: 4)
     try processor.startRecordingLive(inputDeviceID: nil, callback: nil)
-    processor.append([1, 2, 3, 4])
+    processor.append(
+        [1, 2, 3, 4],
+        arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+    )
     processor.stopRecording()
-    processor.append([5, 6])
+    processor.append(
+        [5, 6],
+        arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+    )
 
     try processor.startRecordingLive(inputDeviceID: nil, callback: nil)
 
@@ -36,7 +48,10 @@ func turnAudioProcessorBoundsPreRollButRetainsActiveEnergyHistory() throws {
         preRollSamples: 4
     )
     for value in 0..<10 {
-        processor.append([Float(value)])
+        processor.append(
+            [Float(value)],
+            arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+        )
     }
 
     try processor.startRecordingLive(inputDeviceID: nil, callback: nil)
@@ -45,7 +60,10 @@ func turnAudioProcessorBoundsPreRollButRetainsActiveEnergyHistory() throws {
     #expect(processor.relativeEnergy.count == 1)
 
     for value in 10..<20 {
-        processor.append([Float(value)])
+        processor.append(
+            [Float(value)],
+            arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+        )
     }
 
     #expect(processor.relativeEnergy.count == 11)
@@ -57,12 +75,21 @@ func turnAudioProcessorTransitionRetainsMoreThanPreRoll() throws {
         preRollSamples: 2,
         maxTransitionSamples: 6
     )
-    processor.append([1, 2])
+    processor.append(
+        [1, 2],
+        arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+    )
     try processor.startRecordingLive(inputDeviceID: nil, callback: nil)
     processor.beginTransition()
     processor.stopRecording()
-    processor.append([3, 4])
-    processor.append([5, 6])
+    processor.append(
+        [3, 4],
+        arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+    )
+    processor.append(
+        [5, 6],
+        arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+    )
 
     try processor.startRecordingLive(inputDeviceID: nil, callback: nil)
 
@@ -75,13 +102,22 @@ func turnAudioProcessorDiscontinuityDropsEarlierAudio() throws {
         preRollSamples: 4,
         maxTransitionSamples: 6
     )
-    processor.append([1, 2])
+    processor.append(
+        [1, 2],
+        arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+    )
     try processor.startRecordingLive(inputDeviceID: nil, callback: nil)
-    processor.append([3, 4])
+    processor.append(
+        [3, 4],
+        arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+    )
 
     processor.beginDiscontinuityTransition()
     processor.stopRecording()
-    processor.append([5, 6])
+    processor.append(
+        [5, 6],
+        arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+    )
     try processor.startRecordingLive(inputDeviceID: nil, callback: nil)
 
     #expect(Array(processor.audioSamples) == [5, 6])
@@ -95,9 +131,15 @@ func turnAudioProcessorFailsClosedAtTheTurnLimit() throws {
         recorder.record([])
     }
     try processor.startRecordingLive(inputDeviceID: nil, callback: nil)
-    processor.append([1, 2, 3, 4])
+    processor.append(
+        [1, 2, 3, 4],
+        arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+    )
 
-    processor.append([5])
+    processor.append(
+        [5],
+        arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+    )
 
     #expect(recorder.count == 1)
     #expect(processor.audioSamples.count == 4)
@@ -518,7 +560,10 @@ func continuousCaptureSurvivesLogicalTurnRotation() throws {
     )
 
     try source.startRecordingLive(inputDeviceID: nil) { samples in
-        turn.append(samples)
+        turn.append(
+            samples,
+            arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+        )
     }
     defer {
         source.stopRecording()
@@ -547,6 +592,47 @@ func continuousCaptureSurvivesLogicalTurnRotation() throws {
 
     #expect(recorder.count == 3)
     #expect(turn.audioSamples.count == 4_800)
+}
+
+@Test
+func theProcessorHandsOnEachBuffersArrivalTimeBeforeItsVoiceWindows() throws {
+    let engine = VoiceProcessingEngine(
+        permissionProvider: AuthorizedPermissionProvider()
+    )
+    let processor = VoiceProcessingAudioProcessor(engine: engine)
+    let log = CaptureDeliveryLog()
+    processor.setStampedSamplesHandler { samples, arrived in
+        log.record(.stamped(count: samples.count, arrivedAtNanoseconds: arrived))
+    }
+    processor.setVoiceWindowHandler { window, samplesAfter in
+        log.record(.window(count: window.count, samplesAfter: samplesAfter))
+    }
+    let format = try #require(
+        AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 16_000,
+            channels: 1,
+            interleaved: false
+        )
+    )
+    try processor.startRecordingLive(inputDeviceID: nil, callback: nil)
+    defer {
+        processor.stopRecording()
+    }
+
+    processor.consumeCaptureEvent(
+        .buffer(
+            try floatBuffer(format: format, count: 1_600),
+            arrivedAtNanoseconds: 123_456_789
+        )
+    )
+
+    #expect(
+        log.entries == [
+            .stamped(count: 1_600, arrivedAtNanoseconds: 123_456_789),
+            .window(count: 1_600, samplesAfter: 0),
+        ]
+    )
 }
 
 @Test
@@ -878,6 +964,26 @@ private struct AuthorizedPermissionProvider: MicrophonePermissionProviding {
 
     func requestAccess() async -> Bool {
         true
+    }
+}
+
+private final class CaptureDeliveryLog: @unchecked Sendable {
+    enum Entry: Equatable {
+        case stamped(count: Int, arrivedAtNanoseconds: UInt64)
+        case window(count: Int, samplesAfter: Int)
+    }
+
+    private let lock = NSLock()
+    private var recorded: [Entry] = []
+
+    var entries: [Entry] {
+        lock.withLock { recorded }
+    }
+
+    func record(_ entry: Entry) {
+        lock.withLock {
+            recorded.append(entry)
+        }
     }
 }
 

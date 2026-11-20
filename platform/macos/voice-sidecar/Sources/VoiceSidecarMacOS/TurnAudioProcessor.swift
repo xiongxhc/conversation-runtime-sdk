@@ -151,7 +151,7 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
 
     func append(
         _ samples: [Float],
-        arrivedAtNanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds
+        arrivedAtNanoseconds: UInt64
     ) {
         guard !samples.isEmpty else {
             return

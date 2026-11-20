@@ -427,7 +427,7 @@ private func report(samples: Int) -> TurnPlaybackReport {
 private let shortCheckTiming = PlaybackFlagCheckTiming(
     roundWait: .milliseconds(200),
     roundSettle: .milliseconds(100),
-    finalWait: .seconds(2)
+    finalWait: .milliseconds(100)
 )
 
 @Test
@@ -444,17 +444,20 @@ func theHardwareCheckPrintsEveryReportUnderItsRound() async throws {
                 // A sentence split in two by a long pause.
                 reports.append(report(samples: 1))
                 reports.append(report(samples: 2))
-            case 3:
-                // A turn that finalizes after the last round's wait.
-                Task {
-                    try await Task.sleep(for: .milliseconds(400))
-                    reports.append(report(samples: 3))
-                }
             default:
                 break
             }
         },
-        printLine: { lines.append($0) }
+        printLine: { line in
+            // A turn that finalizes after the last round's wait: it is
+            // queued once round 3 has printed that it saw no turn.
+            if line == "turn-audio none",
+                lines.last == "playback-flag-check round=3"
+            {
+                reports.append(report(samples: 3))
+            }
+            lines.append(line)
+        }
     )
 
     #expect(

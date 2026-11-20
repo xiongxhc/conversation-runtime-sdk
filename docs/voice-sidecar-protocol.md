@@ -161,3 +161,8 @@ audio is used only when the two counts are equal: the last ids already match and
 finals are one ordered stream, so equal counts mean the same segments. Otherwise
 the turn has no voice and is unsure. Audio counts as a single segment only when
 both counts are 1. Media-bridge turns are always one segment on both sides.
+
+The gateway counts a sidecar turn's speech as its audio less 400 ms: the 300 ms
+pre-roll before the person spoke and the 100 ms window that closed the speech
+are in the audio but are not speech. A media-bridge turn's speech is its whole
+audio.

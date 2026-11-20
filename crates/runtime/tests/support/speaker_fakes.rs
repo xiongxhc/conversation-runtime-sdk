@@ -40,7 +40,7 @@ pub fn at() -> UnixTimestampMillis {
 
 /// Audio whose first sample names the voice the fake embedder returns.
 pub struct FakeAudio {
-    voices: Mutex<std::collections::HashMap<u64, (f32, u32, usize)>>,
+    voices: Mutex<std::collections::HashMap<u64, (f32, u32, u32, usize)>>,
     pub barge_in_seen: Mutex<Vec<u64>>,
 }
 
@@ -68,7 +68,16 @@ impl FakeAudio {
         self.voices
             .lock()
             .unwrap()
-            .insert(segment_id, (voice, speech_ms, final_segments));
+            .insert(segment_id, (voice, speech_ms, speech_ms, final_segments));
+    }
+
+    /// As `speak`, for audio that runs `audio_ms` while its source reports only `speech_ms`
+    /// of speech.
+    pub fn speak_with_audio_ms(&self, segment_id: u64, voice: f32, speech_ms: u32, audio_ms: u32) {
+        self.voices
+            .lock()
+            .unwrap()
+            .insert(segment_id, (voice, speech_ms, audio_ms, 1));
     }
 }
 
@@ -81,11 +90,12 @@ impl TurnAudioSource for FakeAudio {
     ) -> SpeakerFuture<'_, Option<TurnAudio>> {
         let voice = self.voices.lock().unwrap().get(&segment_id).copied();
         Box::pin(async move {
-            let (voice, speech_ms, final_segments) = voice?;
+            let (voice, speech_ms, audio_ms, final_segments) = voice?;
             Some(TurnAudio {
-                samples: vec![voice; (speech_ms as usize) * 16],
+                samples: vec![voice; (audio_ms as usize) * 16],
                 playback_overlap: false,
                 final_segments,
+                speech_ms,
             })
         })
     }

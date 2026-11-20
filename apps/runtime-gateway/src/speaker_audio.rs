@@ -95,6 +95,7 @@ impl TurnAudioSource for GatewayTurnAudio {
                 samples: captured.samples,
                 playback_overlap: captured.playback_overlap,
                 final_segments: captured.final_segments,
+                speech_ms: captured.speech_ms,
             })
         })
     }
@@ -174,10 +175,12 @@ impl MediaTurnAudio {
         if samples.is_empty() {
             return None;
         }
+        let speech_ms = u32::try_from(samples.len() * 1_000 / 16_000).unwrap_or(u32::MAX);
         Some(CapturedTurnAudio {
             samples,
             playback_overlap,
             final_segments: 1,
+            speech_ms,
         })
     }
 
@@ -618,6 +621,7 @@ mod tests {
             .expect("the utterance is fully buffered");
         assert_eq!(turn.samples.len(), 16_000);
         assert_eq!(turn.final_segments, 1);
+        assert_eq!(turn.speech_ms, 1_000);
         assert!(!turn.playback_overlap);
         // The cut is the utterance's own half second of each value, in order.
         assert_all_near(&turn.samples[..7_000], 1000);

@@ -1203,6 +1203,7 @@ async fn turn_audio_reaches_the_handle_at_protocol_version_two() {
             samples: vec![1000.0 / 32768.0; 16_000],
             playback_overlap: false,
             final_segments: 1,
+            speech_ms: 600,
         }
     );
     // The turn audio frame is consumed by the handle, never published as input.
@@ -1302,6 +1303,7 @@ async fn segment_ids_are_unique_across_turns_in_a_version_two_session() {
             samples: vec![1000.0 / 32768.0; 16_000],
             playback_overlap: false,
             final_segments: 1,
+            speech_ms: 600,
         })
     );
     // The second turn has no audio and has not ended: its request waits.

@@ -1634,7 +1634,12 @@ impl Drop for TurnAudioCollector {
     }
 }
 
+/// The sidecar's turn audio opens with a 300 ms pre-roll before the person spoke and ends with
+/// the 100 ms window that closed the speech; neither is speech.
+const SIDECAR_NON_SPEECH_MS: u32 = 400;
+
 fn captured_turn_audio(frame: &SidecarTurnAudioFrame) -> CapturedTurnAudio {
+    let audio_ms = u32::try_from(frame.samples.len() * 1_000 / 16_000).unwrap_or(u32::MAX);
     CapturedTurnAudio {
         samples: frame
             .samples
@@ -1643,6 +1648,7 @@ fn captured_turn_audio(frame: &SidecarTurnAudioFrame) -> CapturedTurnAudio {
             .collect(),
         playback_overlap: frame.playback_overlap,
         final_segments: usize::from(frame.final_segments),
+        speech_ms: audio_ms.saturating_sub(SIDECAR_NON_SPEECH_MS),
     }
 }
 
@@ -3150,6 +3156,7 @@ mod process_tests {
                 samples: vec![-1.0, 0.0, 0.5],
                 playback_overlap: true,
                 final_segments: 2,
+                speech_ms: 0,
             })
         );
         let mut reliable = reader.stop().await;
@@ -3271,6 +3278,19 @@ mod process_tests {
         reader.stop().await;
     }
 
+    #[test]
+    fn a_sidecar_turn_reports_speech_without_its_pre_roll_and_closing_window() {
+        let frame = |samples: usize| SidecarTurnAudioFrame {
+            session_id: READER_SESSION,
+            segment_id: 1,
+            final_segments: 1,
+            playback_overlap: false,
+            samples: vec![0; samples],
+        };
+        assert_eq!(captured_turn_audio(&frame(32_000)).speech_ms, 1_600);
+        assert_eq!(captured_turn_audio(&frame(4_800)).speech_ms, 0);
+    }
+
     #[tokio::test]
     async fn an_earlier_readers_end_leaves_a_newer_run_with_the_same_id_alone() {
         let turn_audio = SidecarTurnAudio::new();
@@ -3299,6 +3319,7 @@ mod process_tests {
                 samples: vec![0.5],
                 playback_overlap: false,
                 final_segments: 1,
+                speech_ms: 0,
             }))
         );
     }

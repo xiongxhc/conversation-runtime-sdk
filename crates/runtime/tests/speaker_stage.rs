@@ -285,6 +285,47 @@ async fn audio_whose_segment_count_matches_the_turn_is_used() {
 }
 
 #[tokio::test]
+async fn a_turn_whose_source_reports_too_little_speech_adds_no_sample() {
+    let fixture = StageFixture::new();
+    let chris = fixture.person("Chris", &CHRIS);
+    let signatures = || {
+        fixture
+            .store
+            .signatures(&fixture.key, fixture.embedder.model())
+            .unwrap()
+            .into_iter()
+            .filter(|signature| signature.person() == chris)
+            .count()
+    };
+    let session = fixture
+        .stage(WAIT)
+        .start_session(SessionId::new(1))
+        .unwrap();
+    let stored = signatures();
+
+    // 2,000 ms of audio, of which the source counts 1,400 ms as speech: under the 1,500 ms
+    // a sample needs.
+    fixture.audio.speak_with_audio_ms(1, 1.0, 1_400, 2_000);
+    let short = identified(
+        session
+            .identify(request(1, "hello"), CancellationToken::new())
+            .await,
+    );
+    assert!(short.label.confirmed);
+    assert_eq!(signatures(), stored);
+
+    // The same audio reporting 1,500 ms of speech adds one.
+    fixture.audio.speak_with_audio_ms(2, 1.0, 1_500, 2_000);
+    let enough = identified(
+        session
+            .identify(request(2, "hello"), CancellationToken::new())
+            .await,
+    );
+    assert!(enough.label.confirmed);
+    assert_eq!(signatures(), stored + 1);
+}
+
+#[tokio::test]
 async fn audio_whose_segment_count_differs_from_the_turn_is_never_used() {
     for (turn_segments, audio_segments) in [(2, 1), (1, 2)] {
         let fixture = StageFixture::new();

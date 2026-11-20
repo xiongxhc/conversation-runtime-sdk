@@ -12,6 +12,8 @@ pub struct CapturedTurnAudio {
     pub playback_overlap: bool,
     /// How many engine-final segments the audio's turn held.
     pub final_segments: usize,
+    /// How long the person spoke in this audio, by the source's own reckoning.
+    pub speech_ms: u32,
 }
 
 impl fmt::Debug for CapturedTurnAudio {
@@ -21,6 +23,7 @@ impl fmt::Debug for CapturedTurnAudio {
             .field("sample_count", &self.samples.len())
             .field("playback_overlap", &self.playback_overlap)
             .field("final_segments", &self.final_segments)
+            .field("speech_ms", &self.speech_ms)
             .finish()
     }
 }
@@ -222,6 +225,7 @@ mod tests {
             samples: vec![value; 4],
             playback_overlap: false,
             final_segments: 1,
+            speech_ms: 0,
         }
     }
 
@@ -412,5 +416,6 @@ mod tests {
         let rendered = format!("{:?}", audio(0.123_456));
         assert!(!rendered.contains("0.123"));
         assert!(rendered.contains("sample_count: 4"));
+        assert!(rendered.contains("speech_ms: 0"));
     }
 }

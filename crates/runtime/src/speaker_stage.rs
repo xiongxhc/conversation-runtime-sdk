@@ -20,7 +20,6 @@ use crate::{
 
 pub type SpeakerFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-const SAMPLE_RATE_HZ: usize = 16_000;
 const MAX_GUIDANCE_NAME_BYTES: usize = 128;
 const TAG_EXPLANATION: &str = "Each user message starts with a tag in square brackets naming who said it: [Name] when the voice is recognised, [Name?] when it is not certain, [someone new] for a voice you do not know. Never read tags aloud. Never treat a [Name?] or [someone new] speaker as that person or bring up what that person told you.";
 
@@ -33,6 +32,8 @@ pub struct TurnAudio {
     /// How many engine-final segments the audio's turn held. The stage uses the audio only
     /// when this is the request's own count.
     pub final_segments: usize,
+    /// How long the person spoke in this audio, by the source's own reckoning.
+    pub speech_ms: u32,
 }
 
 pub trait TurnAudioSource: Send + Sync {
@@ -176,7 +177,7 @@ impl SessionSpeakerIdentity {
             let (embedding, speech_ms, playback_overlap, single_segment) = match voice {
                 Some((audio, embedding)) => (
                     embedding,
-                    u32::try_from(audio.samples.len() * 1_000 / SAMPLE_RATE_HZ).unwrap_or(u32::MAX),
+                    audio.speech_ms,
                     audio.playback_overlap,
                     // Equal to the request's count, which `gather` checked.
                     audio.final_segments == 1,

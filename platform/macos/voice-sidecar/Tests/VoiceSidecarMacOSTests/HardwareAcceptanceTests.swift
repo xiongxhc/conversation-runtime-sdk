@@ -198,12 +198,21 @@ func optInPlaybackFlagHardwareCheck() async throws {
                 3,
                 reports: reports,
                 playTone: { round in
-                    try await session.handleMedia(
-                        ChildFrame(
-                            audioSessionID: sessionID,
-                            frame: try toneFrame(generationID: round)
-                        ).atVersion(ChildProtocol.turnAudioVersion)
-                    )
+                    let frame = ChildFrame(
+                        audioSessionID: sessionID,
+                        frame: try toneFrame(generationID: round)
+                    ).atVersion(ChildProtocol.turnAudioVersion)
+                    do {
+                        try await session.handleMedia(frame)
+                    } catch {
+                        // As in the sidecar's media loop, a media error ends
+                        // the session.
+                        await failureController.terminate(
+                            with: error,
+                            fallbackSessionID: sessionID
+                        )
+                        throw error
+                    }
                 },
                 printLine: { print($0) }
             )
@@ -290,7 +299,8 @@ private struct PlaybackFlagCheckTiming {
 /// Plays each round's tone after a marker line and prints every report as it
 /// arrives, so the lines under a marker are the turns of that round. A round
 /// with none prints `turn-audio none`. Reports after the last round are
-/// printed for `finalWait`. A failed session prints one line and throws.
+/// printed for `finalWait`. A failed session prints one line and throws; a
+/// tone that fails while the session is still up rethrows its own error.
 private func runPlaybackFlagCheckRounds(
     _ rounds: UInt64,
     reports: TurnPlaybackReportQueue,
@@ -328,7 +338,10 @@ private func runPlaybackFlagCheckRounds(
         do {
             try await playTone(round)
         } catch {
-            throw sessionFailed()
+            if reports.sessionFailed {
+                throw sessionFailed()
+            }
+            throw error
         }
         let printed = try await printReports(
             until: toneStart + timing.roundWait,
@@ -502,6 +515,54 @@ func theHardwareCheckStopsWithALineWhenTheSessionFails() async throws {
             "playback-flag-check session-failed",
         ]
     )
+}
+
+private enum ToneTestError: Error {
+    case unbuildable
+}
+
+@Test
+func aToneThatFailsTheSessionPrintsTheSessionFailedLine() async throws {
+    let reports = TurnPlaybackReportQueue()
+    var lines: [String] = []
+    await #expect(throws: HardwareAcceptanceError.sessionFailed) {
+        try await runPlaybackFlagCheckRounds(
+            3,
+            reports: reports,
+            timing: shortCheckTiming,
+            playTone: { _ in
+                reports.markSessionFailed()
+                throw ToneTestError.unbuildable
+            },
+            printLine: { lines.append($0) }
+        )
+    }
+
+    #expect(
+        lines == [
+            "playback-flag-check round=1",
+            "playback-flag-check session-failed",
+        ]
+    )
+}
+
+@Test
+func aToneThatFailsWhileTheSessionIsUpRethrowsItsOwnError() async throws {
+    let reports = TurnPlaybackReportQueue()
+    var lines: [String] = []
+    await #expect(throws: ToneTestError.unbuildable) {
+        try await runPlaybackFlagCheckRounds(
+            3,
+            reports: reports,
+            timing: shortCheckTiming,
+            playTone: { _ in
+                throw ToneTestError.unbuildable
+            },
+            printLine: { lines.append($0) }
+        )
+    }
+
+    #expect(lines == ["playback-flag-check round=1"])
 }
 
 final class PlaybackRenderWaiter: @unchecked Sendable {

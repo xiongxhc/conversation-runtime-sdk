@@ -92,8 +92,9 @@ recognition backend copies no turn audio at all.
 
 The playback flag is decided from capture and playback times on one clock, the
 machine's monotonic uptime clock. Each captured buffer is stamped when it
-arrives, and a sample's capture time is its buffer's arrival less one sample
-period for every sample after it in that buffer. The companion's playback is
+arrives, and the arrival marks the end of the buffer's last sample period. A
+sample's capture time is its buffer's arrival less one sample period for that
+sample and every sample after it in the buffer. The companion's playback is
 kept as intervals on the same clock: an interval opens when a frame is enqueued
 while nothing is queued for playback, and closes when the last queued frame has
 been rendered, or when a flush that leaves nothing queued has returned from the

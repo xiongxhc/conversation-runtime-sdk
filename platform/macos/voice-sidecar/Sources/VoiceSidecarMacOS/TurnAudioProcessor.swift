@@ -332,9 +332,10 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
     }
 
     /// When the sample at a capture position was captured, on the uptime
-    /// clock: its chunk's arrival less one sample period for every sample
-    /// after it in the chunk. Nil for a position not yet captured or no
-    /// longer held.
+    /// clock: its chunk's arrival marks the end of the chunk's last sample
+    /// period, so a sample's time is the arrival less one sample period for
+    /// that sample and every sample after it in the chunk. Nil for a
+    /// position not yet captured or no longer held.
     func captureNanoseconds(ofPosition position: UInt64) -> UInt64? {
         stateLock.withLock {
             captureNanoseconds(heldAt: position)

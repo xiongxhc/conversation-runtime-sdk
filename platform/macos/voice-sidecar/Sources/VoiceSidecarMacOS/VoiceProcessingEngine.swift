@@ -348,6 +348,7 @@ final class CaptureBufferPump: @unchecked Sendable {
 public final class VoiceProcessingEngine:
     SidecarAudioService,
     SidecarAudioDeviceStatusProviding,
+    SidecarAudioLatencyProviding,
     PCMPlaybackScheduling,
     @unchecked Sendable
 {
@@ -439,6 +440,23 @@ public final class VoiceProcessingEngine:
         if let configurationObserver {
             NotificationCenter.default.removeObserver(configurationObserver)
         }
+    }
+
+    public func reportedAudioLatency() async -> ReportedAudioLatency {
+        ReportedAudioLatency(
+            inputNanoseconds: Self.latencyNanoseconds(engine.inputNode.presentationLatency),
+            outputNanoseconds: Self.latencyNanoseconds(engine.outputNode.presentationLatency)
+        )
+    }
+
+    /// A reported latency in nanoseconds; a negative, NaN or infinite value
+    /// counts as zero.
+    static func latencyNanoseconds(_ seconds: TimeInterval) -> UInt64 {
+        guard seconds.isFinite, seconds > 0 else {
+            return 0
+        }
+        let nanoseconds = (seconds * 1_000_000_000).rounded()
+        return nanoseconds >= Double(UInt64.max) ? .max : UInt64(nanoseconds)
     }
 
     public static func requireMicrophonePermission(

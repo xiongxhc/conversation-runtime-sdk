@@ -210,3 +210,11 @@ private struct AuthorizedMicrophonePermissionProvider:
         true
     }
 }
+
+@Test
+func latencyInSecondsBecomesNanoseconds() {
+    #expect(VoiceProcessingEngine.latencyNanoseconds(0.0213) == 21_300_000)
+    #expect(VoiceProcessingEngine.latencyNanoseconds(-1) == 0)
+    #expect(VoiceProcessingEngine.latencyNanoseconds(.nan) == 0)
+    #expect(VoiceProcessingEngine.latencyNanoseconds(.infinity) == 0)
+}

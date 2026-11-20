@@ -317,6 +317,26 @@ actor RecordingDeviceAudioService:
     }
 }
 
+actor LatencyReportingAudioService:
+    SidecarAudioService,
+    SidecarAudioLatencyProviding
+{
+    let latency: ReportedAudioLatency
+
+    init(latency: ReportedAudioLatency) {
+        self.latency = latency
+    }
+
+    func start(configuration _: SidecarConfiguration) async throws {}
+    func pauseCapture() async throws {}
+    func resumeCapture() async throws {}
+    func stop() async {}
+
+    func reportedAudioLatency() async -> ReportedAudioLatency {
+        latency
+    }
+}
+
 actor RecordingRecognitionService: SidecarRecognitionService {
     private let callLog: CallLog?
     private(set) var preparedConfigurations: [SidecarConfiguration] = []

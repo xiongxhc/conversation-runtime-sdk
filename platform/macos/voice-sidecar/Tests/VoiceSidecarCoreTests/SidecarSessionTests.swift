@@ -1553,11 +1553,13 @@ func aJoinedTurnReportsItsFinalSegmentCount() async throws {
 private func sessionWithReply(
     enqueuedAt: Double = 5,
     renderedAt: Double?,
+    audioService: any SidecarAudioService = RecordingAudioService(),
     playbackService: any SidecarPlaybackService = RecordingPlaybackService()
 ) async throws -> (SidecarSession, RecordingEventSink, ManualClock, PCMFrame) {
     let clock = ManualClock()
     let (session, events) = try await capturingSession(
         version: 2,
+        audioService: audioService,
         playbackService: playbackService,
         clock: clock
     )
@@ -1585,6 +1587,42 @@ func playbackThatEndedBeforeTheMarginLeavesTheTurnUnmarked() async throws {
         await turnAudioFrames(events)
             == [turnAudioFrame(segmentID: 1, finalSegments: 1, playbackOverlap: false)]
     )
+}
+
+@Test
+func theMarginAddsTheReportedLatency() async throws {
+    let (session, events, _, _) = try await sessionWithReply(
+        renderedAt: 9.85,
+        audioService: LatencyReportingAudioService(
+            latency: ReportedAudioLatency(
+                inputNanoseconds: 150_000_000,
+                outputNanoseconds: 120_000_000
+            )
+        )
+    )
+    try await session.publishRecognitionHypothesisFromWorker(final(1))
+    try await endTurn(session)
+
+    // A 370 ms margin puts the reply's end at 10.22 s, 3,520 samples into
+    // the pre-roll; the samples captured before it are dropped.
+    let audio = try #require(await turnAudioFrames(events).first?.turnAudio)
+    #expect(audio.samples.count == 28_480)
+    #expect(audio.samples.first == turnPCM[3_520])
+    #expect(!audio.playbackOverlap)
+}
+
+@Test
+func aServiceThatReportsNoLatencyKeepsTheBaseMargin() async throws {
+    let (session, events, _, _) = try await sessionWithReply(
+        renderedAt: 9.85,
+        audioService: RecordingAudioService()
+    )
+    try await session.publishRecognitionHypothesisFromWorker(final(1))
+    try await endTurn(session)
+
+    let audio = try #require(await turnAudioFrames(events).first?.turnAudio)
+    #expect(audio.samples.count == 32_000)
+    #expect(!audio.playbackOverlap)
 }
 
 @Test

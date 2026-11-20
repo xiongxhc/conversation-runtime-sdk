@@ -104,6 +104,21 @@ public protocol SidecarAudioDeviceStatusProviding: Sendable {
     func activeAudioDeviceStatus() async throws -> AudioDeviceStatus
 }
 
+/// The latency the audio engine reports for the devices in use.
+public struct ReportedAudioLatency: Equatable, Sendable {
+    public let inputNanoseconds: UInt64
+    public let outputNanoseconds: UInt64
+
+    public init(inputNanoseconds: UInt64, outputNanoseconds: UInt64) {
+        self.inputNanoseconds = inputNanoseconds
+        self.outputNanoseconds = outputNanoseconds
+    }
+}
+
+public protocol SidecarAudioLatencyProviding: Sendable {
+    func reportedAudioLatency() async -> ReportedAudioLatency
+}
+
 public protocol SidecarRecognitionService: Sendable {
     func prepare(configuration: SidecarConfiguration) async throws
     func start(configuration: SidecarConfiguration) async throws
@@ -698,6 +713,7 @@ public actor SidecarSession {
             audioState = .attempted
             try await audioService.start(configuration: configuration)
             audioState = .started
+            await adoptReportedAudioLatency()
             recognitionState = .startAttempted
             try await recognitionService.start(configuration: configuration)
             recognitionState = .started
@@ -819,6 +835,21 @@ public actor SidecarSession {
              .shutdownComplete:
             throw SidecarSessionError.unexpectedControl
         }
+    }
+
+    /// Widens the playback margin by the latency the audio service reports.
+    /// A device change ends the session, so the figures read once at start
+    /// stay true; a service that reports none leaves the base margin.
+    private func adoptReportedAudioLatency() async {
+        guard let latencyProvider = audioService as? any SidecarAudioLatencyProviding else {
+            return
+        }
+        let latency = await latencyProvider.reportedAudioLatency()
+        playbackMarginNanoseconds = [latency.inputNanoseconds, latency.outputNanoseconds]
+            .reduce(playbackMarginBaseNanoseconds) { sum, addend in
+                let (total, overflow) = sum.addingReportingOverflow(addend)
+                return overflow ? .max : total
+            }
     }
 
     // Device labels are informational. A device that cannot name itself

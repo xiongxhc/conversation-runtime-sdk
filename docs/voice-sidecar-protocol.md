@@ -101,7 +101,9 @@ player. An interval that is still open has no end. A turn whose capture times
 the turn buffer no longer holds sends nothing.
 
 Every interval is widened on both sides by a margin of 100 ms plus the input
-and output latency the audio engine reports for the devices in use. An interval
+and output latency the audio engine reports for the devices in use. The sidecar
+reads those figures from the presentation latency of the engine's input and
+output nodes once per session, straight after capture starts. An interval
 touches the turn when its start, less the margin, is before the capture time of
 the turn's last sample and its end, plus the margin, is after that of its first.
 The turn's pre-roll is the samples captured before the first voice window the

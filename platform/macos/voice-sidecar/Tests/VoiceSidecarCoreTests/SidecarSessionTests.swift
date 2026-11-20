@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import VoiceSidecarCore
 
@@ -1638,6 +1639,69 @@ func playbackThatEndedInThePreRollTrimsItAndLeavesTheTurnUnmarked() async throws
     #expect(audio.samples.first == turnPCM[1_600])
     #expect(audio.samples == Array(turnPCM.dropFirst(1_600)))
     #expect(!audio.playbackOverlap)
+}
+
+/// The turn playback reports a session handed over, in order.
+private final class TurnPlaybackReports: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reports: [TurnPlaybackReport] = []
+
+    var all: [TurnPlaybackReport] {
+        lock.withLock { reports }
+    }
+
+    var record: @Sendable (TurnPlaybackReport) -> Void {
+        { [self] report in
+            lock.withLock { reports.append(report) }
+        }
+    }
+}
+
+@Test
+func aSentTurnIsReportedWithoutItsAudio() async throws {
+    let (session, events, _, _) = try await sessionWithReply(renderedAt: 10.0)
+    let reports = TurnPlaybackReports()
+    await session.setTurnPlaybackReportHandler(reports.record)
+    try await session.publishRecognitionHypothesisFromWorker(final(1))
+    try await endTurn(session)
+
+    // The reply ended at 10.0 s and the first speech sample, after the
+    // 300 ms pre-roll, was captured at 10.3 s.
+    #expect(await turnAudioFrames(events).count == 1)
+    #expect(
+        reports.all == [
+            TurnPlaybackReport(
+                sampleCount: 30_400,
+                playbackOverlap: false,
+                trimmedSamples: 1_600,
+                sinceLastPlaybackEndNanoseconds: 300_000_000,
+                marginNanoseconds: 100_000_000,
+                latency: ReportedAudioLatency(inputNanoseconds: 0, outputNanoseconds: 0)
+            ),
+        ]
+    )
+}
+
+@Test
+func aTurnWithNoPlaybackBeforeItReportsNoGap() async throws {
+    let (session, _) = try await capturingSession(version: 2)
+    let reports = TurnPlaybackReports()
+    await session.setTurnPlaybackReportHandler(reports.record)
+    try await session.publishRecognitionHypothesisFromWorker(final(1))
+    try await endTurn(session)
+
+    #expect(
+        reports.all == [
+            TurnPlaybackReport(
+                sampleCount: 32_000,
+                playbackOverlap: false,
+                trimmedSamples: 0,
+                sinceLastPlaybackEndNanoseconds: nil,
+                marginNanoseconds: 100_000_000,
+                latency: ReportedAudioLatency(inputNanoseconds: 0, outputNanoseconds: 0)
+            ),
+        ]
+    )
 }
 
 @Test

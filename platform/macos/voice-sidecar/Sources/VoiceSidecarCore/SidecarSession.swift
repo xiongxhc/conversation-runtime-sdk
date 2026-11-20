@@ -119,6 +119,34 @@ public protocol SidecarAudioLatencyProviding: Sendable {
     func reportedAudioLatency() async -> ReportedAudioLatency
 }
 
+/// What the session decided for one sent turn. It holds no audio.
+public struct TurnPlaybackReport: Equatable, Sendable {
+    public let sampleCount: Int
+    public let playbackOverlap: Bool
+    public let trimmedSamples: Int
+    /// From the latest playback end at or before the first speech sample to
+    /// that sample; nil when no playback ended before it.
+    public let sinceLastPlaybackEndNanoseconds: UInt64?
+    public let marginNanoseconds: UInt64
+    public let latency: ReportedAudioLatency
+
+    public init(
+        sampleCount: Int,
+        playbackOverlap: Bool,
+        trimmedSamples: Int,
+        sinceLastPlaybackEndNanoseconds: UInt64?,
+        marginNanoseconds: UInt64,
+        latency: ReportedAudioLatency
+    ) {
+        self.sampleCount = sampleCount
+        self.playbackOverlap = playbackOverlap
+        self.trimmedSamples = trimmedSamples
+        self.sinceLastPlaybackEndNanoseconds = sinceLastPlaybackEndNanoseconds
+        self.marginNanoseconds = marginNanoseconds
+        self.latency = latency
+    }
+}
+
 public protocol SidecarRecognitionService: Sendable {
     func prepare(configuration: SidecarConfiguration) async throws
     func start(configuration: SidecarConfiguration) async throws
@@ -200,6 +228,9 @@ public actor SidecarSession {
     private var playbackIntervals = PlaybackIntervals()
     /// How far each playback interval is widened on both sides.
     private var playbackMarginNanoseconds = playbackMarginBaseNanoseconds
+    /// The latency the margin was widened by.
+    private var reportedLatency = ReportedAudioLatency(inputNanoseconds: 0, outputNanoseconds: 0)
+    private var turnPlaybackReportHandler: (@Sendable (TurnPlaybackReport) -> Void)?
     private var captureDiscontinuities: UInt64 = 0
 
     public var isTerminated: Bool {
@@ -218,6 +249,14 @@ public actor SidecarSession {
         self.playbackService = playbackService
         self.eventSink = eventSink
         self.clock = clock
+    }
+
+    /// Called once for every turn-audio frame the session sends, after it is
+    /// sent.
+    public func setTurnPlaybackReportHandler(
+        _ handler: (@Sendable (TurnPlaybackReport) -> Void)?
+    ) {
+        turnPlaybackReportHandler = handler
     }
 
     public func handleControl(_ frame: ChildFrame) async throws {
@@ -478,6 +517,10 @@ public actor SidecarSession {
             for: capture,
             marginNanoseconds: playbackMarginNanoseconds
         )
+        // Read before `forget` drops the playback it measures from.
+        let sincePlaybackEnd = turnPlaybackReportHandler == nil
+            ? nil
+            : sinceLastPlaybackEnd(toSpeechOf: capture)
         playbackIntervals.forget(
             endedBefore: capture.nextTurnEarliestNanoseconds,
             marginNanoseconds: playbackMarginNanoseconds
@@ -489,11 +532,13 @@ public actor SidecarSession {
         }
         var samples = end.samples
         var playbackOverlap = false
+        var trimmedSamples = 0
         switch verdict {
         case .clear:
             break
         case .trimmed(let leadingSamples):
             samples = ContiguousArray(samples.dropFirst(leadingSamples))
+            trimmedSamples = leadingSamples
         case .flagged:
             playbackOverlap = true
         }
@@ -512,6 +557,28 @@ public actor SidecarSession {
                 )
             )
         )
+        turnPlaybackReportHandler?(
+            TurnPlaybackReport(
+                sampleCount: pcm.count,
+                playbackOverlap: playbackOverlap,
+                trimmedSamples: trimmedSamples,
+                sinceLastPlaybackEndNanoseconds: sincePlaybackEnd,
+                marginNanoseconds: playbackMarginNanoseconds,
+                latency: reportedLatency
+            )
+        )
+    }
+
+    /// From the latest playback end at or before the turn's first speech
+    /// sample, the first one after its pre-roll, to that sample.
+    private func sinceLastPlaybackEnd(toSpeechOf capture: TurnCapture) -> UInt64? {
+        let preRoll = UInt64(max(capture.preRollSamples, 0))
+        let (preRollNanoseconds, productOverflow) = preRoll
+            .multipliedReportingOverflow(by: turnAudioSampleNanoseconds)
+        let (sum, sumOverflow) = capture.firstSampleNanoseconds
+            .addingReportingOverflow(preRollNanoseconds)
+        let speechStart = productOverflow || sumOverflow ? UInt64.max : sum
+        return playbackIntervals.latestEnd(atOrBefore: speechStart).map { speechStart - $0 }
     }
 
     @discardableResult
@@ -845,6 +912,7 @@ public actor SidecarSession {
             return
         }
         let latency = await latencyProvider.reportedAudioLatency()
+        reportedLatency = latency
         playbackMarginNanoseconds = [latency.inputNanoseconds, latency.outputNanoseconds]
             .reduce(playbackMarginBaseNanoseconds) { sum, addend in
                 let (total, overflow) = sum.addingReportingOverflow(addend)

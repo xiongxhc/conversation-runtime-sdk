@@ -261,9 +261,11 @@ do not run it from CI, a developer laptop on a public network, or an untrusted b
 
 ## 8. Turn audio from the voice sidecar on real hardware
 
-Not yet performed, and it cannot be performed yet. The gateway does not record turn-audio
-frames in any content-free form today. A record of each frame's segment id, final-segment
-count, sample count and playback flag, never its samples or the words, has to exist first.
+Not yet performed, and it cannot be performed yet. It is blocked on two things. The gateway
+refuses a configured `[speaker_identity]`, and so starts no version 2 session, until the voice
+embedding model of plan 3 exists. And the gateway does not record turn-audio arrival in any
+content-free form today: a record of each frame's segment id, final-segment count, sample count
+and playback flag, never its samples or the words, has to exist first.
 
 The automated tests drive the sidecar session with fakes, and drive the turn buffer and speech
 gate with synthetic windows. For SenseVoice only, three tests also feed a recorded clip from the
@@ -275,22 +277,56 @@ test. The SenseVoice tests are skipped when the SenseVoice model is not installe
 
 A turn's frame holds only that turn's speech: from its first speech start, moved earlier by the
 speech-start threshold and the 300 ms pre-roll, to its last speech end, and at most 160,000
-samples. Silence before that lead is not in it. A reply that plays inside the lead, or in a pause
-inside the turn, is in it and sets the frame's playback flag.
+samples. Silence before that lead is not in it. A turn is flagged only when the companion's reply
+was still audible while its audio was being captured: spoken over, playing in a pause inside the
+turn, or still playing at its end. Audible means within a margin of 100 ms plus the input and
+output latency the audio engine reports. A reply that ended inside the pre-roll drops the samples
+captured before its end plus the margin, and the rest of the turn is sent unflagged.
 
-When that record exists, run this once per recognition backend (`--asr-backend whisperkit` and
-`--asr-backend sensevoice`), each in a version 2 session, which the gateway selects when
-speaker identity is configured:
+When the embedding model and that record exist, run this once per recognition backend
+(`--asr-backend whisperkit` and `--asr-backend sensevoice`), each in a version 2 session, which
+the gateway selects when speaker identity is configured:
 
 1. After more than ten seconds of silence, one person speaks a short turn (about two seconds).
    Then, after the companion's reply has finished playing, the person speaks a long turn (more
-   than ten seconds). The person waits at least two seconds after the companion stops speaking
-   before starting a turn, such as saying their name, because a turn that starts too soon after
-   it carries the playback flag and enrols nobody. The person pauses past the configured final
-   silence after each turn.
+   than ten seconds). A turn carries the playback flag, and enrols nobody, only when the
+   companion's reply was still audible while it was being captured; a turn such as saying their
+   name, started once the reply has finished, does not. The person pauses past the configured
+   final silence after each turn.
 2. The same person speaks one more turn while the companion's reply is playing.
 3. The person must observe, from the record, that each finished turn produced exactly one
    turn-audio frame, after that turn's finals and before the next turn's hypotheses; that the
    short turn's sample count is close to its own length plus under half a second, far below
    160,000; that the long turn's frame holds 160,000 samples; and that the turn spoken over
    playback has the playback flag set while the short and long turns do not.
+
+## 9. The playback flag on real hardware
+
+Not yet performed. The sidecar decides a turn's playback flag from capture times, with a margin
+of 100 ms plus the input and output latency the audio engine reports. The automated tests drive
+that rule with a test clock; none uses a microphone, a speaker or a person. This step needs
+neither the gateway nor an embedding model.
+
+Run it once on the built-in microphone and speaker and once on a wireless headset, with the
+WhisperKit model installed and a person at the microphone:
+
+```bash
+CONVERSATION_RUN_HARDWARE_ACCEPTANCE=1 \
+CONVERSATION_PLAYBACK_FLAG_CHECK=1 \
+CONVERSATION_WHISPERKIT_MODEL_PATH=/absolute/path/to/whisperkit-model \
+xcrun swift test --package-path platform/macos/voice-sidecar --filter optInPlaybackFlagHardwareCheck
+```
+
+The test plays a 1.5 second 440 Hz tone as the companion's reply, three times. After each tone
+it waits up to 30 seconds for one turn and prints one line; the next tone follows that line. In
+each round the person speaks one short sentence, then stays silent until the next tone:
+
+1. Answer straight after the tone ends.
+2. Answer after a clear pause.
+3. Start speaking before the tone ends.
+
+Each line is `turn-audio samples=<n> flagged=<true|false> trimmed=<n> since_playback_ms=<n|none>
+margin_ms=<n> input_latency_ms=<n> output_latency_ms=<n>`, or `turn-audio none` when no turn
+arrived. It holds counts and times only. The first two rounds print `flagged=false`, the first
+with `since_playback_ms` near `margin_ms` and possibly a non-zero `trimmed`. The third prints
+`flagged=true`. Write down the three lines and the device used for each run.

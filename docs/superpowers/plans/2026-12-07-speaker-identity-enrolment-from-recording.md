@@ -312,7 +312,7 @@ Each line is an input the spec implies and is pinned by a named test in the task
 - Test: `crates/runtime/tests/speaker_enrolment.rs` (new)
 
 **Interfaces:**
-- Consumes: Task 2's `apply_enrolment`, `signature_source_counts`, `EnrolmentBatch`; Task 3's `speech_windows`; Task 4's rules; `VoiceEmbedder` (`crates/runtime/src/speaker_stage.rs`); `name_key`; `SpeakerIdentityError`.
+- Consumes: Task 2's `apply_enrolment`, `signature_source_counts`, `EnrolmentBatch`; Task 3's `speech_windows`; Task 4's rules, whose `FileEnrolmentDecision` also carries `resembles: Option<PersonId>` (for a target with no voice, the known person the clip is a possible match for); `VoiceEmbedder` (`crates/runtime/src/speaker_stage.rs`); `name_key`; `SpeakerIdentityError`.
 - Produces:
   ```rust
   #[derive(Clone, Debug, Eq, PartialEq)]
@@ -330,6 +330,7 @@ Each line is an input the spec implies and is pinned by a named test in the task
       pub windows: usize, pub kept: usize, pub not_matching: usize, pub over_limit: usize,
       pub dropped_ms: u32, pub stored_speech_ms: u32,
       pub maturity: Option<PersonMaturity>,    // what the person is, or would be, after the run
+      pub resembles: Option<PersonId>,         // the decision's `resembles`: a known person the clip also sounds like
       pub outcome: FileEnrolmentOutcome,
   }
   impl FileEnrolment {
@@ -345,7 +346,7 @@ Each line is an input the spec implies and is pinned by a named test in the task
   5. Room, with `held` the target's samples of every model: for `Trusted`, `refinement = min(refinement_cap - refinements held, 64 - held)`; otherwise `enrolment = 64 - refinement_cap - held`. All subtractions saturate at 0.
   6. `decide_file_enrolment`. A refusal is reported and nothing is written.
   7. Maturity: a target who is neither the owner nor `Trusted` becomes mature when their stored speech from the current model plus the kept windows' speech is at least `maturity_speech_ms`. The owner is never marked mature.
-  8. With `check`, report `WouldStore` and write nothing. Otherwise call `apply_enrolment` once: every draft has `SignatureSource::File(EnrolmentRunId::new(at as u64))` and `created_at` `at`; a new person has `needs_review` false; an existing target carries `held` and the maturity read in step 3. Store refusals map as: `Conflict` to `NameTaken` for a new person and `StoreChanged` for an existing one; `LimitExceeded` to `PeopleLimit` and `NoRoom`; `NotFound` to `UnknownPerson`. Any other store error is returned.
+  8. With `check`, report `WouldStore` and write nothing. Otherwise call `apply_enrolment` once: every draft has `SignatureSource::File(EnrolmentRunId::new(at as u64))` and `created_at` `at`; a new person has `needs_review` true when the decision's `resembles` is `Some` and false otherwise; an existing target carries `held` and the maturity read in step 3. Store refusals map as: `Conflict` to `NameTaken` for a new person and `StoreChanged` for an existing one; `LimitExceeded` to `PeopleLimit` and `NoRoom`; `NotFound` to `UnknownPerson`. Any other store error is returned.
   The module never logs.
 
 - [ ] **Step 1: Write the failing tests** with a temporary `SqliteMemoryStore`, the policy of Task 4, share 0.75, and a test embedder that maps a window's first sample to a fixed embedding from a table (as `FakeEmbedder` in `tests/support/speaker_fakes.rs` does). Clips are built from constant stretches so that each 5 s window carries one voice.
@@ -379,6 +380,9 @@ Each line is an input the spec implies and is pinned by a named test in the task
   fn check_mode_reports_what_would_happen_and_stores_no_person_and_no_sample()
   // limits
   fn a_long_clip_stops_at_the_sample_limit_and_leaves_refinement_room()  // kept == 64 - 3, over_limit counts the rest
+  // a possible duplicate (spec, review decision 11)
+  fn a_new_person_whose_clip_resembles_a_known_person_is_marked_for_review_and_the_report_names_them()
+  fn a_new_person_whose_clip_resembles_nobody_is_not_marked_for_review()
   // every sample this run stored reads back as SignatureSource::File with one run identifier
   fn stored_samples_carry_the_runs_identifier()
   // through the identity engine, in a SpeakerIdentitySession started after the run
@@ -490,6 +494,7 @@ Each line is an input the spec implies and is pinned by a named test in the task
      outcome	<stored|would-store|refused>
      reason	<no-speech|invalid-name|name-taken|unknown-person|mature-without-current-model|matches-another-person|not-one-voice|does-not-match-target|no-room|people-limit|store-changed>
      other-person	<id>	<names>
+     resembles	<id>	<names>
      person	<id>	<names>
      windows	<n>
      kept	<n>
@@ -499,6 +504,10 @@ Each line is an input the spec implies and is pinned by a named test in the task
      stored-speech-ms	<n>
      maturity	<provisional|mature>
      ```
+     `other-person` is the person a refusal names; `resembles` is the report's `resembles`.
+
+     `list` gains a field after the maturity: `review` for a person marked for the owner's review (`Person::needs_review`), `-` otherwise. Update Task 6's list tests and `docs/people-command.md` for it.
+
      A refused run prints its report, then `people command failed: the enrolment was refused` on standard error, and exits 1.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -516,6 +525,7 @@ Each line is an input the spec implies and is pinned by a named test in the task
   fn check_mode_prints_would_store_and_stores_nothing()
   fn a_two_voice_clip_is_refused_with_its_reason_and_exit_failure()
   fn a_clip_of_another_person_names_them_in_the_report()
+  fn a_clip_that_resembles_a_known_person_is_stored_reports_them_and_lists_the_new_person_for_review()
   fn the_owner_by_person_1_and_by_owner_take_the_same_path()
   fn a_name_that_normalises_to_nothing_is_refused()
   fn audio_in_another_format_is_refused_and_nothing_is_stored()

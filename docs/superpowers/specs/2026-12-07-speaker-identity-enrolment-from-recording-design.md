@@ -343,6 +343,16 @@ override any of them.
    run the limits leave no room for, both refuse and store nothing.
 10. **`delete` has no check mode.** It deletes the person the owner names by
     identifier and reports who was deleted.
+11. **A clip that sounds like a known person, short of a confident match, is
+    enrolled and flagged.** The whole-clip check refuses only a confident match
+    to someone else. Two stored people with similar voices can keep a clip of
+    one of them from being confident by the margin alone, and refusing every
+    possible match would stop the owner enrolling anyone who sounds like a
+    person already known. So for a target with no voice, a clip that is a
+    possible match to a known person is enrolled, the report names that person
+    as the one the clip resembles, and a person the run creates is marked for
+    the owner's review, the mark the live path already puts on a possible
+    duplicate (`needs_review`). `list` shows the mark.
 
 ## Left to the builder
 

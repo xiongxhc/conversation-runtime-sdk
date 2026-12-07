@@ -24,6 +24,7 @@ mod session_clock;
 mod session_recording;
 mod speaker_claim_detector;
 mod speaker_claims;
+mod speaker_enrolment;
 mod speaker_identity;
 mod speaker_matching;
 mod speaker_names;
@@ -66,6 +67,10 @@ pub use session_recording::{
 };
 pub use speaker_claim_detector::LanguageModelNameClaimDetector;
 pub use speaker_claims::{decide_claim, ClaimDecision, ClaimHolder};
+pub use speaker_enrolment::{
+    decide_file_enrolment, EnrolmentRefusal, EnrolmentRoom, FileEnrolmentDecision, KeptWindow,
+    TargetVoice, WindowVoice,
+};
 pub use speaker_identity::{
     ClaimOutcome, IdentityQuestion, Speaker, SpeakerIdentityError, SpeakerIdentityResult,
     SpeakerIdentitySession, SpeakerLabel, TurnIdentity, VoiceTurn,

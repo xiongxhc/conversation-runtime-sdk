@@ -15,6 +15,7 @@ use conversation_protocol::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::speaker_identity::usable;
 use crate::speaker_matching::{
     classify, cosine, normalized, IdentityPolicy, VoiceDirectory, VoiceEvidence,
 };
@@ -353,7 +354,8 @@ enum Target {
 
 impl FileEnrolment {
     /// Stores the whole run in one store operation, or nothing. A refusal is a report; an
-    /// error means the run could not be judged or written.
+    /// error means the run could not be judged or written. A run whose token is cancelled
+    /// before the rules have judged it stores nothing.
     pub async fn run(
         &self,
         request: FileEnrolmentRequest,
@@ -412,11 +414,9 @@ impl FileEnrolment {
         let trusted = owner || maturity == PersonMaturity::Mature;
         let existing_maturity = person.map(|_| maturity);
 
-        // 3. What the store holds.
-        let model = self.embedder.model();
-        let signatures = self.store.signatures(&self.key, model)?;
-        let directory =
-            VoiceDirectory::new(&signatures).map_err(SpeakerIdentityError::Configuration)?;
+        // 3. What the store holds. The count is read before the signatures: a sample added
+        // between the two reads is then judged against but not counted, so the write sees a
+        // changed count and refuses, rather than storing against a voice the rules never saw.
         let held = match person {
             None => 0,
             Some(person) => self
@@ -426,6 +426,10 @@ impl FileEnrolment {
                 .find(|(holder, _)| *holder == person)
                 .map_or(0, |(_, counts)| counts.conversation + counts.file),
         };
+        let model = self.embedder.model();
+        let signatures = self.store.signatures(&self.key, model)?;
+        let directory =
+            VoiceDirectory::new(&signatures).map_err(SpeakerIdentityError::Configuration)?;
         let voice = match person {
             Some(person) if signatures.iter().any(|sample| sample.person() == person) => {
                 if trusted {
@@ -454,7 +458,7 @@ impl FileEnrolment {
                 .embedder
                 .embed(window.samples, cancellation.clone())
                 .await
-                .map_err(SpeakerIdentityError::Configuration)?;
+                .map_err(SpeakerIdentityError::Embedder)?;
             if !usable(&embedding) {
                 return Err(configuration_error(
                     "the voice embedding of a window is empty, not finite or silent",
@@ -497,6 +501,10 @@ impl FileEnrolment {
             self.min_kept_share,
             room,
         );
+        // Nothing after this point waits, so a run not cancelled here is written whole.
+        if cancellation.is_cancelled() {
+            return Err(SpeakerIdentityError::Cancelled);
+        }
         let refused = |refusal| FileEnrolmentReport {
             windows: windows.len(),
             not_matching: decision.not_matching,
@@ -614,13 +622,6 @@ impl FileEnrolment {
             Err(error) => Err(error.into()),
         }
     }
-}
-
-/// The identity engine's test of an embedding that can be compared or stored.
-fn usable(embedding: &[f32]) -> bool {
-    !embedding.is_empty()
-        && embedding.iter().all(|value| value.is_finite())
-        && embedding.iter().any(|value| *value != 0.0)
 }
 
 fn configuration_error(message: &'static str) -> SpeakerIdentityError {

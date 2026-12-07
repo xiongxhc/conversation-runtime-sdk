@@ -10,11 +10,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use conversation_memory::{
-    EnrolmentBatch, MemoryStoreResult, NewPerson, PeopleStore, Person, PersonMaturity, PersonName,
-    SignatureId, SignatureKey, SignatureModel, SignatureRole, SignatureSource,
-    SignatureSourceCounts, SqliteMemoryStore, VoiceSignature, VoiceSignatureDraft,
+    EnrolmentBatch, MemoryStoreError, MemoryStoreErrorKind, MemoryStoreResult, NewPerson,
+    PeopleStore, Person, PersonMaturity, PersonName, SignatureId, SignatureKey, SignatureModel,
+    SignatureRole, SignatureSource, SignatureSourceCounts, SqliteMemoryStore, VoiceSignature,
+    VoiceSignatureDraft,
 };
-use conversation_memory::{EnrolmentRunId, MAX_SIGNATURES_PER_PERSON};
+use conversation_memory::{EnrolmentRunId, MAX_NAMES_PER_PERSON, MAX_SIGNATURES_PER_PERSON};
 use conversation_protocol::{
     PersonId, RuntimeError, RuntimeErrorKind, RuntimeStage, SessionId, UnixTimestampMillis,
 };
@@ -105,6 +106,9 @@ struct TableEmbedder {
     model: SignatureModel,
     calls: AtomicUsize,
     fail: AtomicBool,
+    /// Cancels the caller's token on this call (counted from 1), before embedding, or after
+    /// it when the flag is set.
+    cancel_on: Mutex<Option<(usize, bool)>>,
 }
 
 impl VoiceEmbedder for TableEmbedder {
@@ -115,19 +119,27 @@ impl VoiceEmbedder for TableEmbedder {
     fn embed(
         &self,
         samples: Vec<f32>,
-        _cancellation: CancellationToken,
+        cancellation: CancellationToken,
     ) -> SpeakerFuture<'_, Result<Vec<f32>, RuntimeError>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
+        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         let fail = self.fail.load(Ordering::SeqCst);
+        let cancel_on = *self.cancel_on.lock().unwrap();
         Box::pin(async move {
-            if fail {
+            if cancel_on == Some((call, false)) {
+                cancellation.cancel();
+            }
+            if fail || cancellation.is_cancelled() {
                 return Err(RuntimeError::new(
                     RuntimeErrorKind::Adapter,
                     RuntimeStage::Memory,
                     "test embedder failed",
                 ));
             }
-            Ok(voice(samples[0]))
+            let embedding = voice(samples[0]);
+            if cancel_on == Some((call, true)) {
+                cancellation.cancel();
+            }
+            Ok(embedding)
         })
     }
 }
@@ -155,6 +167,7 @@ impl Fixture {
                 model: model(),
                 calls: AtomicUsize::new(0),
                 fail: AtomicBool::new(false),
+                cancel_on: Mutex::new(None),
             }),
         }
     }
@@ -714,16 +727,74 @@ async fn a_person_with_no_room_left_is_refused() {
     assert_eq!(fixture.snapshot(), before);
 }
 
-/// Delegates to the store, adding a conversation sample to one person just before an
-/// enrolment is written, as a live session might.
-struct GainsASample {
+/// When a wrapped store adds its sample.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Moment {
+    AfterCountingSamples,
+    AfterReadingSignatures,
+    BeforeWriting,
+}
+
+/// Delegates to the store, adding a conversation sample to one person at a chosen moment,
+/// as a live session might, or refusing the enrolment write with a chosen error.
+struct Interfering {
     inner: Arc<SqliteMemoryStore>,
     person: PersonId,
     key: Arc<SignatureKey>,
+    moment: Moment,
     sample: Mutex<Option<VoiceSignatureDraft>>,
+    refusal: Mutex<Option<MemoryStoreError>>,
 }
 
-impl PeopleStore for GainsASample {
+impl Interfering {
+    fn adding(fixture: &Fixture, person: PersonId, moment: Moment) -> Arc<Self> {
+        let draft = VoiceSignatureDraft::new(
+            model(),
+            Refinement,
+            CHRIS_VOICE.to_vec(),
+            5_000,
+            at(),
+            SignatureSource::Conversation(SessionId::new(2)),
+        )
+        .unwrap();
+        Arc::new(Self {
+            inner: fixture.store.clone(),
+            person,
+            key: fixture.key.clone(),
+            moment,
+            sample: Mutex::new(Some(draft)),
+            refusal: Mutex::new(None),
+        })
+    }
+
+    fn refusing(fixture: &Fixture, error: MemoryStoreError) -> Arc<Self> {
+        Arc::new(Self {
+            inner: fixture.store.clone(),
+            person: PersonId::OWNER,
+            key: fixture.key.clone(),
+            moment: Moment::BeforeWriting,
+            sample: Mutex::new(None),
+            refusal: Mutex::new(Some(error)),
+        })
+    }
+
+    fn at_moment(&self, moment: Moment) {
+        if moment != self.moment {
+            return;
+        }
+        if let Some(draft) = self.sample.lock().unwrap().take() {
+            self.inner
+                .add_signature(&self.key, self.person, draft)
+                .unwrap();
+        }
+    }
+
+    fn added(&self) -> bool {
+        self.sample.lock().unwrap().is_none()
+    }
+}
+
+impl PeopleStore for Interfering {
     fn people(&self) -> MemoryStoreResult<Vec<Person>> {
         self.inner.people()
     }
@@ -778,7 +849,9 @@ impl PeopleStore for GainsASample {
         key: &SignatureKey,
         model: &SignatureModel,
     ) -> MemoryStoreResult<Vec<VoiceSignature>> {
-        self.inner.signatures(key, model)
+        let signatures = self.inner.signatures(key, model);
+        self.at_moment(Moment::AfterReadingSignatures);
+        signatures
     }
 
     fn remove_signature(&self, id: SignatureId) -> MemoryStoreResult<()> {
@@ -794,58 +867,57 @@ impl PeopleStore for GainsASample {
         key: &SignatureKey,
         batch: EnrolmentBatch,
     ) -> MemoryStoreResult<Person> {
-        if let Some(draft) = self.sample.lock().unwrap().take() {
-            self.inner
-                .add_signature(&self.key, self.person, draft)
-                .unwrap();
+        self.at_moment(Moment::BeforeWriting);
+        if let Some(error) = self.refusal.lock().unwrap().take() {
+            return Err(error);
         }
         self.inner.apply_enrolment(key, batch)
     }
 
     fn signature_source_counts(&self) -> MemoryStoreResult<Vec<(PersonId, SignatureSourceCounts)>> {
-        self.inner.signature_source_counts()
+        let counts = self.inner.signature_source_counts();
+        self.at_moment(Moment::AfterCountingSamples);
+        counts
     }
 }
 
-#[tokio::test]
-async fn a_target_who_gained_a_sample_during_the_run_is_refused_as_changed() {
-    let fixture = Fixture::new();
-    let chris = fixture.mature("Chris", CHRIS);
-    let draft = VoiceSignatureDraft::new(
-        model(),
-        Refinement,
-        CHRIS_VOICE.to_vec(),
-        5_000,
-        at(),
-        SignatureSource::Conversation(SessionId::new(2)),
-    )
-    .unwrap();
-    let store = Arc::new(GainsASample {
-        inner: fixture.store.clone(),
-        person: chris,
-        key: fixture.key.clone(),
-        sample: Mutex::new(Some(draft)),
-    });
-    let people = fixture.store.people().unwrap();
-
-    let report = fixture
-        .enrolment_on(store.clone())
+async fn run_on(
+    fixture: &Fixture,
+    store: Arc<dyn PeopleStore>,
+    target: FileEnrolmentTarget,
+    samples: Vec<f32>,
+) -> Result<FileEnrolmentReport, SpeakerIdentityError> {
+    fixture
+        .enrolment_on(store)
         .run(
             FileEnrolmentRequest {
-                target: FileEnrolmentTarget::Person(chris),
-                samples: clip(&[CHRIS; 2]),
+                target,
+                samples,
                 at: at(),
                 check: false,
             },
             CancellationToken::new(),
         )
         .await
-        .unwrap();
+}
 
-    assert!(
-        store.sample.lock().unwrap().is_none(),
-        "the sample was added"
-    );
+#[tokio::test]
+async fn a_target_who_gained_a_sample_during_the_run_is_refused_as_changed() {
+    let fixture = Fixture::new();
+    let chris = fixture.mature("Chris", CHRIS);
+    let store = Interfering::adding(&fixture, chris, Moment::BeforeWriting);
+    let people = fixture.store.people().unwrap();
+
+    let report = run_on(
+        &fixture,
+        store.clone(),
+        FileEnrolmentTarget::Person(chris),
+        clip(&[CHRIS; 2]),
+    )
+    .await
+    .unwrap();
+
+    assert!(store.added());
     assert_eq!(
         report,
         FileEnrolmentReport {
@@ -870,6 +942,191 @@ async fn a_target_who_gained_a_sample_during_the_run_is_refused_as_changed() {
     );
 }
 
+#[tokio::test]
+async fn a_sample_added_while_the_store_is_read_refuses_the_run_as_changed() {
+    // Chris holds one refinement of a cap of three and the live sample is a second. A run
+    // that counted four samples but judged a voice with one refinement would keep two
+    // windows and end with four refinements; whichever of the run's two reads the sample
+    // falls between, the run must be refused as changed.
+    for moment in [Moment::AfterCountingSamples, Moment::AfterReadingSignatures] {
+        let fixture = Fixture::new();
+        let chris = fixture.mature("Chris", CHRIS);
+        fixture.add(chris, Refinement, CHRIS, model());
+        let store = Interfering::adding(&fixture, chris, moment);
+        let people = fixture.store.people().unwrap();
+
+        let report = run_on(
+            &fixture,
+            store.clone(),
+            FileEnrolmentTarget::Person(chris),
+            clip(&[CHRIS; 2]),
+        )
+        .await
+        .unwrap();
+
+        assert!(store.added(), "{moment:?}");
+        assert_eq!(
+            report.outcome,
+            FileEnrolmentOutcome::Refused(EnrolmentRefusal::StoreChanged),
+            "{moment:?}"
+        );
+        assert_eq!(
+            fixture.snapshot(),
+            (
+                people,
+                vec![(
+                    chris,
+                    SignatureSourceCounts {
+                        conversation: 4,
+                        file: 0
+                    }
+                )]
+            ),
+            "{moment:?}"
+        );
+        assert_eq!(
+            fixture
+                .roles(chris)
+                .iter()
+                .filter(|role| **role == Refinement)
+                .count(),
+            2,
+            "{moment:?}"
+        );
+    }
+}
+
+/// A store error of each kind the run maps, produced by a scratch store.
+fn store_error(kind: MemoryStoreErrorKind) -> MemoryStoreError {
+    let error = match kind {
+        MemoryStoreErrorKind::Conflict => PersonName::new(" ", " ").unwrap_err(),
+        MemoryStoreErrorKind::Cancelled => MemoryStoreError::cancelled(),
+        MemoryStoreErrorKind::NotFound | MemoryStoreErrorKind::LimitExceeded => {
+            let temporary = tempdir().unwrap();
+            let scratch =
+                SqliteMemoryStore::initialize(temporary.path().join("scratch.sqlite3")).unwrap();
+            if kind == MemoryStoreErrorKind::NotFound {
+                scratch.person(PersonId::new(99).unwrap()).unwrap_err()
+            } else {
+                // One person can hold only so many names.
+                (0..=MAX_NAMES_PER_PERSON)
+                    .find_map(|index| {
+                        let name = format!("name{index}");
+                        scratch
+                            .add_name(PersonId::OWNER, PersonName::new(&name, &name).unwrap())
+                            .err()
+                    })
+                    .unwrap()
+            }
+        }
+        _ => unreachable!("no test needs {kind:?}"),
+    };
+    assert_eq!(error.kind(), kind);
+    error
+}
+
+#[tokio::test]
+async fn refusals_of_the_write_map_to_the_runs_refusals() {
+    use MemoryStoreErrorKind::{Conflict, LimitExceeded, NotFound};
+    // (store error, whether the target is new, expected refusal)
+    let cases = [
+        (Conflict, true, EnrolmentRefusal::NameTaken),
+        (Conflict, false, EnrolmentRefusal::StoreChanged),
+        (LimitExceeded, true, EnrolmentRefusal::PeopleLimit),
+        (LimitExceeded, false, EnrolmentRefusal::NoRoom),
+        (NotFound, true, EnrolmentRefusal::UnknownPerson),
+        (NotFound, false, EnrolmentRefusal::UnknownPerson),
+    ];
+    for (kind, new, refusal) in cases {
+        let fixture = Fixture::new();
+        let chris = fixture.mature("Chris", CHRIS);
+        let (target, samples) = if new {
+            (new_person("Jack"), clip(&[JACK; 2]))
+        } else {
+            (FileEnrolmentTarget::Person(chris), clip(&[CHRIS; 2]))
+        };
+        let before = fixture.snapshot();
+        let store = Interfering::refusing(&fixture, store_error(kind));
+
+        let report = run_on(&fixture, store.clone(), target, samples)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            report.outcome,
+            FileEnrolmentOutcome::Refused(refusal),
+            "{kind:?} new {new}"
+        );
+        assert_eq!(report.kept, 0);
+        assert_eq!(report.stored_speech_ms, 0);
+        let person = if new || kind == NotFound {
+            None
+        } else {
+            Some(chris)
+        };
+        assert_eq!(report.person, person, "{kind:?} new {new}");
+        assert!(
+            store.refusal.lock().unwrap().is_none(),
+            "the write was tried"
+        );
+        assert_eq!(fixture.snapshot(), before, "{kind:?} new {new}");
+    }
+}
+
+#[tokio::test]
+async fn any_other_store_error_on_the_write_fails_the_run() {
+    let fixture = Fixture::new();
+    let before = fixture.snapshot();
+    let store = Interfering::refusing(&fixture, store_error(MemoryStoreErrorKind::Cancelled));
+
+    let result = run_on(&fixture, store, new_person("Jack"), clip(&[JACK; 2])).await;
+
+    assert!(
+        matches!(
+            &result,
+            Err(SpeakerIdentityError::Store(error)) if error.kind() == MemoryStoreErrorKind::Cancelled
+        ),
+        "{result:?}"
+    );
+    assert_eq!(fixture.snapshot(), before);
+}
+
+#[tokio::test]
+async fn a_run_cancelled_while_embedding_stores_nothing() {
+    let fixture = Fixture::new();
+    *fixture.embedder.cancel_on.lock().unwrap() = Some((2, false));
+    let before = fixture.snapshot();
+
+    let result = fixture
+        .attempt(new_person("Jack"), clip(&[JACK; 3]), false)
+        .await;
+
+    assert!(
+        matches!(&result, Err(SpeakerIdentityError::Embedder(_))),
+        "{result:?}"
+    );
+    assert_eq!(fixture.calls(), 2);
+    assert_eq!(fixture.snapshot(), before);
+}
+
+#[tokio::test]
+async fn a_run_cancelled_after_its_last_embedding_stores_nothing() {
+    let fixture = Fixture::new();
+    *fixture.embedder.cancel_on.lock().unwrap() = Some((3, true));
+    let before = fixture.snapshot();
+
+    let result = fixture
+        .attempt(new_person("Jack"), clip(&[JACK; 3]), false)
+        .await;
+
+    assert!(
+        matches!(&result, Err(SpeakerIdentityError::Cancelled)),
+        "{result:?}"
+    );
+    assert_eq!(fixture.calls(), 3);
+    assert_eq!(fixture.snapshot(), before);
+}
+
 // Failures.
 
 #[tokio::test]
@@ -885,7 +1142,7 @@ async fn an_embedder_failure_fails_the_run_and_stores_nothing() {
     assert!(
         matches!(
             &result,
-            Err(SpeakerIdentityError::Configuration(error)) if error.kind() == RuntimeErrorKind::Adapter
+            Err(SpeakerIdentityError::Embedder(error)) if error.kind() == RuntimeErrorKind::Adapter
         ),
         "{result:?}"
     );

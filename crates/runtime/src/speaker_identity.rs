@@ -101,6 +101,10 @@ pub enum SpeakerIdentityError {
     /// The policy is invalid or the stored signatures cannot be compared.
     Configuration(RuntimeError),
     Store(MemoryStoreError),
+    /// The voice embedder failed; the error is the embedder's own.
+    Embedder(RuntimeError),
+    /// The caller cancelled the work before it was written.
+    Cancelled,
 }
 
 impl fmt::Display for SpeakerIdentityError {
@@ -108,6 +112,8 @@ impl fmt::Display for SpeakerIdentityError {
         match self {
             Self::Configuration(error) => error.fmt(formatter),
             Self::Store(error) => error.fmt(formatter),
+            Self::Embedder(error) => error.fmt(formatter),
+            Self::Cancelled => formatter.write_str("speaker identity work was cancelled"),
         }
     }
 }
@@ -632,7 +638,8 @@ fn is_skippable(error: &MemoryStoreError) -> bool {
     )
 }
 
-fn usable(embedding: &[f32]) -> bool {
+/// Whether an embedding can be compared or stored: not empty, finite and not silent.
+pub(crate) fn usable(embedding: &[f32]) -> bool {
     !embedding.is_empty()
         && embedding.iter().all(|value| value.is_finite())
         && embedding.iter().any(|value| *value != 0.0)

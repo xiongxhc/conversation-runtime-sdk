@@ -6,21 +6,28 @@ pub const SPEECH_FRAME_SAMPLES: usize = 320;
 pub const SPEECH_WINDOW_SAMPLES: usize = 80_000;
 /// Share of the 95th-percentile frame level below which a frame is quiet.
 pub const SPEECH_GATE_RELATIVE: f32 = 0.1;
+/// The lowest gate: a frame quieter than this is never speech, however quiet the
+/// rest of the clip is.
 pub const SPEECH_GATE_FLOOR: f32 = 0.001;
 /// A pause shorter than this many frames (300 ms) stays in the speech.
 pub const SPEECH_BRIDGE_FRAMES: usize = 15;
 
 const SAMPLES_PER_MS: usize = 16;
 
+/// One stretch of joined speech frames, at most `SPEECH_WINDOW_SAMPLES` long.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpeechWindow {
     pub samples: Vec<f32>,
+    /// Length of `samples` in whole milliseconds.
     pub speech_ms: u32,
 }
 
+/// The windows cut from a clip and the speech that was too short to keep.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpeechWindows {
     pub windows: Vec<SpeechWindow>,
+    /// Milliseconds of the last window when it was shorter than `min_sample_ms`.
+    /// Silence removed from the clip is not counted.
     pub dropped_ms: u32,
 }
 
@@ -29,18 +36,29 @@ fn millis(samples: usize) -> u32 {
 }
 
 fn frame_level(frame: &[f32]) -> f32 {
-    if frame.iter().any(|sample| !sample.is_finite()) {
-        return 0.0;
-    }
     let energy: f64 = frame.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
     (energy / frame.len() as f64).sqrt() as f32
 }
 
-/// `samples` is 16 kHz mono. Samples are not clamped or validated beyond the
-/// non-finite check on a frame's level.
+fn is_finite_frame(frame: &[f32]) -> bool {
+    frame.iter().all(|sample| sample.is_finite())
+}
+
+/// Cuts `samples` (16 kHz mono) into consecutive windows of speech.
+///
+/// Only the last window can be shorter than `SPEECH_WINDOW_SAMPLES`; it is kept
+/// when it holds at least `min_sample_ms` milliseconds and otherwise dropped, its
+/// length reported as `dropped_ms`. A frame holding a non-finite sample has level
+/// 0 and is never part of a window, even inside a bridged pause. Samples are not
+/// clamped or otherwise validated.
 pub fn speech_windows(samples: &[f32], min_sample_ms: u32) -> SpeechWindows {
     let frames: Vec<&[f32]> = samples.chunks_exact(SPEECH_FRAME_SAMPLES).collect();
-    let levels: Vec<f32> = frames.iter().map(|frame| frame_level(frame)).collect();
+    let finite: Vec<bool> = frames.iter().map(|frame| is_finite_frame(frame)).collect();
+    let levels: Vec<f32> = frames
+        .iter()
+        .zip(&finite)
+        .map(|(frame, &ok)| if ok { frame_level(frame) } else { 0.0 })
+        .collect();
     let mut result = SpeechWindows {
         windows: Vec::new(),
         dropped_ms: 0,
@@ -72,8 +90,8 @@ pub fn speech_windows(samples: &[f32], min_sample_ms: u32) -> SpeechWindows {
 
     let joined: Vec<f32> = frames
         .iter()
-        .zip(&speech)
-        .filter(|(_, &keep)| keep)
+        .zip(speech.iter().zip(&finite))
+        .filter(|(_, (&keep, &ok))| keep && ok)
         .flat_map(|(frame, _)| frame.iter().copied())
         .collect();
 

@@ -17,8 +17,8 @@ configuration needs a `[memory]` section. It can run while a gateway holds the
 same database.
 
 A `--name` value that starts with `--` is refused as invalid arguments. A name
-is trimmed of surrounding spaces, and a name that holds a control character,
-such as a tab or a newline, is refused as `invalid-name`.
+is trimmed of surrounding whitespace, and a name with a control character
+inside it, such as a tab or a newline, is refused as `invalid-name`.
 
 ## Output
 
@@ -71,9 +71,11 @@ maturity          <provisional|mature>
   except the last, which can be shorter. `kept` counts those stored, or that
   would be stored. `not-matching` counts those judged and not passed.
   `over-limit` counts passing windows beyond the room the person has left.
-- In a refused report `kept` and `stored-speech-ms` are 0. Windows that passed
-  are not counted anywhere, except as `over-limit` for `no-room`, so the counts
-  need not add up to `windows`.
+- In a refused report `kept` and `stored-speech-ms` are 0, so the counts need
+  not add up to `windows`. A run refused for too few passing windows counts the
+  windows that did pass nowhere. In any other refusal, passing windows beyond
+  the room are still counted as `over-limit`, and the ones that had room are
+  counted nowhere.
 - `dropped-ms` is the speech at the end of the clip too short to make a window.
   `stored-speech-ms` is the speech in the kept windows.
 - `maturity` is what the person is, or would be, after the run.

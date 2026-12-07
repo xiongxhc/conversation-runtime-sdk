@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use conversation_memory::{
     NewPerson, PeopleStore, PersonName, SignatureKey, SignatureModel, SignatureRole,
-    SqliteMemoryStore, VoiceSignatureDraft,
+    SignatureSource, SqliteMemoryStore, VoiceSignatureDraft,
 };
 use conversation_protocol::{PersonId, RuntimeError, SessionId, UnixTimestampMillis};
 use conversation_runtime::{
@@ -264,7 +264,7 @@ impl StageFixture {
                         voice.to_vec(),
                         speech_ms,
                         at(),
-                        SessionId::new(1),
+                        SignatureSource::Conversation(SessionId::new(1)),
                     )
                     .unwrap(),
                 )

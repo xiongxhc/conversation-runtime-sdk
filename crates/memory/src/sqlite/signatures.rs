@@ -7,8 +7,9 @@ use super::{
 };
 use crate::signatures::{key_mismatch_error, signature_aad, KEY_CHECK_AAD, KEY_CHECK_PLAINTEXT};
 use crate::{
-    MemoryStoreErrorKind, MemoryStoreResult, SignatureId, SignatureKey, SignatureModel,
-    SignatureRole, VoiceSignature, VoiceSignatureDraft, MAX_SIGNATURES_PER_PERSON,
+    EnrolmentRunId, MemoryStoreErrorKind, MemoryStoreResult, SignatureId, SignatureKey,
+    SignatureModel, SignatureRole, SignatureSource, VoiceSignature, VoiceSignatureDraft,
+    MAX_SIGNATURES_PER_PERSON,
 };
 
 impl SqliteMemoryStore {
@@ -64,12 +65,16 @@ impl SqliteMemoryStore {
             &signature_aad(draft.model(), draft.role(), dimension),
             &plaintext,
         )?;
+        let (source_kind, source_id) = match draft.source() {
+            SignatureSource::Conversation(session) => (SOURCE_CONVERSATION, session.get()),
+            SignatureSource::File(run) => (SOURCE_FILE, run.get()),
+        };
         transaction
             .execute(
                 concat!(
                     "INSERT INTO voice_signatures (person_id, model_id, model_version, role, ",
-                    "dimension, speech_ms, created_at_ms, source_session_id, nonce, ciphertext) ",
-                    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+                    "dimension, speech_ms, created_at_ms, source_kind, source_session_id, ",
+                    "nonce, ciphertext) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
                 ),
                 params![
                     person_id,
@@ -79,7 +84,8 @@ impl SqliteMemoryStore {
                     dimension,
                     draft.speech_ms(),
                     draft.created_at().get(),
-                    sqlite_integer(draft.source_session().get())?,
+                    source_kind,
+                    sqlite_integer(source_id)?,
                     nonce.as_slice(),
                     ciphertext,
                 ],
@@ -102,7 +108,7 @@ impl SqliteMemoryStore {
             let mut statement = transaction
                 .prepare(concat!(
                     "SELECT id, person_id, role, dimension, speech_ms, created_at_ms, ",
-                    "source_session_id, nonce, ciphertext FROM voice_signatures ",
+                    "source_kind, source_session_id, nonce, ciphertext FROM voice_signatures ",
                     "WHERE model_id = ?1 AND model_version = ?2 ORDER BY person_id, id"
                 ))
                 .map_err(map_sqlite_error)?;
@@ -115,9 +121,10 @@ impl SqliteMemoryStore {
                         dimension: row.get(3)?,
                         speech_ms: row.get(4)?,
                         created_at: row.get(5)?,
-                        source_session: row.get(6)?,
-                        nonce: row.get(7)?,
-                        ciphertext: row.get(8)?,
+                        source_kind: row.get(6)?,
+                        source_id: row.get(7)?,
+                        nonce: row.get(8)?,
+                        ciphertext: row.get(9)?,
                     })
                 })
                 .map_err(map_sqlite_error)?
@@ -165,6 +172,11 @@ impl SqliteMemoryStore {
     }
 }
 
+/// The `source_kind` values; `source_session_id` holds the session for a conversation
+/// sample and the enrolment run for a file sample.
+const SOURCE_CONVERSATION: &str = "conversation";
+const SOURCE_FILE: &str = "file";
+
 struct SignatureRow {
     id: i64,
     person: i64,
@@ -172,7 +184,8 @@ struct SignatureRow {
     dimension: i64,
     speech_ms: i64,
     created_at: i64,
-    source_session: i64,
+    source_kind: String,
+    source_id: i64,
     nonce: Vec<u8>,
     ciphertext: Vec<u8>,
 }
@@ -205,13 +218,19 @@ impl SignatureRow {
             .chunks_exact(4)
             .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
             .collect();
+        let source_id = checked_unsigned(self.source_id)?;
+        let source = match self.source_kind.as_str() {
+            SOURCE_CONVERSATION => SignatureSource::Conversation(SessionId::new(source_id)),
+            SOURCE_FILE => SignatureSource::File(EnrolmentRunId::new(source_id)),
+            _ => return Err(invalid_database_error()),
+        };
         let draft = VoiceSignatureDraft::new(
             model.clone(),
             role,
             embedding,
             u32::try_from(self.speech_ms).map_err(|_| invalid_database_error())?,
             checked_timestamp(self.created_at)?,
-            SessionId::new(checked_unsigned(self.source_session)?),
+            source,
         )
         .map_err(|_| invalid_database_error())?;
         let person =

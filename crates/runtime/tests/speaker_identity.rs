@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use conversation_memory::{
     NewPerson, PeopleStore, PersonMaturity, PersonName, SignatureKey, SignatureModel,
-    SignatureRole, SqliteMemoryStore, VoiceSignatureDraft,
+    SignatureRole, SignatureSource, SqliteMemoryStore, VoiceSignatureDraft,
 };
 use conversation_protocol::{PersonId, SessionId, UnixTimestampMillis};
 use conversation_runtime::{
@@ -94,7 +94,7 @@ impl Fixture {
                     embedding.to_vec(),
                     speech_ms,
                     at(),
-                    SessionId::new(1),
+                    SignatureSource::Conversation(SessionId::new(1)),
                 )
                 .unwrap(),
             )

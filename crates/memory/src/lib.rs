@@ -16,8 +16,8 @@ pub use provider::{
 };
 pub use retrieval::{MemoryRetrieval, NeverCancelled, RetrievalCancellation};
 pub use signatures::{
-    SignatureId, SignatureKey, SignatureModel, SignatureRole, VoiceSignature, VoiceSignatureDraft,
-    MAX_SIGNATURES_PER_PERSON,
+    EnrolmentRunId, SignatureId, SignatureKey, SignatureModel, SignatureRole, SignatureSource,
+    VoiceSignature, VoiceSignatureDraft, MAX_SIGNATURES_PER_PERSON,
 };
 pub use sqlite::{SqliteMemoryStore, SCHEMA_VERSION, SQLITE_APPLICATION_ID};
 pub use store::{BoundedMemoryInspection, MemoryPage, MemoryStore};

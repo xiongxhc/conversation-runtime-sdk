@@ -171,6 +171,29 @@ impl SignatureRole {
     }
 }
 
+/// Identifies one owner-run enrolment from an audio file, so every sample that run stored
+/// can be traced back to it.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct EnrolmentRunId(u64);
+
+impl EnrolmentRunId {
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// Where a sample's audio came from: a live conversation, or an audio file the owner
+/// enrolled from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SignatureSource {
+    Conversation(SessionId),
+    File(EnrolmentRunId),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoiceSignatureDraft {
     model: SignatureModel,
@@ -178,7 +201,7 @@ pub struct VoiceSignatureDraft {
     embedding: Vec<f32>,
     speech_ms: u32,
     created_at: UnixTimestampMillis,
-    source_session: SessionId,
+    source: SignatureSource,
 }
 
 impl VoiceSignatureDraft {
@@ -188,7 +211,7 @@ impl VoiceSignatureDraft {
         embedding: Vec<f32>,
         speech_ms: u32,
         created_at: UnixTimestampMillis,
-        source_session: SessionId,
+        source: SignatureSource,
     ) -> MemoryStoreResult<Self> {
         if embedding.is_empty()
             || embedding.len() > MAX_EMBEDDING_DIMENSION
@@ -205,7 +228,7 @@ impl VoiceSignatureDraft {
             embedding,
             speech_ms,
             created_at,
-            source_session,
+            source,
         })
     }
 
@@ -229,8 +252,8 @@ impl VoiceSignatureDraft {
         self.created_at
     }
 
-    pub(crate) const fn source_session(&self) -> SessionId {
-        self.source_session
+    pub(crate) const fn source(&self) -> SignatureSource {
+        self.source
     }
 }
 
@@ -287,8 +310,8 @@ impl VoiceSignature {
         self.draft.created_at
     }
 
-    pub const fn source_session(&self) -> SessionId {
-        self.draft.source_session
+    pub const fn source(&self) -> SignatureSource {
+        self.draft.source
     }
 }
 

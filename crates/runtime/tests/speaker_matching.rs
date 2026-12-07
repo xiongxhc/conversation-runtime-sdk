@@ -1,6 +1,6 @@
 use conversation_memory::{
     NewPerson, PeopleStore, PersonName, SignatureKey, SignatureModel, SignatureRole,
-    SqliteMemoryStore, VoiceSignature, VoiceSignatureDraft,
+    SignatureSource, SqliteMemoryStore, VoiceSignature, VoiceSignatureDraft,
 };
 use conversation_protocol::{PersonId, SessionId, UnixTimestampMillis};
 use conversation_runtime::{classify, cosine, IdentityPolicy, VoiceDirectory, VoiceEvidence};
@@ -63,7 +63,7 @@ impl Fixture {
                     embedding.to_vec(),
                     speech_ms,
                     UnixTimestampMillis::new(1_000).unwrap(),
-                    SessionId::new(1),
+                    SignatureSource::Conversation(SessionId::new(1)),
                 )
                 .unwrap(),
             )

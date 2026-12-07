@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use conversation_memory::{
     NewPerson, PeopleStore, PersonName, SignatureKey, SignatureModel, SignatureRole,
-    SqliteMemoryStore, VoiceSignatureDraft,
+    SignatureSource, SqliteMemoryStore, VoiceSignatureDraft,
 };
 use conversation_model_adapters::{
     AdapterError, AdapterFuture, AudioFrame, GenerationLanguageModel, GenerationLanguageRequest,
@@ -521,7 +521,7 @@ fn mature_person(
                 voice.to_vec(),
                 5_000,
                 at,
-                SessionId::new(1),
+                SignatureSource::Conversation(SessionId::new(1)),
             )
             .unwrap(),
         )

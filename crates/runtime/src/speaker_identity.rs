@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use conversation_memory::{
     MemoryStoreError, MemoryStoreErrorKind, NewPerson, PeopleStore, Person, PersonMaturity,
-    PersonName, SignatureKey, SignatureModel, SignatureRole, VoiceSignatureDraft,
+    PersonName, SignatureKey, SignatureModel, SignatureRole, SignatureSource, VoiceSignatureDraft,
 };
 use conversation_protocol::{PersonId, RuntimeError, SessionId, UnixTimestampMillis};
 
@@ -532,7 +532,7 @@ impl SpeakerIdentitySession {
             embedding.to_vec(),
             speech_ms,
             at,
-            self.session,
+            SignatureSource::Conversation(self.session),
         )?)
     }
 

@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use conversation_memory::{
-    MemoryStoreErrorKind, NewPerson, PeopleStore, PersonName, SignatureKey, SignatureModel,
-    SignatureRole, SqliteMemoryStore, VoiceSignatureDraft, MAX_SIGNATURES_PER_PERSON,
+    EnrolmentRunId, MemoryStoreErrorKind, NewPerson, PeopleStore, PersonName, SignatureKey,
+    SignatureModel, SignatureRole, SignatureSource, SqliteMemoryStore, VoiceSignatureDraft,
+    MAX_SIGNATURES_PER_PERSON,
 };
 use conversation_protocol::{PersonId, SessionId, UnixTimestampMillis};
 use rusqlite::Connection;
@@ -35,7 +36,7 @@ fn draft_for(model: SignatureModel, role: SignatureRole, embedding: &[f32]) -> V
         embedding.to_vec(),
         1_800,
         timestamp(1_000),
-        SessionId::new(7),
+        SignatureSource::Conversation(SessionId::new(7)),
     )
     .unwrap()
 }
@@ -86,7 +87,10 @@ fn signature_round_trips_and_is_not_stored_in_clear() {
     assert_eq!(stored.model(), &ecapa());
     assert_eq!(stored.speech_ms(), 1_800);
     assert_eq!(stored.created_at(), timestamp(1_000));
-    assert_eq!(stored.source_session(), SessionId::new(7));
+    assert_eq!(
+        stored.source(),
+        SignatureSource::Conversation(SessionId::new(7))
+    );
     assert_eq!(store.signatures(&key_a(), &ecapa()).unwrap(), vec![stored]);
     let blob: Vec<u8> = raw(&database)
         .query_row("SELECT ciphertext FROM voice_signatures", [], |row| {
@@ -95,6 +99,54 @@ fn signature_round_trips_and_is_not_stored_in_clear() {
         .unwrap();
     assert!(!contains_subslice(&blob, &0.25_f32.to_le_bytes()));
     assert!(!contains_subslice(&blob, &(-0.5_f32).to_le_bytes()));
+}
+
+#[test]
+fn a_file_sample_round_trips_its_run_identifier() {
+    let (_temporary, database, store) = store();
+    let jack = person(&store, "Jack");
+    let run = SignatureSource::File(EnrolmentRunId::new(1_700_000_000_000));
+    let stored = store
+        .add_signature(
+            &key_a(),
+            jack,
+            VoiceSignatureDraft::new(
+                ecapa(),
+                SignatureRole::Enrolment,
+                vec![0.25, -0.5, 1.0],
+                1_800,
+                timestamp(1_000),
+                run,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+    assert_eq!(stored.source(), run);
+    assert_eq!(store.signatures(&key_a(), &ecapa()).unwrap(), vec![stored]);
+    let (kind, identifier): (String, i64) = raw(&database)
+        .query_row(
+            "SELECT source_kind, source_session_id FROM voice_signatures",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((kind.as_str(), identifier), ("file", 1_700_000_000_000));
+}
+
+#[test]
+fn a_source_kind_outside_conversation_and_file_is_refused_by_the_schema() {
+    let (_temporary, database, store) = store();
+    let jack = person(&store, "Jack");
+    store.add_signature(&key_a(), jack, draft(&[1.0])).unwrap();
+
+    let result = raw(&database).execute("UPDATE voice_signatures SET source_kind = 'tape'", []);
+
+    assert!(result.is_err());
+    assert_eq!(
+        store.signatures(&key_a(), &ecapa()).unwrap()[0].source(),
+        SignatureSource::Conversation(SessionId::new(7))
+    );
 }
 
 #[test]
@@ -312,7 +364,7 @@ fn non_finite_or_empty_embeddings_are_refused() {
             embedding.to_vec(),
             1_000,
             timestamp(1_000),
-            SessionId::new(1),
+            SignatureSource::Conversation(SessionId::new(1)),
         )
         .unwrap_err();
         assert_eq!(error.kind(), MemoryStoreErrorKind::Conflict);

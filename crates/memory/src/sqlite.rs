@@ -21,12 +21,13 @@ use crate::{
 };
 
 pub const SQLITE_APPLICATION_ID: u32 = 0x4352_544d;
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Every migration in order; entry `n` brings the schema to version `n + 1`.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     include_str!("../migrations/0001_controlled_memory.sql"),
     include_str!("../migrations/0002_people.sql"),
+    include_str!("../migrations/0003_signature_source.sql"),
 ];
 const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 
@@ -85,6 +86,11 @@ impl SqliteMemoryStore {
             validate_file_permissions(&database_path)?;
             validate_migrations(&connection, 1)?;
             upgrade_to_version_2(&mut connection)?;
+        }
+        if read_user_version(&connection)? == 2 {
+            validate_file_permissions(&database_path)?;
+            validate_migrations(&connection, 2)?;
+            upgrade_to_version_3(&mut connection)?;
         }
         validate_database(&connection)?;
         drop(connection);
@@ -966,6 +972,7 @@ fn initialize_database(database_path: &Path) -> MemoryStoreResult<()> {
     // A new database takes the same upgrade path as an existing version 1 database, so
     // both end with the same schema.
     upgrade_to_version_2(&mut connection)?;
+    upgrade_to_version_3(&mut connection)?;
     validate_database(&connection)
 }
 
@@ -1006,6 +1013,33 @@ fn apply_version_2(connection: &mut Connection) -> MemoryStoreResult<()> {
     }
     transaction
         .pragma_update(None, "user_version", 2)
+        .map_err(map_sqlite_error)?;
+    transaction.commit().map_err(map_sqlite_error)
+}
+
+/// Adds where each voice sample came from; every existing sample came from a conversation.
+/// `schema_migrations` is rebuilt to accept version 3; nothing references it and the new
+/// column needs no rebuild, so foreign keys stay on. Any failure rolls back and leaves the
+/// file at version 2.
+fn upgrade_to_version_3(connection: &mut Connection) -> MemoryStoreResult<()> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_sqlite_error)?;
+    // Another process may have upgraded the file while this one waited for the lock.
+    if read_user_version(&transaction)? != 2 {
+        return Ok(());
+    }
+    transaction
+        .execute_batch(MIGRATIONS[2])
+        .map_err(map_sqlite_error)?;
+    transaction
+        .execute(
+            "INSERT INTO schema_migrations (version, checksum) VALUES (3, ?1)",
+            [migration_checksum(MIGRATIONS[2])],
+        )
+        .map_err(map_sqlite_error)?;
+    transaction
+        .pragma_update(None, "user_version", 3)
         .map_err(map_sqlite_error)?;
     transaction.commit().map_err(map_sqlite_error)
 }

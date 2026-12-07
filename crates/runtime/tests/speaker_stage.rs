@@ -63,7 +63,8 @@ async fn a_late_turn_never_reaches_the_engine() {
     // A provisional Jack, so a confident turn asks "is that you?".
     let jack = {
         use conversation_memory::{
-            NewPerson, PersonName, SignatureModel, SignatureRole, VoiceSignatureDraft,
+            NewPerson, PersonName, SignatureModel, SignatureRole, SignatureSource,
+            VoiceSignatureDraft,
         };
         let id = fixture
             .store
@@ -85,7 +86,7 @@ async fn a_late_turn_never_reaches_the_engine() {
                     JACK.to_vec(),
                     1_000,
                     at(),
-                    SessionId::new(1),
+                    SignatureSource::Conversation(SessionId::new(1)),
                 )
                 .unwrap(),
             )

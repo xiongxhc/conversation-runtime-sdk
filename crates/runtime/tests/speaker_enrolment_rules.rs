@@ -66,6 +66,7 @@ fn accepted(entries: &[(usize, SignatureRole)], not_matching: usize) -> FileEnro
         not_matching,
         over_limit: 0,
         refusal: None,
+        resembles: None,
     }
 }
 
@@ -79,6 +80,7 @@ fn refused(
         not_matching,
         over_limit,
         refusal: Some(refusal),
+        resembles: None,
     }
 }
 
@@ -270,11 +272,15 @@ fn a_window_another_known_person_matches_better_is_not_kept() {
     // The 30 degree window is cos 28 = 0.883 >= 0.85 from the anchor, but Jack scores it
     // cos 20 = 0.940, above 0.883, so it is not kept. Jack scores the others cos 50 = 0.643
     // and cos 52 = 0.616, below their 0.999 and 0.998. The clip's voice is at about 7.4
-    // degrees: Jack scores it cos 42.6 = 0.736, only possible, so no refusal as Jack.
+    // degrees: Jack scores it cos 42.6 = 0.736, only possible, so no refusal as Jack, and
+    // the clip resembles him.
     let clip = [plane(0.0), plane(30.0), plane(2.0), plane(-2.0)];
     assert_eq!(
         decide(TargetVoice::None, &clip, &fixture.directory(), ROOM),
-        accepted(&[(2, Anchor), (0, Enrolment), (3, Enrolment)], 1)
+        FileEnrolmentDecision {
+            resembles: Some(jack),
+            ..accepted(&[(2, Anchor), (0, Enrolment), (3, Enrolment)], 1)
+        }
     );
     // Without Jack the same window is kept.
     assert_eq!(
@@ -353,6 +359,7 @@ fn window_order_does_not_change_which_windows_are_kept() {
     );
     assert_eq!(backwards_kept, forwards_kept);
     assert_eq!(backwards.not_matching, forwards.not_matching);
+    assert_eq!(backwards.resembles, forwards.resembles);
     assert_eq!(backwards.refusal, None);
 }
 
@@ -554,6 +561,7 @@ fn kept_windows_stop_at_the_room_and_the_rest_are_over_limit() {
             not_matching: 1,
             over_limit: 2,
             refusal: None,
+            resembles: None,
         }
     );
     // Three confident windows for mature Chris with room for one refinement.
@@ -572,6 +580,7 @@ fn kept_windows_stop_at_the_room_and_the_rest_are_over_limit() {
             not_matching: 0,
             over_limit: 2,
             refusal: None,
+            resembles: None,
         }
     );
 }
@@ -759,4 +768,164 @@ fn nothing_passing_is_refused_whatever_the_share() {
             );
         }
     }
+}
+
+#[test]
+fn a_clip_that_is_only_possible_for_a_known_person_is_kept_and_says_who_it_resembles() {
+    // Chris is on the first axis; Jack is stored in the new voice's plane at 40 degrees.
+    let fixture = Fixture::new();
+    let chris = fixture.person("Chris");
+    let jack = fixture.person("Jack");
+    fixture.sample(chris, SignatureRole::Anchor, &CHRIS);
+    fixture.sample(jack, SignatureRole::Anchor, &plane(40.0));
+    let directory = fixture.directory();
+    // Windows at 0, 5 and -5 degrees. Summed cosines:
+    //   0 deg: 1 + cos 5 + cos 5 = 1 + 0.996 + 0.996 = 2.992 (the anchor)
+    //   5 deg and -5 deg: cos 5 + 1 + cos 10 = 0.996 + 1 + 0.985 = 2.981
+    // Jack scores the 5 degree window cos 35 = 0.819 and the -5 degree one cos 45 = 0.707,
+    // both below their 0.996 to the anchor, so every window is kept. The clip's voice is at
+    // 0 degrees: Jack cos 40 = 0.766, at least 0.60 and below 0.80, so possible; Chris 0.
+    let clip = [plane(0.0), plane(5.0), plane(-5.0)];
+    assert_eq!(
+        decide(TargetVoice::None, &clip, &directory, ROOM),
+        FileEnrolmentDecision {
+            resembles: Some(jack),
+            ..accepted(&[(0, Anchor), (1, Enrolment), (2, Enrolment)], 0)
+        }
+    );
+    // A run then refused for the room still says whom the clip resembles.
+    assert_eq!(
+        decide(
+            TargetVoice::None,
+            &clip,
+            &directory,
+            EnrolmentRoom {
+                enrolment: 0,
+                refinement: 3,
+            },
+        ),
+        FileEnrolmentDecision {
+            resembles: Some(jack),
+            ..refused(EnrolmentRefusal::NoRoom, 0, 3)
+        }
+    );
+}
+
+#[test]
+fn a_target_with_a_voice_never_reports_a_resemblance() {
+    // The clip and directory of the possible-for-Jack test: Chris on the first axis, Jack at
+    // 40 degrees, a clip at 0, 5 and -5 degrees that Jack scores cos 40 = 0.766 (possible).
+    let fixture = Fixture::new();
+    let chris = fixture.person("Chris");
+    let jack = fixture.person("Jack");
+    fixture.sample(chris, SignatureRole::Anchor, &CHRIS);
+    fixture.sample(jack, SignatureRole::Anchor, &plane(40.0));
+    let directory = fixture.directory();
+    let clip = [plane(0.0), plane(5.0), plane(-5.0)];
+    // Offered as Chris, provisional or mature: Chris scores every window 0, so none is near
+    // his anchor or confident for him. The refusal names Jack as closest, but only a target
+    // with no voice resembles anyone, so `resembles` stays empty.
+    for target in [TargetVoice::Provisional(chris), TargetVoice::Trusted(chris)] {
+        assert_eq!(
+            decide(target, &clip, &directory, ROOM),
+            refused(
+                EnrolmentRefusal::DoesNotMatchTarget {
+                    closest: Some(jack)
+                },
+                3,
+                0
+            ),
+            "{target:?}"
+        );
+    }
+}
+
+#[test]
+fn a_clean_clip_resembles_nobody() {
+    // The clean clip of the first new-person test: Chris and Jack score it 0, unknown.
+    let clip = [plane(10.0), plane(0.0), plane(-10.0)];
+    let (fixture, _chris, _jack) = chris_and_jack();
+    let decision = decide(TargetVoice::None, &clip, &fixture.directory(), ROOM);
+    assert_eq!(decision.refusal, None);
+    assert_eq!(decision.resembles, None);
+    // Nor does any clip when nobody is stored.
+    let empty = decide(
+        TargetVoice::None,
+        &clip,
+        &VoiceDirectory::new(&[]).unwrap(),
+        ROOM,
+    );
+    assert_eq!(empty.resembles, None);
+}
+
+#[test]
+fn two_similar_stored_voices_keep_a_clip_from_being_confident_and_it_resembles_the_best_match() {
+    // Two similar stored voices in the new voice's plane: Chris at -20 and Jack at 10
+    // degrees.
+    let fixture = Fixture::new();
+    let chris = fixture.person("Chris");
+    let jack = fixture.person("Jack");
+    fixture.sample(chris, SignatureRole::Anchor, &plane(-20.0));
+    fixture.sample(jack, SignatureRole::Anchor, &plane(10.0));
+    let directory = fixture.directory();
+    // The windows are the third axis and that axis tilted 10 degrees either way towards
+    // the stranger's fifth axis. Summed cosines:
+    //   third axis: 1 + cos 10 + cos 10 = 2.970 (the anchor)
+    //   either tilt: cos 10 + 1 + cos 20 = 0.985 + 1 + 0.940 = 2.925
+    // A tilted window is cos 10 = 0.985 from the anchor; Jack scores it cos 10 * cos 10 =
+    // 0.970 and Chris cos 10 * cos 20 = 0.925, both lower, so every window is kept.
+    let (sin, cos) = 10.0_f32.to_radians().sin_cos();
+    let clip = [
+        plane(0.0),
+        [0.0, 0.0, cos, 0.0, sin],
+        [0.0, 0.0, cos, 0.0, -sin],
+    ];
+    // The tilts cancel, so the clip's voice is the third axis: Jack cos 10 = 0.985, at or
+    // above 0.80, but Chris cos 20 = 0.940 is only 0.045 behind, under the 0.10 margin, so
+    // the clip is possible for Jack, not confident.
+    let scores = directory.scores(&plane(0.0)).unwrap();
+    assert_eq!((scores[0].0, scores[1].0), (jack, chris));
+    assert!(scores[0].1 >= policy().confident_score, "{scores:?}");
+    assert!(scores[0].1 - scores[1].1 < policy().margin, "{scores:?}");
+    assert_eq!(
+        decide(TargetVoice::None, &clip, &directory, ROOM),
+        FileEnrolmentDecision {
+            resembles: Some(jack),
+            ..accepted(&[(0, Anchor), (1, Enrolment), (2, Enrolment)], 0)
+        }
+    );
+    // With Jack stored alone the same clip is confident for him (0.985, leading 0 by more
+    // than 0.10) and refused.
+    let alone = Fixture::new();
+    let jack_alone = alone.person("Jack");
+    alone.sample(jack_alone, SignatureRole::Anchor, &plane(10.0));
+    assert_eq!(
+        decide(TargetVoice::None, &clip, &alone.directory(), ROOM),
+        refused(EnrolmentRefusal::MatchesAnotherPerson(jack_alone), 0, 0)
+    );
+}
+
+#[test]
+fn a_clip_refused_as_not_one_voice_still_says_who_it_resembles() {
+    // Jack is stored as [cos 40, sin 40] in the new voice's plane plus 1 on the stranger's
+    // axis: length sqrt 2.
+    let fixture = Fixture::new();
+    let jack = fixture.person("Jack");
+    let (sin, cos) = 40.0_f32.to_radians().sin_cos();
+    fixture.sample(jack, SignatureRole::Anchor, &[0.0, 0.0, cos, sin, 1.0]);
+    // Two windows at 0 and two at 80 degrees. Whichever wins the anchor, the other pair is
+    // cos 80 = 0.174 from it: 2 of 4 = 0.5 < 0.75. The clip's voice is at 40 degrees, so
+    // Jack scores it 1 / sqrt 2 = 0.707: possible, not confident.
+    assert_eq!(
+        decide(
+            TargetVoice::None,
+            &[plane(0.0), plane(0.0), plane(80.0), plane(80.0)],
+            &fixture.directory(),
+            ROOM
+        ),
+        FileEnrolmentDecision {
+            resembles: Some(jack),
+            ..refused(EnrolmentRefusal::NotOneVoice, 2, 0)
+        }
+    );
 }

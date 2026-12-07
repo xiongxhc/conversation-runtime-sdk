@@ -65,6 +65,11 @@ pub struct FileEnrolmentDecision {
     pub over_limit: usize,
     /// `Some` means `kept` is empty.
     pub refusal: Option<EnrolmentRefusal>,
+    /// The known person the clip also sounds like, for the caller to flag a possible
+    /// duplicate. Only a target with no voice resembles anyone: the clip is a possible
+    /// match for this person, short of the confident match that refuses the run. Set
+    /// whether or not the run is then refused for the share or the room.
+    pub resembles: Option<PersonId>,
 }
 
 /// Every window's embedding is usable and has the directory's dimension; the caller checks.
@@ -77,7 +82,7 @@ pub fn decide_file_enrolment(
     room: EnrolmentRoom,
 ) -> FileEnrolmentDecision {
     if windows.is_empty() {
-        return refused(EnrolmentRefusal::NoSpeech, 0, 0);
+        return refused(EnrolmentRefusal::NoSpeech, 0, 0, None);
     }
     let evidence = |embedding: &[f32]| {
         directory
@@ -85,12 +90,16 @@ pub fn decide_file_enrolment(
             .map_or(VoiceEvidence::Unknown, |scores| classify(&scores, policy))
     };
     let clip = evidence(&clip_voice(windows));
+    let resembles = match (target, &clip) {
+        (TargetVoice::None, &VoiceEvidence::Possible { person, .. }) => Some(person),
+        _ => None,
+    };
 
     // Passing windows in storing order.
     let passed: Vec<usize> = match target {
         TargetVoice::None => {
             if let VoiceEvidence::Confident { person, .. } = clip {
-                return refused(EnrolmentRefusal::MatchesAnotherPerson(person), 0, 0);
+                return refused(EnrolmentRefusal::MatchesAnotherPerson(person), 0, 0, None);
             }
             let anchor = most_typical(windows);
             let anchor_voice = &windows[anchor].embedding;
@@ -145,7 +154,7 @@ pub fn decide_file_enrolment(
                 }
             }
         };
-        return refused(refusal, not_matching, 0);
+        return refused(refusal, not_matching, 0, resembles);
     }
 
     let room = match target {
@@ -153,7 +162,12 @@ pub fn decide_file_enrolment(
         TargetVoice::Trusted(_) => room.refinement,
     };
     if room == 0 {
-        return refused(EnrolmentRefusal::NoRoom, not_matching, passed.len());
+        return refused(
+            EnrolmentRefusal::NoRoom,
+            not_matching,
+            passed.len(),
+            resembles,
+        );
     }
     let over_limit = passed.len().saturating_sub(room);
     let kept = passed
@@ -174,6 +188,7 @@ pub fn decide_file_enrolment(
         not_matching,
         over_limit,
         refusal: None,
+        resembles,
     }
 }
 
@@ -181,12 +196,14 @@ fn refused(
     refusal: EnrolmentRefusal,
     not_matching: usize,
     over_limit: usize,
+    resembles: Option<PersonId>,
 ) -> FileEnrolmentDecision {
     FileEnrolmentDecision {
         kept: Vec::new(),
         not_matching,
         over_limit,
         refusal: Some(refusal),
+        resembles,
     }
 }
 

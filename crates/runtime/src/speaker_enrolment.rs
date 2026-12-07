@@ -4,7 +4,9 @@
 use conversation_memory::SignatureRole;
 use conversation_protocol::PersonId;
 
-use crate::speaker_matching::{classify, cosine, IdentityPolicy, VoiceDirectory, VoiceEvidence};
+use crate::speaker_matching::{
+    classify, cosine, normalized, IdentityPolicy, VoiceDirectory, VoiceEvidence,
+};
 
 /// The voice of one window of speech cut from the clip.
 #[derive(Clone, Debug, PartialEq)]
@@ -130,8 +132,10 @@ pub fn decide_file_enrolment(
     };
 
     let not_matching = windows.len() - passed.len();
-    // Written so that a share that is not a number fails rather than passes.
-    let share_met = passed.len() as f32 / windows.len() as f32 >= min_kept_share;
+    // Nothing passing never meets the share, whatever the share; and the comparison is
+    // written so that a share that is not a number fails rather than passes.
+    let share_met =
+        !passed.is_empty() && passed.len() as f32 / windows.len() as f32 >= min_kept_share;
     if !share_met {
         let refusal = match target {
             TargetVoice::None => EnrolmentRefusal::NotOneVoice,
@@ -228,13 +232,4 @@ fn clip_voice(windows: &[WindowVoice]) -> Vec<f32> {
         }
     }
     normalized(&sum)
-}
-
-fn normalized(values: &[f32]) -> Vec<f32> {
-    let length = values.iter().map(|value| value * value).sum::<f32>().sqrt();
-    if length == 0.0 {
-        values.to_vec()
-    } else {
-        values.iter().map(|value| value / length).collect()
-    }
 }

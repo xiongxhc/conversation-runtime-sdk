@@ -641,3 +641,122 @@ fn an_empty_directory_never_refuses_a_new_person_as_someone_else() {
         accepted(&[(1, Anchor), (0, Enrolment), (2, Enrolment)], 0)
     );
 }
+
+#[test]
+fn a_new_persons_window_exactly_at_the_anchor_score_is_kept() {
+    let (fixture, _chris, _jack) = chris_and_jack();
+    // [1, 1, 17, +-10, 3] have length sqrt(1 + 1 + 289 + 100 + 9) = 20, so each is exactly
+    // 17 / 20 = 0.85 from the anchor on the third axis. Summed cosines:
+    //  third axis: 1 + 0.85 + 0.85 = 2.70 (the anchor)
+    //  either other: 0.85 + 1 + (1 + 1 + 289 - 100 + 9) / 400 = 0.85 + 1 + 0.5 = 2.35
+    // Chris and Jack score each of them 1 / 20 = 0.05.
+    let above = [1.0, 1.0, 17.0, 10.0, 3.0];
+    let below = [1.0, 1.0, 17.0, -10.0, 3.0];
+    assert_eq!(cosine(&above, &plane(0.0)), policy().anchor_score);
+    assert_eq!(cosine(&below, &plane(0.0)), policy().anchor_score);
+    assert_eq!(
+        decide(
+            TargetVoice::None,
+            &[plane(0.0), above, below],
+            &fixture.directory(),
+            ROOM
+        ),
+        accepted(&[(0, Anchor), (1, Enrolment), (2, Enrolment)], 0)
+    );
+}
+
+#[test]
+fn a_known_person_who_only_ties_the_anchor_does_not_take_the_window() {
+    // W = [1, 1, 7, 3, 2] has length 8 and is 7 / 8 = 0.875 from the anchor on the third
+    // axis. Jack is stored as the anchor mirrored across W: 2 * 7 * W - 64 * e3 =
+    // [14, 14, 34, 42, 28], length 64, so his centroid is that divided by 64, which f32 holds
+    // exactly. W . centroid = (14 + 14 + 238 + 126 + 56) / 64 = 7, so Jack scores W exactly
+    // 7 / 8 = 0.875 too: a tie, not "above", and W is kept. Every term is a short binary
+    // fraction, so f32 computes both cosines without rounding; the test asserts the tie.
+    let fixture = Fixture::new();
+    let jack = fixture.person("Jack");
+    fixture.sample(jack, SignatureRole::Anchor, &[14.0, 14.0, 34.0, 42.0, 28.0]);
+    let directory = fixture.directory();
+    let tied = [1.0, 1.0, 7.0, 3.0, 2.0];
+    let other = [1.0, 1.0, 7.0, -3.0, -2.0];
+    assert_eq!(
+        directory.scores(&tied).unwrap()[0],
+        (jack, cosine(&tied, &plane(0.0)))
+    );
+    // Summed cosines:
+    //  third axis: 1 + 0.875 + 0.875 = 2.75 (the anchor)
+    //  W or its partner: 0.875 + 1 + (1 + 1 + 49 - 9 - 4) / 64 = 0.875 + 1 + 0.594 = 2.469
+    // Jack scores the partner (14 + 14 + 238 - 126 - 56) / 512 = 0.164 and the anchor 34 / 64
+    // = 0.531. The clip's voice is along [0.25, 0.25, 2.75, 0, 0]: Jack 0.566, unknown.
+    assert_eq!(
+        decide(
+            TargetVoice::None,
+            &[plane(0.0), tied, other],
+            &directory,
+            ROOM
+        ),
+        accepted(&[(0, Anchor), (1, Enrolment), (2, Enrolment)], 0)
+    );
+}
+
+#[test]
+fn equally_typical_windows_make_the_first_the_anchor() {
+    let (fixture, _chris, _jack) = chris_and_jack();
+    // 10 and -10 degrees: each sums 1 + cos 20, computed from the same products in the same
+    // order, so the tie is exact and goes to window 0. Each is cos 20 = 0.940 from the other.
+    assert_eq!(
+        decide(
+            TargetVoice::None,
+            &[plane(10.0), plane(-10.0)],
+            &fixture.directory(),
+            ROOM
+        ),
+        accepted(&[(0, Anchor), (1, Enrolment)], 0)
+    );
+}
+
+#[test]
+fn a_strangers_clip_offered_as_a_mature_person_names_no_one() {
+    let (fixture, chris, _jack) = chris_and_jack();
+    // Chris and Jack both score the stranger's axis 0: the clip is unknown, so the refusal
+    // names no one.
+    assert_eq!(
+        decide(
+            TargetVoice::Trusted(chris),
+            &[STRANGER, STRANGER],
+            &fixture.directory(),
+            ROOM
+        ),
+        refused(EnrolmentRefusal::DoesNotMatchTarget { closest: None }, 2, 0)
+    );
+}
+
+#[test]
+fn nothing_passing_is_refused_whatever_the_share() {
+    let (fixture, chris, jack) = chris_and_jack();
+    let directory = fixture.directory();
+    // Jack's voice offered as Chris: no window passes, and 0 of 2 meets a share of 0 or
+    // less arithmetically, but nothing to store is still a refusal.
+    for share in [0.0, -1.0] {
+        for target in [TargetVoice::Provisional(chris), TargetVoice::Trusted(chris)] {
+            assert_eq!(
+                decide_file_enrolment(
+                    target,
+                    &windows(&[JACK, JACK]),
+                    &directory,
+                    &policy(),
+                    share,
+                    ROOM
+                ),
+                refused(
+                    EnrolmentRefusal::DoesNotMatchTarget {
+                        closest: Some(jack)
+                    },
+                    2,
+                    0
+                ),
+                "{target:?} at share {share}"
+            );
+        }
+    }
+}

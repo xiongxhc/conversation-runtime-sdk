@@ -185,7 +185,7 @@ fn norm(values: &[f32]) -> f32 {
     values.iter().map(|value| value * value).sum::<f32>().sqrt()
 }
 
-fn normalized(values: &[f32]) -> Vec<f32> {
+pub(crate) fn normalized(values: &[f32]) -> Vec<f32> {
     let length = norm(values);
     if length == 0.0 {
         values.to_vec()

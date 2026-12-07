@@ -1,12 +1,25 @@
-//! Decides which windows of a recording enrol a person's voice, or why the run is
-//! refused. A pure decision: it reads nothing but its arguments and never logs.
+//! Enrols a person's voice from a recording. `decide_file_enrolment` is the pure decision
+//! of which windows to keep, or why the run is refused; `FileEnrolment` runs it against
+//! the people store, writing the whole run in one store operation or nothing at all.
+//! This module never logs.
 
-use conversation_memory::SignatureRole;
-use conversation_protocol::PersonId;
+use std::sync::Arc;
+
+use conversation_memory::{
+    EnrolmentBatch, EnrolmentRunId, EnrolmentSubject, MemoryStoreErrorKind, NewPerson, PeopleStore,
+    Person, PersonMaturity, PersonName, SignatureKey, SignatureRole, SignatureSource,
+    VoiceSignatureDraft, MAX_PEOPLE, MAX_SIGNATURES_PER_PERSON,
+};
+use conversation_protocol::{
+    PersonId, RuntimeError, RuntimeErrorKind, RuntimeStage, UnixTimestampMillis,
+};
+use tokio_util::sync::CancellationToken;
 
 use crate::speaker_matching::{
     classify, cosine, normalized, IdentityPolicy, VoiceDirectory, VoiceEvidence,
 };
+use crate::speaker_windows::speech_windows;
+use crate::{name_key, SpeakerIdentityError, VoiceEmbedder};
 
 /// The voice of one window of speech cut from the clip.
 #[derive(Clone, Debug, PartialEq)]
@@ -249,4 +262,371 @@ fn clip_voice(windows: &[WindowVoice]) -> Vec<f32> {
         }
     }
     normalized(&sum)
+}
+
+/// Who a file enrolment is for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FileEnrolmentTarget {
+    /// A person the run creates under this name.
+    NewPerson {
+        display: String,
+    },
+    /// An existing person, by identifier. `PersonId::OWNER` is the owner.
+    Person(PersonId),
+    Owner,
+}
+
+/// Enrols voices from recordings under the live identity rules.
+pub struct FileEnrolment {
+    pub store: Arc<dyn PeopleStore>,
+    pub key: Arc<SignatureKey>,
+    pub embedder: Arc<dyn VoiceEmbedder>,
+    pub policy: IdentityPolicy,
+    /// The share of a clip's windows that must be kept for the run to store anything.
+    pub min_kept_share: f32,
+}
+
+pub struct FileEnrolmentRequest {
+    pub target: FileEnrolmentTarget,
+    /// 16 kHz mono.
+    pub samples: Vec<f32>,
+    /// When the run started: every stored sample's time and the run's identifier.
+    pub at: UnixTimestampMillis,
+    /// Reports what the run would store and stores nothing.
+    pub check: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileEnrolmentOutcome {
+    Stored,
+    WouldStore,
+    Refused(EnrolmentRefusal),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileEnrolmentReport {
+    /// `None` for a new person who was not created and for an unknown person.
+    pub person: Option<PersonId>,
+    /// Windows of speech cut from the clip.
+    pub windows: usize,
+    /// Windows stored, or that would be stored; zero for a refused run.
+    pub kept: usize,
+    pub not_matching: usize,
+    pub over_limit: usize,
+    /// Speech at the end of the clip too short to make a window.
+    pub dropped_ms: u32,
+    /// Speech of the kept windows; zero for a refused run.
+    pub stored_speech_ms: u32,
+    /// What the person is, or would be, after the run; `None` without a person.
+    pub maturity: Option<PersonMaturity>,
+    /// A known person the clip also sounds like.
+    pub resembles: Option<PersonId>,
+    pub outcome: FileEnrolmentOutcome,
+}
+
+impl FileEnrolmentReport {
+    fn refused(
+        person: Option<PersonId>,
+        maturity: Option<PersonMaturity>,
+        refusal: EnrolmentRefusal,
+    ) -> Self {
+        Self {
+            person,
+            windows: 0,
+            kept: 0,
+            not_matching: 0,
+            over_limit: 0,
+            dropped_ms: 0,
+            stored_speech_ms: 0,
+            maturity,
+            resembles: None,
+            outcome: FileEnrolmentOutcome::Refused(refusal),
+        }
+    }
+}
+
+/// The run's target once it is known to be enrollable.
+enum Target {
+    New(PersonName),
+    Existing(Person),
+}
+
+impl FileEnrolment {
+    /// Stores the whole run in one store operation, or nothing. A refusal is a report; an
+    /// error means the run could not be judged or written.
+    pub async fn run(
+        &self,
+        request: FileEnrolmentRequest,
+        cancellation: CancellationToken,
+    ) -> Result<FileEnrolmentReport, SpeakerIdentityError> {
+        // 1. Configuration. Written so that a share that is not a number fails.
+        self.policy
+            .validate()
+            .map_err(SpeakerIdentityError::Configuration)?;
+        if !(self.min_kept_share > 0.0 && self.min_kept_share <= 1.0) {
+            return Err(configuration_error(
+                "speaker identity file kept share must be above 0 and at most 1",
+            ));
+        }
+
+        // 2. The target, before any audio is processed.
+        let target = match &request.target {
+            FileEnrolmentTarget::NewPerson { display } => {
+                let Some(name) =
+                    name_key(display).and_then(|key| PersonName::new(display.as_str(), key).ok())
+                else {
+                    return Ok(FileEnrolmentReport::refused(
+                        None,
+                        None,
+                        EnrolmentRefusal::InvalidName,
+                    ));
+                };
+                if !self.store.people_named(name.key())?.is_empty() {
+                    return Ok(FileEnrolmentReport::refused(
+                        None,
+                        None,
+                        EnrolmentRefusal::NameTaken,
+                    ));
+                }
+                if self.store.people()?.len() >= MAX_PEOPLE {
+                    return Ok(FileEnrolmentReport::refused(
+                        None,
+                        None,
+                        EnrolmentRefusal::PeopleLimit,
+                    ));
+                }
+                Ok(Target::New(name))
+            }
+            FileEnrolmentTarget::Owner => self.existing(PersonId::OWNER)?,
+            FileEnrolmentTarget::Person(person) => self.existing(*person)?,
+        };
+        let target = match target {
+            Ok(target) => target,
+            Err(refusal) => return Ok(refusal),
+        };
+        let (person, owner, maturity) = match &target {
+            Target::New(_) => (None, false, PersonMaturity::Provisional),
+            Target::Existing(person) => (Some(person.id()), person.is_owner(), person.maturity()),
+        };
+        // The owner is trusted without being mature, as the identity engine treats them.
+        let trusted = owner || maturity == PersonMaturity::Mature;
+        let existing_maturity = person.map(|_| maturity);
+
+        // 3. What the store holds.
+        let model = self.embedder.model();
+        let signatures = self.store.signatures(&self.key, model)?;
+        let directory =
+            VoiceDirectory::new(&signatures).map_err(SpeakerIdentityError::Configuration)?;
+        let held = match person {
+            None => 0,
+            Some(person) => self
+                .store
+                .signature_source_counts()?
+                .into_iter()
+                .find(|(holder, _)| *holder == person)
+                .map_or(0, |(_, counts)| counts.conversation + counts.file),
+        };
+        let voice = match person {
+            Some(person) if signatures.iter().any(|sample| sample.person() == person) => {
+                if trusted {
+                    TargetVoice::Trusted(person)
+                } else {
+                    TargetVoice::Provisional(person)
+                }
+            }
+            Some(person) if !owner && maturity == PersonMaturity::Mature => {
+                return Ok(FileEnrolmentReport::refused(
+                    Some(person),
+                    existing_maturity,
+                    EnrolmentRefusal::MatureWithoutCurrentModel,
+                ));
+            }
+            _ => TargetVoice::None,
+        };
+
+        // 4. Cut and embed the clip. The rules rely on every embedding being usable and of
+        // one size with the stored signatures: a size the directory cannot score would
+        // read as nobody stored and skip every check against other people.
+        let cut = speech_windows(&request.samples, self.policy.min_sample_ms);
+        let mut windows: Vec<WindowVoice> = Vec::with_capacity(cut.windows.len());
+        for window in cut.windows {
+            let embedding = self
+                .embedder
+                .embed(window.samples, cancellation.clone())
+                .await
+                .map_err(SpeakerIdentityError::Configuration)?;
+            if !usable(&embedding) {
+                return Err(configuration_error(
+                    "the voice embedding of a window is empty, not finite or silent",
+                ));
+            }
+            let dimension = directory
+                .dimension()
+                .or_else(|| windows.first().map(|first| first.embedding.len()));
+            if dimension.is_some_and(|dimension| dimension != embedding.len()) {
+                return Err(configuration_error(
+                    "the voice embeddings of a clip differ in size from each other or from the stored signatures",
+                ));
+            }
+            windows.push(WindowVoice {
+                embedding,
+                speech_ms: window.speech_ms,
+            });
+        }
+
+        // 5. Room. Samples of every model count toward the per-person limit.
+        let free = MAX_SIGNATURES_PER_PERSON.saturating_sub(held);
+        let cap = self.policy.refinement_cap;
+        let room = match voice {
+            TargetVoice::Trusted(person) => EnrolmentRoom {
+                enrolment: 0,
+                refinement: cap.saturating_sub(directory.refinements(person)).min(free),
+            },
+            TargetVoice::None | TargetVoice::Provisional(_) => EnrolmentRoom {
+                enrolment: free.saturating_sub(cap),
+                refinement: 0,
+            },
+        };
+
+        // 6. The rules.
+        let decision = decide_file_enrolment(
+            voice,
+            &windows,
+            &directory,
+            &self.policy,
+            self.min_kept_share,
+            room,
+        );
+        let refused = |refusal| FileEnrolmentReport {
+            windows: windows.len(),
+            not_matching: decision.not_matching,
+            over_limit: decision.over_limit,
+            dropped_ms: cut.dropped_ms,
+            resembles: decision.resembles,
+            ..FileEnrolmentReport::refused(person, existing_maturity, refusal)
+        };
+        if let Some(refusal) = decision.refusal {
+            return Ok(refused(refusal));
+        }
+
+        // 7. Maturity. The owner is never marked mature.
+        let kept_speech_ms: u64 = decision
+            .kept
+            .iter()
+            .map(|kept| u64::from(windows[kept.index].speech_ms))
+            .sum();
+        let stored_speech_ms = person.map_or(0, |person| directory.speech_ms(person));
+        let mark_mature = !trusted
+            && stored_speech_ms + kept_speech_ms >= u64::from(self.policy.maturity_speech_ms);
+
+        // 8. Write once, or not at all.
+        let run = SignatureSource::File(EnrolmentRunId::new(request.at.get().unsigned_abs()));
+        let samples = decision
+            .kept
+            .iter()
+            .map(|kept| {
+                let window = &windows[kept.index];
+                VoiceSignatureDraft::new(
+                    model.clone(),
+                    kept.role,
+                    window.embedding.clone(),
+                    window.speech_ms,
+                    request.at,
+                    run,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut report = FileEnrolmentReport {
+            person,
+            windows: windows.len(),
+            kept: decision.kept.len(),
+            not_matching: decision.not_matching,
+            over_limit: decision.over_limit,
+            dropped_ms: cut.dropped_ms,
+            stored_speech_ms: u32::try_from(kept_speech_ms).unwrap_or(u32::MAX),
+            maturity: Some(if mark_mature {
+                PersonMaturity::Mature
+            } else {
+                maturity
+            }),
+            resembles: decision.resembles,
+            outcome: FileEnrolmentOutcome::WouldStore,
+        };
+        if request.check {
+            return Ok(report);
+        }
+
+        let new = matches!(target, Target::New(_));
+        let subject = match target {
+            Target::New(name) => EnrolmentSubject::New(NewPerson::new(
+                name,
+                decision.resembles.is_some(),
+                request.at,
+            )),
+            Target::Existing(person) => EnrolmentSubject::Existing {
+                person: person.id(),
+                expected_signatures: held,
+                expected_maturity: person.maturity(),
+            },
+        };
+        let batch = EnrolmentBatch {
+            subject,
+            samples,
+            mark_mature,
+        };
+        match self.store.apply_enrolment(&self.key, batch) {
+            Ok(stored) => {
+                report.person = Some(stored.id());
+                report.maturity = Some(stored.maturity());
+                report.outcome = FileEnrolmentOutcome::Stored;
+                Ok(report)
+            }
+            Err(error) => {
+                let refusal = match (error.kind(), new) {
+                    (MemoryStoreErrorKind::Conflict, true) => EnrolmentRefusal::NameTaken,
+                    (MemoryStoreErrorKind::Conflict, false) => EnrolmentRefusal::StoreChanged,
+                    (MemoryStoreErrorKind::LimitExceeded, true) => EnrolmentRefusal::PeopleLimit,
+                    (MemoryStoreErrorKind::LimitExceeded, false) => EnrolmentRefusal::NoRoom,
+                    (MemoryStoreErrorKind::NotFound, _) => {
+                        return Ok(FileEnrolmentReport {
+                            person: None,
+                            maturity: None,
+                            ..refused(EnrolmentRefusal::UnknownPerson)
+                        });
+                    }
+                    _ => return Err(error.into()),
+                };
+                Ok(refused(refusal))
+            }
+        }
+    }
+
+    /// An existing person, or the report refusing an unknown one.
+    fn existing(
+        &self,
+        person: PersonId,
+    ) -> Result<Result<Target, FileEnrolmentReport>, SpeakerIdentityError> {
+        match self.store.person(person) {
+            Ok(person) => Ok(Ok(Target::Existing(person))),
+            Err(error) if error.kind() == MemoryStoreErrorKind::NotFound => Ok(Err(
+                FileEnrolmentReport::refused(None, None, EnrolmentRefusal::UnknownPerson),
+            )),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+/// The identity engine's test of an embedding that can be compared or stored.
+fn usable(embedding: &[f32]) -> bool {
+    !embedding.is_empty()
+        && embedding.iter().all(|value| value.is_finite())
+        && embedding.iter().any(|value| *value != 0.0)
+}
+
+fn configuration_error(message: &'static str) -> SpeakerIdentityError {
+    SpeakerIdentityError::Configuration(RuntimeError::new(
+        RuntimeErrorKind::Configuration,
+        RuntimeStage::Memory,
+        message,
+    ))
 }

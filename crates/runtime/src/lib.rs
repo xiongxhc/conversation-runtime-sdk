@@ -68,8 +68,9 @@ pub use session_recording::{
 pub use speaker_claim_detector::LanguageModelNameClaimDetector;
 pub use speaker_claims::{decide_claim, ClaimDecision, ClaimHolder};
 pub use speaker_enrolment::{
-    decide_file_enrolment, EnrolmentRefusal, EnrolmentRoom, FileEnrolmentDecision, KeptWindow,
-    TargetVoice, WindowVoice,
+    decide_file_enrolment, EnrolmentRefusal, EnrolmentRoom, FileEnrolment, FileEnrolmentDecision,
+    FileEnrolmentOutcome, FileEnrolmentReport, FileEnrolmentRequest, FileEnrolmentTarget,
+    KeptWindow, TargetVoice, WindowVoice,
 };
 pub use speaker_identity::{
     ClaimOutcome, IdentityQuestion, Speaker, SpeakerIdentityError, SpeakerIdentityResult,

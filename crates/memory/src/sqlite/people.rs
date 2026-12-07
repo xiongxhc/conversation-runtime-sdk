@@ -1,7 +1,7 @@
 use conversation_protocol::PersonId;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use super::signatures::{check_key, insert_signature_row, signature_limit_error};
+use super::signatures::{check_key, insert_signature_row, signature_count, signature_limit_error};
 use super::{
     checked_timestamp, checked_unsigned, conflict_error, invalid_database_error, map_sqlite_error,
     not_found_error, sqlite_integer, store_error, SqliteMemoryStore,
@@ -260,14 +260,7 @@ impl PeopleStore for SqliteMemoryStore {
             } => {
                 let id = sqlite_integer(person.get())?;
                 let current = read_person(&transaction, id)?;
-                let held: i64 = transaction
-                    .query_row(
-                        "SELECT count(*) FROM voice_signatures WHERE person_id = ?1",
-                        [id],
-                        |row| row.get(0),
-                    )
-                    .map_err(map_sqlite_error)?;
-                let held = usize::try_from(held).map_err(|_| invalid_database_error())?;
+                let held = signature_count(&transaction, id)?;
                 if held != *expected_signatures || current.maturity() != *expected_maturity {
                     return Err(conflict_error());
                 }

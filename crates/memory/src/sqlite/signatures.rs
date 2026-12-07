@@ -42,14 +42,7 @@ impl SqliteMemoryStore {
         if !exists {
             return Err(not_found_error());
         }
-        let held: i64 = transaction
-            .query_row(
-                "SELECT count(*) FROM voice_signatures WHERE person_id = ?1",
-                [person_id],
-                |row| row.get(0),
-            )
-            .map_err(map_sqlite_error)?;
-        if held >= MAX_SIGNATURES_PER_PERSON as i64 {
+        if signature_count(&transaction, person_id)? >= MAX_SIGNATURES_PER_PERSON {
             return Err(signature_limit_error());
         }
         let id = insert_signature_row(&transaction, key, person_id, &draft)?;
@@ -247,6 +240,18 @@ fn immediate(connection: &mut Connection) -> MemoryStoreResult<Transaction<'_>> 
     connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(map_sqlite_error)
+}
+
+/// The person's samples of every model, which `MAX_SIGNATURES_PER_PERSON` bounds.
+pub(super) fn signature_count(connection: &Connection, person_id: i64) -> MemoryStoreResult<usize> {
+    let held: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM voice_signatures WHERE person_id = ?1",
+            [person_id],
+            |row| row.get(0),
+        )
+        .map_err(map_sqlite_error)?;
+    usize::try_from(held).map_err(|_| invalid_database_error())
 }
 
 pub(super) fn signature_limit_error() -> MemoryStoreError {

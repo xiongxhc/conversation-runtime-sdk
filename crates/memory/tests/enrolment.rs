@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use conversation_memory::{
     EnrolmentBatch, EnrolmentRunId, EnrolmentSubject, MemoryStoreErrorKind, NewPerson, PeopleStore,
     PersonMaturity, PersonName, SignatureKey, SignatureModel, SignatureRole, SignatureSource,
@@ -59,11 +57,11 @@ fn file_samples(count: usize) -> Vec<VoiceSignatureDraft> {
     (0..count).map(|index| file_sample(index as f32)).collect()
 }
 
-fn store() -> (TempDir, PathBuf, SqliteMemoryStore) {
+fn store() -> (TempDir, SqliteMemoryStore) {
     let temporary = tempdir().unwrap();
     let database = temporary.path().join("runtime.sqlite3");
     let store = SqliteMemoryStore::initialize(&database).unwrap();
-    (temporary, database, store)
+    (temporary, store)
 }
 
 fn new_person(display: &str) -> NewPerson {
@@ -129,7 +127,7 @@ fn assert_refused(
 
 #[test]
 fn a_new_person_and_all_their_samples_appear_together() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
 
     let jack = store
         .apply_enrolment(&key_a(), new_batch("Jack", file_samples(3)))
@@ -154,7 +152,7 @@ fn a_new_person_and_all_their_samples_appear_together() {
 
 #[test]
 fn a_new_person_is_created_with_the_review_flag_as_given() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
     let batch = EnrolmentBatch {
         subject: EnrolmentSubject::New(NewPerson::new(
             PersonName::new("Jack", "jack").unwrap(),
@@ -172,7 +170,7 @@ fn a_new_person_is_created_with_the_review_flag_as_given() {
 
 #[test]
 fn mark_mature_is_applied_in_the_same_write() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
     let mut batch = new_batch("Jack", file_samples(2));
     batch.mark_mature = true;
 
@@ -194,7 +192,7 @@ fn mark_mature_is_applied_in_the_same_write() {
 
 #[test]
 fn an_existing_person_gains_the_samples_and_keeps_their_names() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
     let jack = person(&store, "Jack");
     store
         .add_name(jack, PersonName::new("Jacky", "jacky").unwrap())
@@ -225,7 +223,7 @@ fn an_existing_person_gains_the_samples_and_keeps_their_names() {
 
 #[test]
 fn an_empty_batch_is_refused() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
     let jack = person(&store, "Jack");
 
     assert_refused(
@@ -244,7 +242,7 @@ fn an_empty_batch_is_refused() {
 
 #[test]
 fn a_new_name_held_by_anyone_as_a_name_or_an_alias_is_refused() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
     let jack = person(&store, "Jack");
     store
         .add_name(jack, PersonName::new("Chris", "chris").unwrap())
@@ -262,7 +260,7 @@ fn a_new_name_held_by_anyone_as_a_name_or_an_alias_is_refused() {
 
 #[test]
 fn a_new_person_in_a_full_store_is_refused() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
     for index in 1..MAX_PEOPLE {
         store
             .create_person(NewPerson::new(
@@ -283,7 +281,7 @@ fn a_new_person_in_a_full_store_is_refused() {
 
 #[test]
 fn an_unknown_existing_person_is_not_found() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
 
     assert_refused(
         &store,
@@ -300,7 +298,7 @@ fn an_unknown_existing_person_is_not_found() {
 
 #[test]
 fn an_existing_person_whose_maturity_differs_from_the_expected_is_refused() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
     let jack = person(&store, "Jack");
     store.mark_mature(jack).unwrap();
 
@@ -314,7 +312,7 @@ fn an_existing_person_whose_maturity_differs_from_the_expected_is_refused() {
 
 #[test]
 fn a_target_that_gained_a_sample_since_it_was_read_is_refused() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
     let jack = person(&store, "Jack");
     store
         .add_signature(&key_a(), jack, conversation_sample(1.0))
@@ -333,7 +331,7 @@ fn a_target_that_gained_a_sample_since_it_was_read_is_refused() {
 
 #[test]
 fn more_samples_than_a_person_may_hold_are_refused() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
     let jack = person(&store, "Jack");
     store
         .add_signature(&key_a(), jack, conversation_sample(1.0))
@@ -371,7 +369,7 @@ fn more_samples_than_a_person_may_hold_are_refused() {
 
 #[test]
 fn the_sample_limit_counts_samples_of_every_model() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
     let jack = person(&store, "Jack");
     for index in 0..MAX_SIGNATURES_PER_PERSON - 1 {
         store
@@ -402,7 +400,7 @@ fn the_sample_limit_counts_samples_of_every_model() {
 
 #[test]
 fn the_expected_count_includes_samples_of_every_model() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
     let jack = person(&store, "Jack");
     store
         .add_signature(&key_a(), jack, conversation_sample(1.0))
@@ -435,7 +433,7 @@ fn the_expected_count_includes_samples_of_every_model() {
 
 #[test]
 fn a_refused_batch_stores_no_person_and_no_sample() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
     let jack = person(&store, "Jack");
     store
         .add_signature(&key_a(), jack, conversation_sample(1.0))
@@ -492,7 +490,7 @@ fn a_refused_batch_stores_no_person_and_no_sample() {
 
 #[test]
 fn a_refused_first_enrolment_does_not_bind_the_key() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
 
     assert_refused(
         &store,
@@ -505,8 +503,51 @@ fn a_refused_first_enrolment_does_not_bind_the_key() {
 }
 
 #[test]
+fn a_failure_part_way_through_the_samples_stores_no_person_and_no_sample() {
+    let (_temporary, store) = store();
+    // A run identifier beyond SQLite's integer range fails while the third sample is
+    // written, after the person and the first two samples were inserted.
+    let unstorable = SignatureSource::File(EnrolmentRunId::new(u64::MAX));
+    let batch = new_batch(
+        "Jack",
+        vec![
+            file_sample(0.0),
+            file_sample(1.0),
+            sample_of(ecapa(), unstorable, 2.0),
+        ],
+    );
+
+    assert_refused(&store, &key_a(), batch, MemoryStoreErrorKind::Conflict);
+
+    assert!(store.people_named("jack").unwrap().is_empty());
+    assert_eq!(store.people().unwrap().len(), 1);
+    assert!(store.signature_source_counts().unwrap().is_empty());
+    store.verify_signature_key(&key_b()).unwrap();
+}
+
+#[test]
+fn a_refused_batch_that_would_mark_mature_leaves_the_person_provisional() {
+    let (_temporary, store) = store();
+    let jack = person(&store, "Jack");
+    let mut batch = existing_batch(
+        jack,
+        0,
+        PersonMaturity::Provisional,
+        file_samples(MAX_SIGNATURES_PER_PERSON + 1),
+    );
+    batch.mark_mature = true;
+
+    assert_refused(&store, &key_a(), batch, MemoryStoreErrorKind::LimitExceeded);
+
+    assert_eq!(
+        store.person(jack).unwrap().maturity(),
+        PersonMaturity::Provisional
+    );
+}
+
+#[test]
 fn counts_split_samples_by_source_across_models() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
     let jack = person(&store, "Jack");
     let chris = person(&store, "Chris");
     person(&store, "Nobody");
@@ -567,7 +608,7 @@ fn counts_split_samples_by_source_across_models() {
 
 #[test]
 fn the_first_enrolment_binds_the_key_and_a_different_key_is_refused() {
-    let (_temporary, _database, store) = store();
+    let (_temporary, store) = store();
 
     let jack = store
         .apply_enrolment(&key_a(), new_batch("Jack", file_samples(1)))

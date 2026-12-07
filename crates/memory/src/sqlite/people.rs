@@ -1,14 +1,16 @@
 use conversation_protocol::PersonId;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
+use super::signatures::{check_key, insert_signature_row, signature_limit_error};
 use super::{
     checked_timestamp, checked_unsigned, conflict_error, invalid_database_error, map_sqlite_error,
     not_found_error, sqlite_integer, store_error, SqliteMemoryStore,
 };
 use crate::{
-    MemoryStoreErrorKind, MemoryStoreResult, NewPerson, PeopleStore, Person, PersonMaturity,
-    PersonName, SignatureId, SignatureKey, SignatureModel, VoiceSignature, VoiceSignatureDraft,
-    MAX_NAMES_PER_PERSON, MAX_PEOPLE,
+    EnrolmentBatch, EnrolmentSubject, MemoryStoreErrorKind, MemoryStoreResult, NewPerson,
+    PeopleStore, Person, PersonMaturity, PersonName, SignatureId, SignatureKey, SignatureModel,
+    SignatureSourceCounts, VoiceSignature, VoiceSignatureDraft, MAX_NAMES_PER_PERSON, MAX_PEOPLE,
+    MAX_SIGNATURES_PER_PERSON,
 };
 
 impl PeopleStore for SqliteMemoryStore {
@@ -37,15 +39,7 @@ impl PeopleStore for SqliteMemoryStore {
 
     fn people_named(&self, key: &str) -> MemoryStoreResult<Vec<PersonId>> {
         let connection = self.connection()?;
-        let mut statement = connection
-            .prepare("SELECT DISTINCT person_id FROM person_names WHERE name_key = ?1 ORDER BY person_id")
-            .map_err(map_sqlite_error)?;
-        let ids = statement
-            .query_map([key], |row| row.get::<_, i64>(0))
-            .map_err(map_sqlite_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(map_sqlite_error)?;
-        ids.into_iter().map(person_id).collect()
+        people_with_name_key(&connection, key)
     }
 
     fn create_person(&self, person: NewPerson) -> MemoryStoreResult<Person> {
@@ -53,30 +47,7 @@ impl PeopleStore for SqliteMemoryStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_error)?;
-        let count: i64 = transaction
-            .query_row("SELECT count(*) FROM people", [], |row| row.get(0))
-            .map_err(map_sqlite_error)?;
-        if count >= MAX_PEOPLE as i64 {
-            return Err(store_error(
-                MemoryStoreErrorKind::LimitExceeded,
-                "memory store holds the maximum number of people",
-            ));
-        }
-        transaction
-            .execute(
-                concat!(
-                    "INSERT INTO people (is_owner, maturity, needs_review, created_at_ms) ",
-                    "VALUES (0, ?1, ?2, ?3)"
-                ),
-                params![
-                    PersonMaturity::Provisional.as_str(),
-                    person.needs_review(),
-                    person.created_at().get()
-                ],
-            )
-            .map_err(map_sqlite_error)?;
-        let id = transaction.last_insert_rowid();
-        insert_name(&transaction, id, 0, person.name())?;
+        let id = insert_person(&transaction, &person)?;
         let created = read_person(&transaction, id)?;
         transaction.commit().map_err(map_sqlite_error)?;
         Ok(created)
@@ -155,15 +126,7 @@ impl PeopleStore for SqliteMemoryStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_error)?;
         let id = sqlite_integer(id.get())?;
-        let changed = transaction
-            .execute(
-                "UPDATE people SET maturity = ?2 WHERE id = ?1",
-                params![id, PersonMaturity::Mature.as_str()],
-            )
-            .map_err(map_sqlite_error)?;
-        if changed != 1 {
-            return Err(not_found_error());
-        }
+        set_mature(&transaction, id)?;
         let person = read_person(&transaction, id)?;
         transaction.commit().map_err(map_sqlite_error)?;
         Ok(person)
@@ -269,6 +232,121 @@ impl PeopleStore for SqliteMemoryStore {
     fn reset_voice_signatures(&self) -> MemoryStoreResult<()> {
         self.delete_all_signatures()
     }
+
+    fn apply_enrolment(
+        &self,
+        key: &SignatureKey,
+        batch: EnrolmentBatch,
+    ) -> MemoryStoreResult<Person> {
+        if batch.samples.is_empty() {
+            return Err(conflict_error());
+        }
+        let mut connection = self.connection()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sqlite_error)?;
+        check_key(&transaction, key)?;
+        let (id, held) = match &batch.subject {
+            EnrolmentSubject::New(person) => {
+                if !people_with_name_key(&transaction, person.name().key())?.is_empty() {
+                    return Err(conflict_error());
+                }
+                (insert_person(&transaction, person)?, 0)
+            }
+            EnrolmentSubject::Existing {
+                person,
+                expected_signatures,
+                expected_maturity,
+            } => {
+                let id = sqlite_integer(person.get())?;
+                let current = read_person(&transaction, id)?;
+                let held: i64 = transaction
+                    .query_row(
+                        "SELECT count(*) FROM voice_signatures WHERE person_id = ?1",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_sqlite_error)?;
+                let held = usize::try_from(held).map_err(|_| invalid_database_error())?;
+                if held != *expected_signatures || current.maturity() != *expected_maturity {
+                    return Err(conflict_error());
+                }
+                (id, held)
+            }
+        };
+        if held + batch.samples.len() > MAX_SIGNATURES_PER_PERSON {
+            return Err(signature_limit_error());
+        }
+        for sample in &batch.samples {
+            insert_signature_row(&transaction, key, id, sample)?;
+        }
+        if batch.mark_mature {
+            set_mature(&transaction, id)?;
+        }
+        let person = read_person(&transaction, id)?;
+        transaction.commit().map_err(map_sqlite_error)?;
+        Ok(person)
+    }
+
+    fn signature_source_counts(&self) -> MemoryStoreResult<Vec<(PersonId, SignatureSourceCounts)>> {
+        self.read_source_counts()
+    }
+}
+
+fn people_with_name_key(connection: &Connection, key: &str) -> MemoryStoreResult<Vec<PersonId>> {
+    let mut statement = connection
+        .prepare(
+            "SELECT DISTINCT person_id FROM person_names WHERE name_key = ?1 ORDER BY person_id",
+        )
+        .map_err(map_sqlite_error)?;
+    let ids = statement
+        .query_map([key], |row| row.get::<_, i64>(0))
+        .map_err(map_sqlite_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(map_sqlite_error)?;
+    ids.into_iter().map(person_id).collect()
+}
+
+/// Inserts a provisional person who is never the owner, up to `MAX_PEOPLE`.
+fn insert_person(connection: &Connection, person: &NewPerson) -> MemoryStoreResult<i64> {
+    let count: i64 = connection
+        .query_row("SELECT count(*) FROM people", [], |row| row.get(0))
+        .map_err(map_sqlite_error)?;
+    if count >= MAX_PEOPLE as i64 {
+        return Err(store_error(
+            MemoryStoreErrorKind::LimitExceeded,
+            "memory store holds the maximum number of people",
+        ));
+    }
+    connection
+        .execute(
+            concat!(
+                "INSERT INTO people (is_owner, maturity, needs_review, created_at_ms) ",
+                "VALUES (0, ?1, ?2, ?3)"
+            ),
+            params![
+                PersonMaturity::Provisional.as_str(),
+                person.needs_review(),
+                person.created_at().get()
+            ],
+        )
+        .map_err(map_sqlite_error)?;
+    let id = connection.last_insert_rowid();
+    insert_name(connection, id, 0, person.name())?;
+    Ok(id)
+}
+
+fn set_mature(connection: &Connection, id: i64) -> MemoryStoreResult<()> {
+    let changed = connection
+        .execute(
+            "UPDATE people SET maturity = ?2 WHERE id = ?1",
+            params![id, PersonMaturity::Mature.as_str()],
+        )
+        .map_err(map_sqlite_error)?;
+    if changed != 1 {
+        return Err(not_found_error());
+    }
+    Ok(())
 }
 
 /// Returns whether the person is the owner, or `NotFound`.

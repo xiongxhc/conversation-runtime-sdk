@@ -7,9 +7,9 @@ use super::{
 };
 use crate::signatures::{key_mismatch_error, signature_aad, KEY_CHECK_AAD, KEY_CHECK_PLAINTEXT};
 use crate::{
-    EnrolmentRunId, MemoryStoreErrorKind, MemoryStoreResult, SignatureId, SignatureKey,
-    SignatureModel, SignatureRole, SignatureSource, VoiceSignature, VoiceSignatureDraft,
-    MAX_SIGNATURES_PER_PERSON,
+    EnrolmentRunId, MemoryStoreError, MemoryStoreErrorKind, MemoryStoreResult, SignatureId,
+    SignatureKey, SignatureModel, SignatureRole, SignatureSource, SignatureSourceCounts,
+    VoiceSignature, VoiceSignatureDraft, MAX_SIGNATURES_PER_PERSON,
 };
 
 impl SqliteMemoryStore {
@@ -50,50 +50,50 @@ impl SqliteMemoryStore {
             )
             .map_err(map_sqlite_error)?;
         if held >= MAX_SIGNATURES_PER_PERSON as i64 {
-            return Err(store_error(
-                MemoryStoreErrorKind::LimitExceeded,
-                "person holds the maximum number of voice signatures",
-            ));
+            return Err(signature_limit_error());
         }
-        let dimension = u32::try_from(draft.embedding().len()).map_err(|_| conflict_error())?;
-        let plaintext: Vec<u8> = draft
-            .embedding()
-            .iter()
-            .flat_map(|value| value.to_le_bytes())
-            .collect();
-        let (nonce, ciphertext) = key.seal(
-            &signature_aad(draft.model(), draft.role(), dimension),
-            &plaintext,
-        )?;
-        let (source_kind, source_id) = match draft.source() {
-            SignatureSource::Conversation(session) => (SOURCE_CONVERSATION, session.get()),
-            SignatureSource::File(run) => (SOURCE_FILE, run.get()),
-        };
-        transaction
-            .execute(
-                concat!(
-                    "INSERT INTO voice_signatures (person_id, model_id, model_version, role, ",
-                    "dimension, speech_ms, created_at_ms, source_kind, source_session_id, ",
-                    "nonce, ciphertext) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
-                ),
-                params![
-                    person_id,
-                    draft.model().id(),
-                    draft.model().version(),
-                    draft.role().as_str(),
-                    dimension,
-                    draft.speech_ms(),
-                    draft.created_at().get(),
-                    source_kind,
-                    sqlite_integer(source_id)?,
-                    nonce.as_slice(),
-                    ciphertext,
-                ],
-            )
-            .map_err(map_sqlite_error)?;
-        let id = SignatureId::new(checked_unsigned(transaction.last_insert_rowid())?);
+        let id = insert_signature_row(&transaction, key, person_id, &draft)?;
         transaction.commit().map_err(map_sqlite_error)?;
         Ok(VoiceSignature::new(id, person, draft))
+    }
+
+    pub(super) fn read_source_counts(
+        &self,
+    ) -> MemoryStoreResult<Vec<(PersonId, SignatureSourceCounts)>> {
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare(concat!(
+                "SELECT person_id, sum(source_kind = ?1), sum(source_kind = ?2) ",
+                "FROM voice_signatures GROUP BY person_id ORDER BY person_id"
+            ))
+            .map_err(map_sqlite_error)?;
+        let rows = statement
+            .query_map(params![SOURCE_CONVERSATION, SOURCE_FILE], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(map_sqlite_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite_error)?;
+        rows.into_iter()
+            .map(|(person, conversation, file)| {
+                let person = PersonId::new(checked_unsigned(person)?)
+                    .map_err(|_| invalid_database_error())?;
+                let count = |value: i64| {
+                    usize::try_from(checked_unsigned(value)?).map_err(|_| invalid_database_error())
+                };
+                Ok((
+                    person,
+                    SignatureSourceCounts {
+                        conversation: count(conversation)?,
+                        file: count(file)?,
+                    },
+                ))
+            })
+            .collect()
     }
 
     pub(super) fn read_signatures(
@@ -249,9 +249,65 @@ fn immediate(connection: &mut Connection) -> MemoryStoreResult<Transaction<'_>> 
         .map_err(map_sqlite_error)
 }
 
+pub(super) fn signature_limit_error() -> MemoryStoreError {
+    store_error(
+        MemoryStoreErrorKind::LimitExceeded,
+        "person holds the maximum number of voice signatures",
+    )
+}
+
+/// Seals and stores one sample for a person the caller has checked, inside the caller's
+/// transaction, after the caller has checked the key.
+pub(super) fn insert_signature_row(
+    transaction: &Transaction<'_>,
+    key: &SignatureKey,
+    person_id: i64,
+    draft: &VoiceSignatureDraft,
+) -> MemoryStoreResult<SignatureId> {
+    let dimension = u32::try_from(draft.embedding().len()).map_err(|_| conflict_error())?;
+    let plaintext: Vec<u8> = draft
+        .embedding()
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let (nonce, ciphertext) = key.seal(
+        &signature_aad(draft.model(), draft.role(), dimension),
+        &plaintext,
+    )?;
+    let (source_kind, source_id) = match draft.source() {
+        SignatureSource::Conversation(session) => (SOURCE_CONVERSATION, session.get()),
+        SignatureSource::File(run) => (SOURCE_FILE, run.get()),
+    };
+    transaction
+        .execute(
+            concat!(
+                "INSERT INTO voice_signatures (person_id, model_id, model_version, role, ",
+                "dimension, speech_ms, created_at_ms, source_kind, source_session_id, ",
+                "nonce, ciphertext) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+            ),
+            params![
+                person_id,
+                draft.model().id(),
+                draft.model().version(),
+                draft.role().as_str(),
+                dimension,
+                draft.speech_ms(),
+                draft.created_at().get(),
+                source_kind,
+                sqlite_integer(source_id)?,
+                nonce.as_slice(),
+                ciphertext,
+            ],
+        )
+        .map_err(map_sqlite_error)?;
+    Ok(SignatureId::new(checked_unsigned(
+        transaction.last_insert_rowid(),
+    )?))
+}
+
 /// The first key used is recorded by encrypting a fixed value; every later use must
 /// decrypt it. A different key therefore fails instead of reading as an empty store.
-fn check_key(connection: &Connection, key: &SignatureKey) -> MemoryStoreResult<()> {
+pub(super) fn check_key(connection: &Connection, key: &SignatureKey) -> MemoryStoreResult<()> {
     let stored = connection
         .query_row(
             "SELECT nonce, ciphertext FROM signature_key_check WHERE id = 1",

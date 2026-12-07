@@ -160,6 +160,35 @@ impl NewPerson {
     }
 }
 
+/// How many of a person's voice samples came from conversations and how many from files.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SignatureSourceCounts {
+    pub conversation: usize,
+    pub file: usize,
+}
+
+/// Who an enrolment is for. An existing person carries what the caller read before
+/// computing the samples, so a person who changed in the meantime is refused.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EnrolmentSubject {
+    New(NewPerson),
+    Existing {
+        person: PersonId,
+        /// Samples of every model.
+        expected_signatures: usize,
+        expected_maturity: PersonMaturity,
+    },
+}
+
+/// One enrolment, written whole or not at all.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnrolmentBatch {
+    pub subject: EnrolmentSubject,
+    pub samples: Vec<VoiceSignatureDraft>,
+    /// Sets the person mature; false leaves their maturity as it is.
+    pub mark_mature: bool,
+}
+
 /// People known to the runtime. Only the deployment's owner manages them, through the
 /// SDK; nothing said in a conversation reaches these operations directly.
 pub trait PeopleStore: Send + Sync {
@@ -216,4 +245,21 @@ pub trait PeopleStore: Send + Sync {
     /// Deletes every voice signature and forgets the signature key, so voice identity can
     /// start over under a new key. People and their memories stay.
     fn reset_voice_signatures(&self) -> MemoryStoreResult<()>;
+
+    /// Creates the person when the subject is new, stores every sample in order and sets
+    /// maturity, in one transaction. Any refusal stores nothing.
+    ///
+    /// Refused with `Conflict` for an empty batch, a new person whose name key anyone
+    /// holds as a name or an alias, or an existing person whose sample count or maturity
+    /// differs from the expected values; `LimitExceeded` when the store holds
+    /// `MAX_PEOPLE` or the person would hold more than `MAX_SIGNATURES_PER_PERSON`;
+    /// `NotFound` for an unknown existing person; `KeyMismatch` for a different key.
+    fn apply_enrolment(
+        &self,
+        key: &SignatureKey,
+        batch: EnrolmentBatch,
+    ) -> MemoryStoreResult<Person>;
+
+    /// Samples per person across every model, for people who hold at least one, by person.
+    fn signature_source_counts(&self) -> MemoryStoreResult<Vec<(PersonId, SignatureSourceCounts)>>;
 }

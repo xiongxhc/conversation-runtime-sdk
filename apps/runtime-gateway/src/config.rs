@@ -547,6 +547,18 @@ impl GatewayConfig {
         load_toml(path)?.build_adapters_with_provider_endpoints(None, Some(embedder))
     }
 
+    /// What the people mode needs, from the same validated plan the gateway starts from.
+    pub fn people_access(path: &Path) -> Result<PeopleAccess, GatewayConfigError> {
+        let plan = load_toml(path)?.deployment_plan()?;
+        let (_, store) = plan
+            .memory
+            .ok_or_else(|| config_error("people command requires a memory section"))?;
+        Ok(PeopleAccess {
+            store,
+            speaker_identity: plan.speaker_identity,
+        })
+    }
+
     /// Parse and fully validate a configuration file, returning the runtime
     /// status the deployment will report. Adapters are deliberately not
     /// constructed: an online deployment names remote providers whose adapters
@@ -2627,6 +2639,12 @@ struct SpeakerIdentityConfig {
     min_sample_ms: u32,
     maturity_speech_ms: u32,
     refinement_cap: usize,
+}
+
+/// The memory store and, when configured, the speaker identity settings the people mode uses.
+pub struct PeopleAccess {
+    pub store: SqliteMemoryStore,
+    pub speaker_identity: Option<SpeakerIdentitySettings>,
 }
 
 /// The validated `[speaker_identity]` section.

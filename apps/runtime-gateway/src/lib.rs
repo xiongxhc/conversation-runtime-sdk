@@ -5,6 +5,7 @@ mod input_relay;
 mod media_admission_evidence;
 mod media_server;
 mod memory_extraction;
+mod people_command;
 mod provider_supervisor;
 mod session;
 mod speaker_audio;
@@ -15,13 +16,16 @@ mod voice_adapters;
 pub use config::ScriptedGatewayConfig;
 pub use config::{
     GatewayAdapters, GatewayConfig, GatewayConfigError, GatewayDeploymentConfig,
-    GatewayMemoryExtraction, LanguageDeployment, ProviderEnvironmentPolicy, ProviderHost,
-    ProviderHostOwnership, SpeakerIdentitySettings,
+    GatewayMemoryExtraction, LanguageDeployment, PeopleAccess, ProviderEnvironmentPolicy,
+    ProviderHost, ProviderHostOwnership, SpeakerIdentitySettings,
 };
 pub use framing::{FrameError, FrameReader, FrameWriter};
 pub use input_relay::{input_relay, InputRelay};
 pub use media_server::{MediaLease, MediaServer, MediaServerConfig};
 pub use memory_extraction::MemoryExtractionSettings;
+pub use people_command::{
+    parse_people_arguments, run_people_command, PeopleCommand, PeopleCommandError,
+};
 pub use provider_supervisor::{ProviderSupervisor, ProviderSupervisorError};
 pub use session::{GatewaySession, GatewaySessionError};
 pub use speaker_audio::{GatewayTurnAudio, MediaTurnAudio, MediaTurnAudioRegistration};

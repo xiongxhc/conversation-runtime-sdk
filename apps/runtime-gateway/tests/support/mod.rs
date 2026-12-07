@@ -137,6 +137,10 @@ impl GatewayProcess {
         }
     }
 
+    pub fn config_path(&self) -> &Path {
+        &self.config_path
+    }
+
     pub fn memory_store(&self) -> SqliteMemoryStore {
         SqliteMemoryStore::open(
             self.memory_path

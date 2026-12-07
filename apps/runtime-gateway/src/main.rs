@@ -6,17 +6,36 @@ use std::sync::Arc;
 use conversation_memory::{MemoryClock, MemoryStore, SystemMemoryClock};
 use conversation_runtime::TextTurnRuntime;
 use conversation_runtime_gateway::{
-    attach_speaker_identity, input_relay, GatewayAdapters, GatewayConfig, GatewaySession,
-    MediaServer, ProviderSupervisor, ProviderSupervisorError,
+    attach_speaker_identity, input_relay, parse_people_arguments, run_people_command,
+    GatewayAdapters, GatewayConfig, GatewaySession, MediaServer, ProviderSupervisor,
+    ProviderSupervisorError,
 };
 use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run().await {
+    let mut arguments = env::args_os().skip(1);
+    let result = if arguments.next().is_some_and(|first| first == "people") {
+        run_people(arguments).await
+    } else {
+        run().await
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(()) => ExitCode::FAILURE,
     }
+}
+
+/// The owner-run people mode: never starts a session and prints one fixed sentence on failure.
+async fn run_people(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<(), ()> {
+    let (config, command) = parse_people_arguments(arguments).ok_or_else(|| {
+        eprintln!("people arguments are invalid");
+    })?;
+    run_people_command(&config, command, None, &mut std::io::stdout())
+        .await
+        .map_err(|error| {
+            eprintln!("people command failed: {error}");
+        })
 }
 
 async fn run() -> Result<(), ()> {
@@ -216,6 +235,8 @@ fn parse_arguments(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use conversation_protocol::PersonId;
+    use conversation_runtime_gateway::PeopleCommand;
 
     #[test]
     fn protocol_selection_is_explicit_exact_and_validated_before_configuration() {
@@ -246,5 +267,50 @@ mod tests {
             "extra"
         ])
         .is_none());
+        assert!(parse(&["--config", "/abs/config", "people"]).is_none());
+    }
+
+    #[test]
+    fn people_arguments_accept_the_two_forms_and_nothing_else() {
+        let parse =
+            |args: &[&str]| parse_people_arguments(args.iter().map(std::ffi::OsString::from));
+        assert_eq!(
+            parse(&["list", "--config", "/abs/config"]),
+            Some((PathBuf::from("/abs/config"), PeopleCommand::List))
+        );
+        assert_eq!(
+            parse(&["delete", "--config", "/abs/config", "--person", "2"]),
+            Some((
+                PathBuf::from("/abs/config"),
+                PeopleCommand::Delete {
+                    person: PersonId::new(2).unwrap()
+                }
+            ))
+        );
+        for args in [
+            &[][..],
+            &["list"],
+            &["list", "--config"],
+            &["list", "/abs/config"],
+            &["list", "--config", "/abs/config", "extra"],
+            &["list", "--config", "/abs/config", "--person", "2"],
+            &["delete", "--config", "/abs/config"],
+            &["delete", "--person", "2", "--config", "/abs/config"],
+            &["delete", "--config", "/abs/config", "--person", "x"],
+            &["delete", "--config", "/abs/config", "--person", "+2"],
+            &["delete", "--config", "/abs/config", "--person", "0"],
+            &["delete", "--config", "/abs/config", "--person", ""],
+            &[
+                "delete",
+                "--config",
+                "/abs/config",
+                "--person",
+                "2",
+                "extra",
+            ],
+            &["enrol", "--config", "/abs/config"],
+        ] {
+            assert!(parse(args).is_none(), "{args:?}");
+        }
     }
 }

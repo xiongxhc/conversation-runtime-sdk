@@ -28,6 +28,7 @@ mod speaker_identity;
 mod speaker_matching;
 mod speaker_names;
 mod speaker_stage;
+mod speaker_windows;
 mod speech_text;
 mod speech_worker;
 mod streaming_turn;
@@ -75,6 +76,10 @@ pub use speaker_stage::{
     identity_guidance, speaker_tag, NameClaimDetector, SessionSpeakerIdentity, SpeakerFuture,
     SpeakerIdentityStage, StageOutcome, TurnAudio, TurnAudioSource, TurnVoiceRequest,
     VoiceEmbedder,
+};
+pub use speaker_windows::{
+    speech_windows, SpeechWindow, SpeechWindows, SPEECH_BRIDGE_FRAMES, SPEECH_FRAME_SAMPLES,
+    SPEECH_GATE_FLOOR, SPEECH_GATE_RELATIVE, SPEECH_WINDOW_SAMPLES,
 };
 pub use streaming_turn::{StartedStreamingTurn, StreamingTurnEventStream, StreamingTurnRuntime};
 pub use text_processing::{

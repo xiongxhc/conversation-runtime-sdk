@@ -67,9 +67,14 @@ pub fn parse_people_arguments(
         }
         "enrol" => {
             let target = match arguments.next()?.to_str()? {
-                "--name" => FileEnrolmentTarget::NewPerson {
-                    display: arguments.next()?.into_string().ok()?,
-                },
+                "--name" => {
+                    let display = arguments.next()?.into_string().ok()?;
+                    // A flag where the name belongs is a malformed command, not a name.
+                    if display.starts_with("--") {
+                        return None;
+                    }
+                    FileEnrolmentTarget::NewPerson { display }
+                }
                 "--person" => FileEnrolmentTarget::Person(person_id(arguments.next()?)?),
                 "--owner" => FileEnrolmentTarget::Owner,
                 _ => return None,
@@ -281,14 +286,22 @@ pub async fn run_people_command(
 /// The clip's samples, or the fixed sentence for a file that is too long, unreadable or in
 /// another format.
 fn read_clip(path: &Path) -> Result<Vec<f32>, PeopleCommandError> {
-    let unreadable = |_| PeopleCommandError(Failure::AudioUnreadable);
+    let unreadable = || PeopleCommandError(Failure::AudioUnreadable);
+    // Only a regular file is read. Opening a named pipe blocks until something writes to it,
+    // so the path is checked before it is opened, and the opened file again in case the
+    // path changed in between.
+    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return Err(unreadable());
+    }
+    let file = File::open(path).map_err(|_| unreadable())?;
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Err(unreadable());
+    }
     let mut bytes = Vec::new();
     // One byte past the limit is enough to know the file is over it.
-    File::open(path)
-        .map_err(unreadable)?
-        .take(MAX_ENROLMENT_FILE_BYTES + 1)
+    file.take(MAX_ENROLMENT_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
+        .map_err(|_| unreadable())?;
     if bytes.len() as u64 > MAX_ENROLMENT_FILE_BYTES {
         return Err(PeopleCommandError(Failure::AudioTooLong));
     }
@@ -307,7 +320,7 @@ fn write_enrolment_report(
     report: &FileEnrolmentReport,
     output: &mut (dyn Write + Send),
 ) -> Result<(), PeopleCommandError> {
-    // Built whole before it is written, so a failed name lookup prints nothing.
+    // Built whole, then written once.
     let mut text = String::new();
     let mut line = |label: &str, value: &str| {
         let _ = writeln!(text, "{label}\t{value}");
@@ -340,7 +353,7 @@ fn write_enrolment_report(
         ("person", report.person),
     ] {
         if let Some(person) = person {
-            line(label, &named(store, person)?);
+            line(label, &named(store, person));
         }
     }
     line("windows", &report.windows.to_string());
@@ -361,12 +374,13 @@ fn write_enrolment_report(
     }
 }
 
-/// `<id>\t<names>` for a person the report names.
-fn named(store: &dyn PeopleStore, person: PersonId) -> Result<String, PeopleCommandError> {
-    let held = store
+/// `<id>\t<names>` for a person the report names, with `-` for names that can no longer be
+/// read: the run has already happened, so its report is still printed.
+fn named(store: &dyn PeopleStore, person: PersonId) -> String {
+    let names = store
         .person(person)
-        .map_err(|_| PeopleCommandError(Failure::Store))?;
-    Ok(format!("{}\t{}", person.get(), names(&held)))
+        .map_or_else(|_| "-".to_owned(), |held| names(&held));
+    format!("{}\t{names}", person.get())
 }
 
 const fn reason(refusal: EnrolmentRefusal) -> &'static str {
@@ -402,4 +416,58 @@ fn names(person: &Person) -> String {
         .map(|name| name.display())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use conversation_memory::SqliteMemoryStore;
+
+    use super::*;
+
+    fn report(outcome: FileEnrolmentOutcome) -> FileEnrolmentReport {
+        FileEnrolmentReport {
+            person: Some(PersonId::new(99).unwrap()),
+            windows: 2,
+            kept: 2,
+            not_matching: 0,
+            over_limit: 0,
+            dropped_ms: 0,
+            stored_speech_ms: 10_000,
+            maturity: Some(PersonMaturity::Provisional),
+            resembles: Some(PersonId::new(98).unwrap()),
+            outcome,
+        }
+    }
+
+    #[test]
+    fn people_the_store_no_longer_holds_are_reported_by_identifier_with_no_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteMemoryStore::initialize(directory.path().join("people.sqlite3")).unwrap();
+
+        let mut stored = Vec::new();
+        write_enrolment_report(&store, &report(FileEnrolmentOutcome::Stored), &mut stored).unwrap();
+        let mut refused = Vec::new();
+        let error = write_enrolment_report(
+            &store,
+            &report(FileEnrolmentOutcome::Refused(
+                EnrolmentRefusal::MatchesAnotherPerson(PersonId::new(97).unwrap()),
+            )),
+            &mut refused,
+        )
+        .unwrap_err();
+
+        let stored = String::from_utf8(stored).unwrap();
+        assert!(
+            stored.starts_with("outcome\tstored\nresembles\t98\t-\nperson\t99\t-\n"),
+            "{stored}"
+        );
+        let refused = String::from_utf8(refused).unwrap();
+        assert!(
+            refused.starts_with(
+                "outcome\trefused\nreason\tmatches-another-person\nother-person\t97\t-\nresembles\t98\t-\nperson\t99\t-\n"
+            ),
+            "{refused}"
+        );
+        assert_eq!(error.to_string(), "the enrolment was refused");
+    }
 }

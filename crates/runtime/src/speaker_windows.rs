@@ -6,7 +6,7 @@ pub const SPEECH_FRAME_SAMPLES: usize = 320;
 pub const SPEECH_WINDOW_SAMPLES: usize = 80_000;
 /// Share of the 95th-percentile frame level below which a frame is quiet.
 pub const SPEECH_GATE_RELATIVE: f32 = 0.1;
-/// The lowest gate: a frame quieter than this is never speech, however quiet the
+/// The lowest gate: a frame quieter than this is never loud, however quiet the
 /// rest of the clip is.
 pub const SPEECH_GATE_FLOOR: f32 = 0.001;
 /// A pause shorter than this many frames (300 ms) stays in the speech.

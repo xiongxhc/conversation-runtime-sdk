@@ -272,6 +272,35 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_is_a_flag_is_outside_the_enrol_form() {
+        let parse =
+            |args: &[&str]| parse_people_arguments(args.iter().map(std::ffi::OsString::from));
+        for flag in ["--owner", "--check", "--person", "--"] {
+            assert!(parse(&[
+                "enrol",
+                "--config",
+                "/abs/config",
+                "--name",
+                flag,
+                "--audio",
+                "/abs/jack.wav",
+            ])
+            .is_none());
+        }
+        // A single dash is an unusual name, not a flag.
+        assert!(parse(&[
+            "enrol",
+            "--config",
+            "/abs/config",
+            "--name",
+            "-Jack",
+            "--audio",
+            "/abs/jack.wav",
+        ])
+        .is_some());
+    }
+
+    #[test]
     fn people_arguments_accept_the_three_forms_and_nothing_else() {
         let parse =
             |args: &[&str]| parse_people_arguments(args.iter().map(std::ffi::OsString::from));

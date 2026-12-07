@@ -361,6 +361,11 @@ impl FileEnrolment {
         request: FileEnrolmentRequest,
         cancellation: CancellationToken,
     ) -> Result<FileEnrolmentReport, SpeakerIdentityError> {
+        // A run entered already cancelled is cancelled, not judged.
+        if cancellation.is_cancelled() {
+            return Err(SpeakerIdentityError::Cancelled);
+        }
+
         // 1. Configuration. Written so that a share that is not a number fails.
         self.policy
             .validate()

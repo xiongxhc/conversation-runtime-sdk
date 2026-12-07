@@ -796,3 +796,86 @@ fn enrol_arguments_outside_the_form_are_refused() {
         );
     }
 }
+
+struct FailingOutput;
+
+impl std::io::Write for FailingOutput {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("refused"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::other("refused"))
+    }
+}
+
+#[tokio::test]
+async fn an_unwritable_report_is_its_own_failure_for_a_stored_and_a_refused_run() {
+    let fixture = Fixture::new("UNWRITABLE");
+    let jack = fixture.clip("jack-private-clip.wav", &[JACK; 2]);
+    let two = fixture.clip("two-private-clip.wav", &[JACK, STRANGER]);
+    let directory = fixture.directory.path().to_str().unwrap().to_owned();
+
+    for (display, clip) in [("Jack", &jack), ("Jackie", &two)] {
+        let embedder: Arc<dyn VoiceEmbedder> = fixture.embedder.clone();
+        let error = run_people_command(
+            &fixture.config,
+            PeopleCommand::Enrol {
+                target: name(display),
+                audio: clip.clone(),
+                check: false,
+            },
+            Some(embedder),
+            &mut FailingOutput,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+
+        // The write error wins over the refusal.
+        assert_eq!(error, "the report could not be written", "{display}");
+        assert_content_free_stderr(&error, &["Jack", &directory, "private-clip"]);
+    }
+
+    // The stored run stored Jack; the refused run stored nobody.
+    assert_eq!(
+        fixture.list().await,
+        fixture.owner_line(0) + "2\tperson\tprovisional\t-\tconversation=0\tfile=2\tJack\n"
+    );
+}
+
+#[test]
+fn a_named_pipe_is_refused_without_waiting_for_a_writer() {
+    let fixture = Fixture::new("NAMED_PIPE");
+    let pipe = fixture.directory.path().join("clip.wav");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let config = fixture.config.clone();
+    let embedder: Arc<dyn VoiceEmbedder> = fixture.embedder.clone();
+
+    // Opening a pipe for reading blocks until something writes to it, so the run is on its own
+    // thread and the test waits a bounded time for it.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut output = Vec::new();
+        let result = runtime.block_on(run_people_command(
+            &config,
+            PeopleCommand::Enrol {
+                target: name("Jack"),
+                audio: pipe,
+                check: false,
+            },
+            Some(embedder),
+            &mut output,
+        ));
+        let _ = sender.send((output, result.map_err(|error| error.to_string())));
+    });
+
+    let (output, result) = receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the run waited on the pipe instead of returning");
+    assert_eq!(result.unwrap_err(), "the audio file could not be read");
+    assert!(output.is_empty());
+}

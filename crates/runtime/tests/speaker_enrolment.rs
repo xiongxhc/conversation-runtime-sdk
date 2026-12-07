@@ -1127,6 +1127,53 @@ async fn a_run_cancelled_after_its_last_embedding_stores_nothing() {
     assert_eq!(fixture.snapshot(), before);
 }
 
+#[tokio::test]
+async fn a_cancelled_check_run_reports_cancelled_and_not_would_store() {
+    let fixture = Fixture::new();
+    *fixture.embedder.cancel_on.lock().unwrap() = Some((3, true));
+    let before = fixture.snapshot();
+
+    let result = fixture
+        .attempt(new_person("Jack"), clip(&[JACK; 3]), true)
+        .await;
+
+    assert!(
+        matches!(&result, Err(SpeakerIdentityError::Cancelled)),
+        "{result:?}"
+    );
+    assert_eq!(fixture.calls(), 3);
+    assert_eq!(fixture.snapshot(), before);
+}
+
+#[tokio::test]
+async fn a_run_entered_already_cancelled_is_cancelled_and_not_a_refusal() {
+    let fixture = Fixture::new();
+    let before = fixture.snapshot();
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+
+    // An unknown person would otherwise be refused before any audio is processed.
+    let result = fixture
+        .enrolment()
+        .run(
+            FileEnrolmentRequest {
+                target: FileEnrolmentTarget::Person(PersonId::new(99).unwrap()),
+                samples: clip(&[JACK; 3]),
+                at: at(),
+                check: false,
+            },
+            cancellation,
+        )
+        .await;
+
+    assert!(
+        matches!(&result, Err(SpeakerIdentityError::Cancelled)),
+        "{result:?}"
+    );
+    assert_eq!(fixture.calls(), 0);
+    assert_eq!(fixture.snapshot(), before);
+}
+
 // Failures.
 
 #[tokio::test]

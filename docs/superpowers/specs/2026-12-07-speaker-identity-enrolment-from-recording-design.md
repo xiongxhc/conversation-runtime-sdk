@@ -262,6 +262,9 @@ claim rules treat them as any other mature person.
   on a different recording of the same person. It reports wrong-name, unsure
   and correct-name rates, how those change with the clip's length, and how
   often a second clip of the same person from another recording is accepted.
+  It also enrols clips in which two people alternate every few seconds and
+  reports how often such a clip is accepted, by clip length; the share of
+  windows that must be kept cannot be chosen from false refusals alone.
   The product owner sets the pass thresholds from that report; the builder
   proposes values, including the share of windows that must be kept.
 - A native human check: Jack is enrolled from a clip and has never spoken to
@@ -285,6 +288,12 @@ claim rules treat them as any other mature person.
   carries that microphone and room. A second clip from another room may be
   refused against it, and a live voice may match it more weakly. The measured
   check reports both.
+- **Two voices inside every window.** The one-voice check is proven only for a
+  clip whose two voices fall in different windows. Two people alternating
+  inside each window is untested against a real model (review decision 12). A
+  clip of under about 6.5 s of speech makes a single window, which passes the
+  share by itself; such a clip leaves the person provisional unless the
+  maturity threshold is set below one window.
 - **Clips labelled by a model.** If the owner cuts clips with an automatic
   speaker split, a wrong split goes in as a wrong person unless the one-voice
   check catches it.
@@ -353,6 +362,23 @@ override any of them.
     as the one the clip resembles, and a person the run creates is marked for
     the owner's review, the mark the live path already puts on a possible
     duplicate (`needs_review`). `list` shows the mark.
+    The owner is the exception: the store cannot mark the owner for review and
+    a wrong owner enrolment has no undo until plan 5, so for the owner such a
+    clip is refused and the report names the person it matched.
+12. **A window can hold more than one stretch of speech, and a live sample
+    cannot.** The cutter joins speech across the pauses it removes, so a window
+    may span several separate stretches. The live path takes a sample only from
+    a single-segment turn, because a joined turn may hold two voices. A clip in
+    which two people alternate every few seconds therefore puts both voices in
+    every window, the windows agree with each other, and the one-voice check,
+    which compares windows only with each other, may pass it. Whether it does
+    depends on the embedding model and is not known. The measured check must
+    answer it before `file_min_kept_share` is set. With that data the owner
+    chooses between the cutter as built, windows that never span a removed
+    pause, and a minimum number of windows before one clip can make a person
+    mature.
+13. **A name given on the command line is cleaned as a spoken name is.** It is
+    trimmed, and a name holding a control character is refused.
 
 ## Left to the builder
 

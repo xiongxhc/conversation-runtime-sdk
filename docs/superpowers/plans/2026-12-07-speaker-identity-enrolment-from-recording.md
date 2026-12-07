@@ -26,7 +26,7 @@
 
 ## Not in this plan
 
-- The measured check with a real embedding model, and the values of `file_min_kept_share` and the speech gate's constants that come from it. They need the model plan 3 supplies and are added to plan 3.
+- The measured check with a real embedding model, and the values of `file_min_kept_share` and the speech gate's constants that come from it. They need the model plan 3 supplies and are added to plan 3. That measurement includes clips in which two people alternate every few seconds, with how often they are accepted by clip length, and the choice it informs between the cutter as built, windows that never span a removed pause, and a minimum number of windows before one clip can make a person mature (spec, review decision 12).
 - The native human check. It is written into `docs/HUMAN-CHECKLIST.md` as not yet performed (Task 7).
 
 ## Review Focus

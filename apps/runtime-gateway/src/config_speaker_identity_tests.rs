@@ -312,3 +312,57 @@ fn without_the_section_nothing_is_built() {
             .is_none());
     }
 }
+
+#[test]
+fn file_min_kept_share_is_optional_and_checked_when_present() {
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_KEPT_SHARE";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    let fixture = tempfile::tempdir().unwrap();
+    let (_, store) = initialized_store(fixture.path());
+    let with_share = |value: &str| format!("{}file_min_kept_share = {value}\n", section(key_env));
+
+    let absent: SpeakerIdentityConfig = toml::from_str(&section(key_env)).unwrap();
+    assert_eq!(absent.settings(&store).unwrap().file_min_kept_share, None);
+
+    for (value, expected) in [("1.0", 1.0), ("0.5", 0.5)] {
+        let present: SpeakerIdentityConfig = toml::from_str(&with_share(value)).unwrap();
+        assert_eq!(
+            present.settings(&store).unwrap().file_min_kept_share,
+            Some(expected)
+        );
+    }
+
+    for value in ["0", "0.0", "-0.5", "1.01", "nan", "inf"] {
+        let refused: SpeakerIdentityConfig = toml::from_str(&with_share(value)).unwrap();
+        assert_eq!(
+            refused
+                .settings(&store)
+                .err()
+                .map(|error| error.to_string()),
+            Some("speaker identity file_min_kept_share must be above 0 and at most 1".to_owned()),
+            "{value}"
+        );
+    }
+
+    for value in ["\"half\"", "true"] {
+        assert!(
+            toml::from_str::<SpeakerIdentityConfig>(&with_share(value)).is_err(),
+            "{value}"
+        );
+    }
+
+    // The gateway's own loader applies the same check.
+    let database = fixture.path().join("runtime.sqlite3");
+    let path = fixture.path().join("gateway.toml");
+    std::fs::write(
+        &path,
+        config(&database, key_env) + "file_min_kept_share = 1.01\n",
+    )
+    .unwrap();
+    assert_eq!(
+        GatewayConfig::people_access(&path)
+            .err()
+            .map(|error| error.to_string()),
+        Some("speaker identity file_min_kept_share must be above 0 and at most 1".to_owned())
+    );
+}

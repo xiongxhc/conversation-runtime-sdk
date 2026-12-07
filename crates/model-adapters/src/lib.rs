@@ -107,7 +107,7 @@ pub use voice_mock::{
     MockAudioCapture, MockContinuousAudioOutput, MockGenerationLanguageModel, MockSpeechRecognizer,
     MockStreamingSpeechSynthesizer, MockVoiceCaptureControl, MockVoiceInput, MockVoiceIoFactory,
 };
-pub use wav_pcm::WavPcmDecoder;
+pub use wav_pcm::{wav_pcm16_mono_16k, WavPcmDecoder};
 
 pub type AdapterFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AdapterError>> + Send + 'a>>;
 

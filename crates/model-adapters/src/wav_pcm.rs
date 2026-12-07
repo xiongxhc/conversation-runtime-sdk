@@ -121,6 +121,31 @@ impl WavPcmDecoder {
     }
 }
 
+/// 16 kHz mono 16-bit PCM WAV as samples in -1.0..1.0. Any other format is an error.
+pub fn wav_pcm16_mono_16k(bytes: &[u8]) -> Result<Vec<f32>, AdapterError> {
+    let (format, data_bytes) = parse_wav(bytes, bytes.len(), &mut || Ok(()))?;
+    if format.sample_rate_hz() != 16_000 || format.channels() != 1 {
+        return Err(AdapterError::new(
+            "WAV audio must be 16 kHz mono 16-bit PCM",
+        ));
+    }
+    if !data_bytes.is_multiple_of(2) {
+        return Err(invalid_wav_error());
+    }
+    // Data chunks are joined before decoding, so a sample may span two of them.
+    let mut pcm_bytes = Vec::with_capacity(data_bytes);
+    walk_chunks(bytes, |chunk_id, chunk_body| {
+        if chunk_id == b"data" {
+            pcm_bytes.extend_from_slice(chunk_body);
+        }
+        Ok(())
+    })?;
+    Ok(pcm_bytes
+        .chunks_exact(2)
+        .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32_768.0)
+        .collect())
+}
+
 fn parse_wav(
     bytes: &[u8],
     max_audio_bytes: usize,

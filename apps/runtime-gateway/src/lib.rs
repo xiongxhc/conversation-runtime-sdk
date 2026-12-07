@@ -25,6 +25,7 @@ pub use media_server::{MediaLease, MediaServer, MediaServerConfig};
 pub use memory_extraction::MemoryExtractionSettings;
 pub use people_command::{
     parse_people_arguments, run_people_command, PeopleCommand, PeopleCommandError,
+    MAX_ENROLMENT_CLIP_SAMPLES,
 };
 pub use provider_supervisor::{ProviderSupervisor, ProviderSupervisorError};
 pub use session::{GatewaySession, GatewaySessionError};

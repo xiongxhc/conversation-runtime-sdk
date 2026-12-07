@@ -120,3 +120,8 @@ follow_up_frequency = 25
 # min_sample_ms =
 # maturity_speech_ms =
 # refinement_cap =
+# The share of a recording's windows `people enrol` must keep to store the
+# voice, above 0 and at most 1. The gateway does not use it and `people enrol`
+# refuses without it. It has no default and comes from this deployment's own
+# measurement; see docs/people-command.md.
+# file_min_kept_share =

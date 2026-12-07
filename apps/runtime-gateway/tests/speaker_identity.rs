@@ -371,6 +371,7 @@ impl Gateway {
                     key,
                     policy: policy(),
                     wait,
+                    file_min_kept_share: None,
                 },
                 embedder: Arc::new(StandInEmbedder {
                     model: model(),

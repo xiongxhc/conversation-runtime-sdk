@@ -1,5 +1,6 @@
 use conversation_model_adapters::{
-    AudioFormat, PcmSampleFormat, SynthesizedAudio, WavPcmDecoder, MAX_PCM_FRAME_BYTES,
+    wav_pcm16_mono_16k, AudioFormat, PcmSampleFormat, SynthesizedAudio, WavPcmDecoder,
+    MAX_PCM_FRAME_BYTES,
 };
 use conversation_protocol::{GenerationId, TurnId, UtteranceId};
 
@@ -192,6 +193,89 @@ fn decoder_rejects_oversized_and_changing_format_wav_chunks() {
     }
 
     assert_eq!(MAX_PCM_FRAME_BYTES, 64 * 1024);
+}
+
+#[test]
+fn a_16k_mono_pcm16_file_decodes_to_scaled_samples() {
+    let audio = wav_with_chunks([
+        (*b"fmt ", pcm_format_body(1, 16_000, 1, 16)),
+        (*b"data", pcm16_bytes(&[16_384, 0, -16_384])),
+        (*b"data", pcm16_bytes(&[i16::MIN, i16::MAX])),
+    ]);
+
+    let samples = wav_pcm16_mono_16k(audio.bytes()).unwrap();
+
+    assert_eq!(samples, vec![0.5, 0.0, -0.5, -1.0, 32_767.0 / 32_768.0]);
+}
+
+#[test]
+fn other_rates_channel_counts_and_sample_sizes_are_refused() {
+    let cases = [
+        pcm16_wav(8_000, 1, vec![0_i16; 4]),
+        pcm16_wav(24_000, 1, vec![0_i16; 4]),
+        pcm16_wav(16_000, 2, vec![0_i16; 4]),
+        wav_with_chunks([
+            (*b"fmt ", pcm_format_body(1, 16_000, 1, 8)),
+            (*b"data", vec![128; 4]),
+        ]),
+        wav_with_chunks([
+            (*b"fmt ", pcm_format_body(1, 16_000, 1, 24)),
+            (*b"data", vec![0; 6]),
+        ]),
+        wav_with_chunks([
+            (*b"fmt ", pcm_format_body(3, 16_000, 1, 32)),
+            (*b"data", vec![0; 8]),
+        ]),
+    ];
+
+    for audio in cases {
+        assert!(wav_pcm16_mono_16k(audio.bytes()).is_err());
+    }
+}
+
+#[test]
+fn broken_data_is_refused_without_a_panic() {
+    let header = || {
+        let mut bytes = Vec::from(&b"RIFF\0\0\0\0WAVE"[..]);
+        append_chunk(&mut bytes, b"fmt ", &pcm_format_body(1, 16_000, 1, 16));
+        bytes
+    };
+    let declared_data = |declared: u32, body: &[u8]| {
+        let mut bytes = header();
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&declared.to_le_bytes());
+        bytes.extend_from_slice(body);
+        set_riff_size(&mut bytes);
+        bytes
+    };
+
+    let cases = [
+        declared_data(8, &[0, 0, 0, 0]),
+        wav_with_chunks([
+            (*b"fmt ", pcm_format_body(1, 16_000, 1, 16)),
+            (*b"data", vec![0, 0, 0]),
+        ])
+        .bytes()
+        .to_vec(),
+        declared_data(0, &[]),
+        declared_data(u32::MAX, &[0, 0, 0, 0]),
+        wav_with_chunks([(*b"fmt ", pcm_format_body(1, 16_000, 1, 16))])
+            .bytes()
+            .to_vec(),
+        b"not audio at all".to_vec(),
+        Vec::new(),
+    ];
+
+    for bytes in cases {
+        assert!(wav_pcm16_mono_16k(&bytes).is_err(), "{bytes:?}");
+    }
+}
+
+fn pcm16_bytes(samples: &[i16]) -> Vec<u8> {
+    samples
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect()
 }
 
 fn decode(

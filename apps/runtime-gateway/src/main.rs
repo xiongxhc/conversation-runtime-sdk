@@ -236,6 +236,7 @@ fn parse_arguments(
 mod tests {
     use super::*;
     use conversation_protocol::PersonId;
+    use conversation_runtime::FileEnrolmentTarget;
     use conversation_runtime_gateway::PeopleCommand;
 
     #[test]
@@ -271,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn people_arguments_accept_the_two_forms_and_nothing_else() {
+    fn people_arguments_accept_the_three_forms_and_nothing_else() {
         let parse =
             |args: &[&str]| parse_people_arguments(args.iter().map(std::ffi::OsString::from));
         assert_eq!(
@@ -284,6 +285,47 @@ mod tests {
                 PathBuf::from("/abs/config"),
                 PeopleCommand::Delete {
                     person: PersonId::new(2).unwrap()
+                }
+            ))
+        );
+        assert_eq!(
+            parse(&[
+                "enrol",
+                "--config",
+                "/abs/config",
+                "--name",
+                "Jack",
+                "--audio",
+                "/abs/jack.wav",
+                "--check",
+            ]),
+            Some((
+                PathBuf::from("/abs/config"),
+                PeopleCommand::Enrol {
+                    target: FileEnrolmentTarget::NewPerson {
+                        display: "Jack".to_owned()
+                    },
+                    audio: PathBuf::from("/abs/jack.wav"),
+                    check: true,
+                }
+            ))
+        );
+        assert_eq!(
+            parse(&[
+                "enrol",
+                "--config",
+                "/abs/config",
+                "--person",
+                "2",
+                "--audio",
+                "/abs/jack.wav",
+            ]),
+            Some((
+                PathBuf::from("/abs/config"),
+                PeopleCommand::Enrol {
+                    target: FileEnrolmentTarget::Person(PersonId::new(2).unwrap()),
+                    audio: PathBuf::from("/abs/jack.wav"),
+                    check: false,
                 }
             ))
         );
@@ -309,6 +351,33 @@ mod tests {
                 "extra",
             ],
             &["enrol", "--config", "/abs/config"],
+            &["enrol", "--config", "/abs/config", "--owner"],
+            &[
+                "enrol",
+                "--config",
+                "/abs/config",
+                "--audio",
+                "/abs/jack.wav",
+                "--owner",
+            ],
+            &[
+                "enrol",
+                "--config",
+                "/abs/config",
+                "--person",
+                "0",
+                "--audio",
+                "/abs/jack.wav",
+            ],
+            &[
+                "enrol",
+                "--config",
+                "/abs/config",
+                "--owner",
+                "--audio",
+                "/abs/jack.wav",
+                "--dry-run",
+            ],
         ] {
             assert!(parse(args).is_none(), "{args:?}");
         }

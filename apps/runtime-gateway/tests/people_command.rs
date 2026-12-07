@@ -129,8 +129,8 @@ fn list_prints_everyone_with_their_sample_counts_by_source() {
     assert_eq!(
         stdout(&output),
         format!(
-            "1\towner\t{owner_maturity}\tconversation=0\tfile=0\t-\n\
-             2\tperson\tprovisional\tconversation=1\tfile=2\tJack\n"
+            "1\towner\t{owner_maturity}\t-\tconversation=0\tfile=0\t-\n\
+             2\tperson\tprovisional\t-\tconversation=1\tfile=2\tJack\n"
         )
     );
     assert_eq!(stderr(&output), "");
@@ -308,7 +308,8 @@ fn list_shows_two_names_and_a_named_person_without_samples() {
 
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(
-        stdout(&output).contains("2\tperson\tprovisional\tconversation=0\tfile=0\tJack, Jackie\n"),
+        stdout(&output)
+            .contains("2\tperson\tprovisional\t-\tconversation=0\tfile=0\tJack, Jackie\n"),
         "{}",
         stdout(&output)
     );

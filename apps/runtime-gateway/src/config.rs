@@ -2639,6 +2639,9 @@ struct SpeakerIdentityConfig {
     min_sample_ms: u32,
     maturity_speech_ms: u32,
     refinement_cap: usize,
+    /// The share of a clip's windows `people enrol` must keep; the gateway does not use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file_min_kept_share: Option<f32>,
 }
 
 /// The memory store and, when configured, the speaker identity settings the people mode uses.
@@ -2653,6 +2656,8 @@ pub struct SpeakerIdentitySettings {
     pub policy: IdentityPolicy,
     /// The bound on identifying one turn; a turn not identified within it proceeds as unsure.
     pub wait: Duration,
+    /// The share of a clip's windows `people enrol` must keep, when configured.
+    pub file_min_kept_share: Option<f32>,
 }
 
 impl SpeakerIdentityConfig {
@@ -2692,16 +2697,26 @@ impl SpeakerIdentityConfig {
         policy
             .validate()
             .map_err(|_| config_error("speaker identity thresholds are not valid"))?;
+        // Written so that a value that is not a number fails.
+        if self
+            .file_min_kept_share
+            .is_some_and(|share| !(share > 0.0 && share <= 1.0))
+        {
+            return Err(config_error(
+                "speaker identity file_min_kept_share must be above 0 and at most 1",
+            ));
+        }
         Ok(SpeakerIdentitySettings {
             key: Arc::new(key),
             policy,
             wait: Duration::from_millis(self.wait_ms),
+            file_min_kept_share: self.file_min_kept_share,
         })
     }
 }
 
 /// The final `[speaker_identity]` check, which a later build removes by supplying the model.
-fn voice_embedding_model_unavailable() -> GatewayConfigError {
+pub(crate) fn voice_embedding_model_unavailable() -> GatewayConfigError {
     config_error(
         "speaker identity needs a voice embedding model, which this build does not include",
     )

@@ -348,3 +348,26 @@ without the rule being wrong; the check is then run again with a slightly longer
 round.
 
 Write down the three lines, with their markers, and the device used for each run.
+
+## 10. Enrol a person from a recording
+
+Not yet performed, and it cannot be performed yet. It is blocked on the voice embedding model:
+this build refuses `people enrol` and a configured `[speaker_identity]` until that model exists.
+The value of `file_min_kept_share` comes from the measured check with that model and is not set
+yet either.
+
+The automated tests run `people enrol` with a test embedder on generated audio. They show that a
+file-enrolled person is stored and listed, that a refused run stores nothing, and, through the
+identity engine, that a mature file-enrolled person is identified in a later session and their
+claim to another person's name is denied. No test uses a real voice, a microphone or a person.
+
+When the model exists, with a gateway configured for speaker identity and a person, Jack, who has
+never spoken to the companion, and with Chris already enrolled:
+
+1. Between conversations, run `people enrol` with `--name Jack` and a 16 kHz mono 16-bit PCM WAV
+   clip of Jack alone, taken from a recording made elsewhere and long enough to make him mature.
+   Confirm the report says `outcome stored` and `maturity mature`, and that `people list` shows
+   Jack with file samples. A provisional person is asked who they are rather than greeted.
+2. Start a new conversation. Jack speaks without introducing himself. The person must observe that
+   the companion greets him by name.
+3. Jack says that he is Chris. The person must observe that the companion denies the claim.

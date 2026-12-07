@@ -6,6 +6,7 @@ never starts a session and reads nothing from standard input.
 ```text
 conversation-runtime-gateway people list --config <path>
 conversation-runtime-gateway people delete --config <path> --person <id>
+conversation-runtime-gateway people enrol --config <path> (--name <name> | --person <id> | --owner) --audio <path> [--check]
 ```
 
 The arguments must appear in exactly this order. `<path>` is the gateway's
@@ -22,18 +23,70 @@ Each line on standard output is tab-separated.
 `list` prints one line per person, in identifier order:
 
 ```text
-<id>  <owner|person>  <provisional|mature>  conversation=<n>  file=<n>  <names>
+<id>  <owner|person>  <provisional|mature>  <review|->  conversation=<n>  file=<n>  <names>
 ```
 
-`conversation` and `file` count the voice samples the person holds from each
-source. `<names>` joins the person's names with `, `, or is `-` when there are
-none.
+The fourth field is `review` for a person marked for the owner's review, such
+as a person enrolled from a clip that resembles someone already known, and `-`
+otherwise. `conversation` and `file` count the voice samples the person holds
+from each source. `<names>` joins the person's names with `, `, or is `-` when
+there are none.
 
 `delete` prints one line:
 
 ```text
 deleted  <id>  <names>
 ```
+
+`enrol` prints a report, one line per field in this order. A line is left out
+when it has no value.
+
+```text
+outcome           <stored|would-store|refused>
+reason            <reason>
+other-person      <id>  <names>
+resembles         <id>  <names>
+person            <id>  <names>
+windows           <n>
+kept              <n>
+not-matching      <n>
+over-limit        <n>
+dropped-ms        <n>
+stored-speech-ms  <n>
+maturity          <provisional|mature>
+```
+
+- `reason` appears only when the run was refused.
+- `other-person` is the known person a refusal names: the person the clip
+  matches, or the person closest to it when it does not match the target.
+- `resembles` is a known person the clip also sounds like, short of a confident
+  match.
+- `person` is the target. It is left out for a new person who was not created.
+- `windows` counts the 5 second windows of speech cut from the clip. `kept`
+  counts those stored, or that would be stored. `not-matching` counts those
+  judged and not passed. `over-limit` counts passing windows beyond the room the
+  person has left.
+- `dropped-ms` is the speech at the end of the clip too short to make a window.
+  `stored-speech-ms` is the speech in the kept windows.
+- `maturity` is what the person is, or would be, after the run.
+
+The reasons:
+
+- `no-speech`: the clip holds no window of speech.
+- `invalid-name`: the name has no letter or digit in it, or is too long to
+  store.
+- `name-taken`: a known person already has that name.
+- `unknown-person`: no person has that identifier.
+- `mature-without-current-model`: the person is mature but holds no sample from
+  the current embedding model.
+- `matches-another-person`: the clip is confidently another known person.
+- `not-one-voice`: too few of the clip's windows match its most typical window.
+- `does-not-match-target`: too few windows match the voice the target already
+  has.
+- `no-room`: the person has no room left for another sample.
+- `people-limit`: the store holds as many people as it can.
+- `store-changed`: the target changed in the store during the run; run the
+  command again.
 
 ## Exit status and errors
 
@@ -44,7 +97,14 @@ sentence on standard error, after `people command failed: `:
 - `no person has that identifier`
 - `the memory store refused the operation`
 - `the report could not be written`, when standard output refuses the report. A
-  `delete` that prints this has still deleted the person.
+  `delete` or a stored `enrol` that prints this has still made its change.
+- `people enrol requires a speaker_identity section`
+- `people enrol requires file_min_kept_share`
+- `the audio is longer than 10 minutes`
+- `the audio file could not be read`
+- `the audio must be 16 kHz mono 16-bit PCM WAV`
+- `the enrolment could not be completed`, when the run failed and stored nothing
+- `the enrolment was refused`, after a refused run's report
 - the configuration error's own text, when the configuration is refused
 
 Arguments that do not match a form print `people arguments are invalid`.
@@ -54,3 +114,32 @@ Standard error never carries a name, a path or a configured value.
 
 `delete` removes the person's voice and every memory about them. It cannot be
 undone. The owner cannot be deleted.
+
+## Enrolling a voice from a recording
+
+`enrol` stores one person's voice from one audio file, under the rules the live
+conversation applies. `--name` creates a new person with that name. `--person`
+adds to a person who already exists, and `--person 1` is the owner, who follows
+the owner's rules either way. `--owner` names the owner.
+
+The configuration needs a `[speaker_identity]` section with
+`file_min_kept_share`: the share of the clip's windows that must be kept for the
+run to store anything, above 0 and at most 1, with no default. The section and
+the key are checked before the audio is opened, and so is a name that cannot be
+stored.
+
+The audio must be a 16 kHz mono 16-bit PCM WAV file. Anything else is refused;
+nothing is resampled. A file larger than 20 MiB, or longer than 10 minutes, is
+refused with `the audio is longer than 10 minutes`.
+
+A run is all or nothing: it stores the person and every kept sample together,
+or stores nothing. `--check` prints the report the run would give and stores
+nothing.
+
+Run `enrol` between conversations. A conversation in progress may not recognise
+the person until it next loads the people store.
+
+A build without a voice embedding model refuses `enrol` with the configuration
+error `speaker identity needs a voice embedding model, which this build does not
+include`; `list` and `delete` still work. A store this command has opened is
+upgraded, and a build older than this one refuses it.

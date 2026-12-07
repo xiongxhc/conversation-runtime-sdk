@@ -1,27 +1,51 @@
-//! The owner-run `people` mode of the gateway binary: the people the runtime knows, listed and
-//! deleted from the command line. It never starts a session and writes nothing to standard
-//! error but one fixed sentence per failure.
+//! The owner-run `people` mode of the gateway binary: the people the runtime knows, listed,
+//! deleted and enrolled from a recording on the command line. It never starts a session and
+//! writes nothing to standard error but one fixed sentence per failure.
 
 use std::ffi::OsString;
 use std::fmt;
-use std::io::Write;
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use conversation_memory::{MemoryStoreErrorKind, PeopleStore, Person, PersonMaturity};
+use conversation_memory::{
+    MemoryClock, MemoryStoreErrorKind, PeopleStore, Person, PersonMaturity, PersonName,
+    SystemMemoryClock,
+};
+use conversation_model_adapters::wav_pcm16_mono_16k;
 use conversation_protocol::PersonId;
-use conversation_runtime::VoiceEmbedder;
+use conversation_runtime::{
+    name_key, EnrolmentRefusal, FileEnrolment, FileEnrolmentOutcome, FileEnrolmentReport,
+    FileEnrolmentRequest, FileEnrolmentTarget, VoiceEmbedder,
+};
+use tokio_util::sync::CancellationToken;
 
-use crate::config::GatewayConfig;
+use crate::config::{voice_embedding_model_unavailable, GatewayConfig};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PeopleCommand {
     List,
-    Delete { person: PersonId },
+    Delete {
+        person: PersonId,
+    },
+    Enrol {
+        target: FileEnrolmentTarget,
+        audio: PathBuf,
+        check: bool,
+    },
 }
 
-/// The arguments after the leading `people`: `list --config <path>` or
-/// `delete --config <path> --person <id>`, in exactly that order. `None` for anything else.
+/// The longest clip `enrol` takes: 10 minutes at 16 kHz.
+pub const MAX_ENROLMENT_CLIP_SAMPLES: usize = 9_600_000;
+/// The largest audio file `enrol` reads; 10 minutes of 16 kHz 16-bit audio is under it.
+const MAX_ENROLMENT_FILE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// The arguments after the leading `people`, in exactly one of these orders:
+/// `list --config <path>`, `delete --config <path> --person <id>`, or
+/// `enrol --config <path> (--name <name> | --person <id> | --owner) --audio <path> [--check]`.
+/// `None` for anything else.
 pub fn parse_people_arguments(
     mut arguments: impl Iterator<Item = OsString>,
 ) -> Option<(PathBuf, PeopleCommand)> {
@@ -37,17 +61,46 @@ pub fn parse_people_arguments(
             if arguments.next()? != "--person" {
                 return None;
             }
-            let digits = arguments.next()?.into_string().ok()?;
-            if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            PeopleCommand::Delete {
+                person: person_id(arguments.next()?)?,
+            }
+        }
+        "enrol" => {
+            let target = match arguments.next()?.to_str()? {
+                "--name" => FileEnrolmentTarget::NewPerson {
+                    display: arguments.next()?.into_string().ok()?,
+                },
+                "--person" => FileEnrolmentTarget::Person(person_id(arguments.next()?)?),
+                "--owner" => FileEnrolmentTarget::Owner,
+                _ => return None,
+            };
+            if arguments.next()? != "--audio" {
                 return None;
             }
-            PeopleCommand::Delete {
-                person: PersonId::new(digits.parse().ok()?).ok()?,
+            let audio = PathBuf::from(arguments.next()?);
+            let check = match arguments.next() {
+                None => false,
+                Some(flag) if flag == "--check" => true,
+                Some(_) => return None,
+            };
+            PeopleCommand::Enrol {
+                target,
+                audio,
+                check,
             }
         }
         _ => return None,
     };
     arguments.next().is_none().then_some((config, command))
+}
+
+/// A decimal person identifier: digits only.
+fn person_id(argument: OsString) -> Option<PersonId> {
+    let digits = argument.into_string().ok()?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    PersonId::new(digits.parse().ok()?).ok()
 }
 
 /// Why a people command failed. Its text is one fixed sentence and holds no name, path or value.
@@ -61,6 +114,13 @@ enum Failure {
     Configuration(String),
     Store,
     ReportNotWritten,
+    NoSpeakerIdentity,
+    NoKeptShare,
+    AudioTooLong,
+    AudioUnreadable,
+    AudioFormat,
+    EnrolmentNotCompleted,
+    EnrolmentRefused,
 }
 
 impl fmt::Display for PeopleCommandError {
@@ -72,6 +132,21 @@ impl fmt::Display for PeopleCommandError {
             Failure::Configuration(text) => formatter.write_str(text),
             Failure::Store => formatter.write_str("the memory store refused the operation"),
             Failure::ReportNotWritten => formatter.write_str("the report could not be written"),
+            Failure::NoSpeakerIdentity => {
+                formatter.write_str("people enrol requires a speaker_identity section")
+            }
+            Failure::NoKeptShare => {
+                formatter.write_str("people enrol requires file_min_kept_share")
+            }
+            Failure::AudioTooLong => formatter.write_str("the audio is longer than 10 minutes"),
+            Failure::AudioUnreadable => formatter.write_str("the audio file could not be read"),
+            Failure::AudioFormat => {
+                formatter.write_str("the audio must be 16 kHz mono 16-bit PCM WAV")
+            }
+            Failure::EnrolmentNotCompleted => {
+                formatter.write_str("the enrolment could not be completed")
+            }
+            Failure::EnrolmentRefused => formatter.write_str("the enrolment was refused"),
         }
     }
 }
@@ -92,12 +167,12 @@ impl From<conversation_memory::MemoryStoreError> for PeopleCommandError {
 pub async fn run_people_command(
     config: &Path,
     command: PeopleCommand,
-    _embedder: Option<Arc<dyn VoiceEmbedder>>,
+    embedder: Option<Arc<dyn VoiceEmbedder>>,
     output: &mut (dyn Write + Send),
 ) -> Result<(), PeopleCommandError> {
     let access = GatewayConfig::people_access(config)
         .map_err(|error| PeopleCommandError(Failure::Configuration(error.to_string())))?;
-    let store = access.store;
+    let store = Arc::new(access.store);
     match command {
         PeopleCommand::List => {
             let counts = store.signature_source_counts()?;
@@ -111,10 +186,11 @@ pub async fn run_people_command(
                     .unwrap_or_default();
                 writeln!(
                     output,
-                    "{}\t{}\t{}\tconversation={}\tfile={}\t{}",
+                    "{}\t{}\t{}\t{}\tconversation={}\tfile={}\t{}",
                     person.id().get(),
                     if person.is_owner() { "owner" } else { "person" },
                     maturity(person.maturity()),
+                    if person.needs_review() { "review" } else { "-" },
                     held.conversation,
                     held.file,
                     names(&person),
@@ -128,8 +204,185 @@ pub async fn run_people_command(
             writeln!(output, "deleted\t{}\t{}", person.get(), names(&held))
                 .map_err(|_| PeopleCommandError(Failure::ReportNotWritten))?;
         }
+        PeopleCommand::Enrol {
+            target,
+            audio,
+            check,
+        } => {
+            // 1. The configuration, before anything else is read.
+            let settings = access
+                .speaker_identity
+                .ok_or(PeopleCommandError(Failure::NoSpeakerIdentity))?;
+            let min_kept_share = settings
+                .file_min_kept_share
+                .ok_or(PeopleCommandError(Failure::NoKeptShare))?;
+            let embedder = embedder.ok_or_else(|| {
+                PeopleCommandError(Failure::Configuration(
+                    voice_embedding_model_unavailable().to_string(),
+                ))
+            })?;
+            // A name that cannot be stored is refused before the audio is opened, with the
+            // report the run itself would give.
+            if let FileEnrolmentTarget::NewPerson { display } = &target {
+                if name_key(display)
+                    .and_then(|key| PersonName::new(display.as_str(), key).ok())
+                    .is_none()
+                {
+                    let report = FileEnrolmentReport {
+                        person: None,
+                        windows: 0,
+                        kept: 0,
+                        not_matching: 0,
+                        over_limit: 0,
+                        dropped_ms: 0,
+                        stored_speech_ms: 0,
+                        maturity: None,
+                        resembles: None,
+                        outcome: FileEnrolmentOutcome::Refused(EnrolmentRefusal::InvalidName),
+                    };
+                    return write_enrolment_report(store.as_ref(), &report, output);
+                }
+            }
+
+            // 2. The audio.
+            let samples = read_clip(&audio)?;
+
+            // 3. The run.
+            let at = SystemMemoryClock
+                .now()
+                .map_err(|_| PeopleCommandError(Failure::EnrolmentNotCompleted))?;
+            let enrolment = FileEnrolment {
+                store: store.clone(),
+                key: settings.key,
+                embedder,
+                policy: settings.policy,
+                min_kept_share,
+            };
+            let report = enrolment
+                .run(
+                    FileEnrolmentRequest {
+                        target,
+                        samples,
+                        at,
+                        check,
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+                .map_err(|_| PeopleCommandError(Failure::EnrolmentNotCompleted))?;
+
+            // 4. The report.
+            return write_enrolment_report(store.as_ref(), &report, output);
+        }
     }
     Ok(())
+}
+
+/// The clip's samples, or the fixed sentence for a file that is too long, unreadable or in
+/// another format.
+fn read_clip(path: &Path) -> Result<Vec<f32>, PeopleCommandError> {
+    let unreadable = |_| PeopleCommandError(Failure::AudioUnreadable);
+    let mut bytes = Vec::new();
+    // One byte past the limit is enough to know the file is over it.
+    File::open(path)
+        .map_err(unreadable)?
+        .take(MAX_ENROLMENT_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_ENROLMENT_FILE_BYTES {
+        return Err(PeopleCommandError(Failure::AudioTooLong));
+    }
+    let samples =
+        wav_pcm16_mono_16k(&bytes).map_err(|_| PeopleCommandError(Failure::AudioFormat))?;
+    if samples.len() > MAX_ENROLMENT_CLIP_SAMPLES {
+        return Err(PeopleCommandError(Failure::AudioTooLong));
+    }
+    Ok(samples)
+}
+
+/// Writes the report, tab-separated, a line left out when it has no value. A refused run is a
+/// failure once its report is written.
+fn write_enrolment_report(
+    store: &dyn PeopleStore,
+    report: &FileEnrolmentReport,
+    output: &mut (dyn Write + Send),
+) -> Result<(), PeopleCommandError> {
+    // Built whole before it is written, so a failed name lookup prints nothing.
+    let mut text = String::new();
+    let mut line = |label: &str, value: &str| {
+        let _ = writeln!(text, "{label}\t{value}");
+    };
+    let refusal = match report.outcome {
+        FileEnrolmentOutcome::Refused(refusal) => Some(refusal),
+        FileEnrolmentOutcome::Stored | FileEnrolmentOutcome::WouldStore => None,
+    };
+    line(
+        "outcome",
+        match report.outcome {
+            FileEnrolmentOutcome::Stored => "stored",
+            FileEnrolmentOutcome::WouldStore => "would-store",
+            FileEnrolmentOutcome::Refused(_) => "refused",
+        },
+    );
+    if let Some(refusal) = refusal {
+        line("reason", reason(refusal));
+    }
+    let other_person = match refusal {
+        Some(EnrolmentRefusal::MatchesAnotherPerson(person))
+        | Some(EnrolmentRefusal::DoesNotMatchTarget {
+            closest: Some(person),
+        }) => Some(person),
+        _ => None,
+    };
+    for (label, person) in [
+        ("other-person", other_person),
+        ("resembles", report.resembles),
+        ("person", report.person),
+    ] {
+        if let Some(person) = person {
+            line(label, &named(store, person)?);
+        }
+    }
+    line("windows", &report.windows.to_string());
+    line("kept", &report.kept.to_string());
+    line("not-matching", &report.not_matching.to_string());
+    line("over-limit", &report.over_limit.to_string());
+    line("dropped-ms", &report.dropped_ms.to_string());
+    line("stored-speech-ms", &report.stored_speech_ms.to_string());
+    if let Some(held) = report.maturity {
+        line("maturity", maturity(held));
+    }
+    output
+        .write_all(text.as_bytes())
+        .map_err(|_| PeopleCommandError(Failure::ReportNotWritten))?;
+    match refusal {
+        Some(_) => Err(PeopleCommandError(Failure::EnrolmentRefused)),
+        None => Ok(()),
+    }
+}
+
+/// `<id>\t<names>` for a person the report names.
+fn named(store: &dyn PeopleStore, person: PersonId) -> Result<String, PeopleCommandError> {
+    let held = store
+        .person(person)
+        .map_err(|_| PeopleCommandError(Failure::Store))?;
+    Ok(format!("{}\t{}", person.get(), names(&held)))
+}
+
+const fn reason(refusal: EnrolmentRefusal) -> &'static str {
+    match refusal {
+        EnrolmentRefusal::NoSpeech => "no-speech",
+        EnrolmentRefusal::InvalidName => "invalid-name",
+        EnrolmentRefusal::NameTaken => "name-taken",
+        EnrolmentRefusal::UnknownPerson => "unknown-person",
+        EnrolmentRefusal::MatureWithoutCurrentModel => "mature-without-current-model",
+        EnrolmentRefusal::MatchesAnotherPerson(_) => "matches-another-person",
+        EnrolmentRefusal::NotOneVoice => "not-one-voice",
+        EnrolmentRefusal::DoesNotMatchTarget { .. } => "does-not-match-target",
+        EnrolmentRefusal::NoRoom => "no-room",
+        EnrolmentRefusal::PeopleLimit => "people-limit",
+        EnrolmentRefusal::StoreChanged => "store-changed",
+    }
 }
 
 const fn maturity(maturity: PersonMaturity) -> &'static str {

@@ -10,9 +10,9 @@ use conversation_protocol::RuntimeError;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use crate::speaker_names::clean_name;
 use crate::{process_text, NameClaimDetector, SpeakerFuture, TextProcessingRequest};
 
-const MAX_NAME_BYTES: usize = 128;
 const MAX_OUTPUT_BYTES: usize = 512;
 const SCHEMA: &str = r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}"#;
 const INSTRUCTIONS: &str = "The text is one thing a person said aloud, in English or Chinese. If the person states their own name (for example \"I'm Jack\", \"my name is Jack\", \"call me Jack\", \"我是昊辰\", \"我叫昊辰\"), answer with that name exactly as it appears in the text. If they introduce someone else, describe themselves without giving a name (\"I'm tired\", \"我是老师\"), or give no name, answer with an empty name. Never guess, correct or translate a name.";
@@ -50,13 +50,9 @@ impl NameClaimDetector for LanguageModelNameClaimDetector {
 /// The trimmed name when it is 1 to 128 bytes, has no control characters and occurs in the
 /// transcript ignoring case; otherwise nothing.
 fn accepted(transcript: &str, name: &str) -> Option<String> {
-    let name = name.trim();
-    if name.is_empty()
-        || name.len() > MAX_NAME_BYTES
-        || name.chars().any(char::is_control)
-        || !transcript.to_lowercase().contains(&name.to_lowercase())
-    {
-        return None;
-    }
-    Some(name.to_owned())
+    let name = clean_name(name)?;
+    transcript
+        .to_lowercase()
+        .contains(&name.to_lowercase())
+        .then(|| name.to_owned())
 }

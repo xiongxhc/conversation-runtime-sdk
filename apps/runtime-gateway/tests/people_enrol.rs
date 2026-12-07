@@ -538,6 +538,81 @@ async fn a_name_that_normalises_to_nothing_is_refused() {
 }
 
 #[tokio::test]
+async fn a_name_holding_a_control_character_is_refused_and_nothing_is_stored() {
+    let fixture = Fixture::new("CONTROL_NAME");
+    let clip = fixture.clip("jack.wav", &[JACK; 2]);
+
+    for display in ["Ja\tck", "Ja\nck", "Ja\0ck"] {
+        let (output, result) = fixture.enrol(name(display), &clip, false).await;
+
+        assert_eq!(result.unwrap_err(), REFUSED, "{display:?}");
+        assert!(
+            output.starts_with("outcome\trefused\nreason\tinvalid-name\nwindows\t0\n"),
+            "{display:?}: {output}"
+        );
+    }
+    assert_eq!(fixture.embedded(), 0);
+    assert_eq!(fixture.list().await, fixture.owner_line(0));
+}
+
+#[tokio::test]
+async fn a_name_with_surrounding_spaces_is_stored_and_listed_trimmed() {
+    let fixture = Fixture::new("TRIMMED_NAME");
+    let clip = fixture.clip("jack.wav", &[JACK; 2]);
+
+    let (output, result) = fixture.enrol(name("  Jack  "), &clip, false).await;
+
+    result.unwrap();
+    assert!(output.contains("person\t2\tJack\n"), "{output}");
+    assert_eq!(
+        fixture.list().await,
+        fixture.owner_line(0) + "2\tperson\tprovisional\t-\tconversation=0\tfile=2\tJack\n"
+    );
+}
+
+#[tokio::test]
+async fn the_owners_clip_that_resembles_a_known_person_is_refused_and_names_them() {
+    let fixture = Fixture::new("OWNER_RESEMBLES");
+    fixture.chris().await;
+    let clip = fixture.clip("like-chris.wav", &[LIKE_CHRIS; 2]);
+    let owner_maturity = match fixture.store.person(PersonId::OWNER).unwrap().maturity() {
+        PersonMaturity::Provisional => "provisional",
+        PersonMaturity::Mature => "mature",
+    };
+
+    for target in [
+        FileEnrolmentTarget::Owner,
+        FileEnrolmentTarget::Person(PersonId::OWNER),
+    ] {
+        let (output, result) = fixture.enrol(target.clone(), &clip, false).await;
+
+        assert_eq!(result.unwrap_err(), REFUSED, "{target:?}");
+        assert_eq!(
+            output,
+            report(&[
+                "outcome\trefused",
+                "reason\tmatches-another-person",
+                "other-person\t2\tChris",
+                "resembles\t2\tChris",
+                "person\t1\t-",
+                "windows\t2",
+                "kept\t0",
+                "not-matching\t0",
+                "over-limit\t0",
+                "dropped-ms\t0",
+                "stored-speech-ms\t0",
+                &format!("maturity\t{owner_maturity}"),
+            ]),
+            "{target:?}"
+        );
+    }
+    assert_eq!(
+        fixture.list().await,
+        fixture.owner_line(0) + "2\tperson\tmature\t-\tconversation=0\tfile=4\tChris\n"
+    );
+}
+
+#[tokio::test]
 async fn audio_in_another_format_is_refused_and_nothing_is_stored() {
     let fixture = Fixture::new("FORMAT");
     let samples = vec![JACK; WINDOW];

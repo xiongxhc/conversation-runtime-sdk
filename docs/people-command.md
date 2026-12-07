@@ -16,6 +16,10 @@ gateway's configuration file, and uses the memory database that file names. The
 configuration needs a `[memory]` section. It can run while a gateway holds the
 same database.
 
+A `--name` value that starts with `--` is refused as invalid arguments. A name
+is trimmed of surrounding spaces, and a name that holds a control character,
+such as a tab or a newline, is refused as `invalid-name`.
+
 ## Output
 
 Each line on standard output is tab-separated.
@@ -61,11 +65,15 @@ maturity          <provisional|mature>
   matches, or the person closest to it when it does not match the target.
 - `resembles` is a known person the clip also sounds like, short of a confident
   match.
-- `person` is the target. It is left out for a new person who was not created.
-- `windows` counts the 5 second windows of speech cut from the clip. `kept`
-  counts those stored, or that would be stored. `not-matching` counts those
-  judged and not passed. `over-limit` counts passing windows beyond the room the
-  person has left.
+- `person` is the target. It is left out for a new person who was not created
+  and for `unknown-person`.
+- `windows` counts the windows of speech cut from the clip, each 5 seconds
+  except the last, which can be shorter. `kept` counts those stored, or that
+  would be stored. `not-matching` counts those judged and not passed.
+  `over-limit` counts passing windows beyond the room the person has left.
+- In a refused report `kept` and `stored-speech-ms` are 0. Windows that passed
+  are not counted anywhere, except as `over-limit` for `no-room`, so the counts
+  need not add up to `windows`.
 - `dropped-ms` is the speech at the end of the clip too short to make a window.
   `stored-speech-ms` is the speech in the kept windows.
 - `maturity` is what the person is, or would be, after the run.
@@ -73,13 +81,14 @@ maturity          <provisional|mature>
 The reasons:
 
 - `no-speech`: the clip holds no window of speech.
-- `invalid-name`: the name has no letter or digit in it, or is too long to
-  store.
+- `invalid-name`: the name has no letter or digit in it, holds a control
+  character, or is too long to store.
 - `name-taken`: a known person already has that name.
 - `unknown-person`: no person has that identifier.
 - `mature-without-current-model`: the person is mature but holds no sample from
   the current embedding model.
-- `matches-another-person`: the clip is confidently another known person.
+- `matches-another-person`: the clip is confidently another known person, or,
+  for the owner, resembles one.
 - `not-one-voice`: too few of the clip's windows match its most typical window.
 - `does-not-match-target`: too few windows match the voice the target already
   has.
@@ -115,12 +124,23 @@ Standard error never carries a name, a path or a configured value.
 `delete` removes the person's voice and every memory about them. It cannot be
 undone. The owner cannot be deleted.
 
+A conversation in progress may keep recognising the deleted person until it
+ends, because a session loads people when it starts and after its own changes.
+Run `delete` between conversations.
+
 ## Enrolling a voice from a recording
 
 `enrol` stores one person's voice from one audio file, under the rules the live
 conversation applies. `--name` creates a new person with that name. `--person`
 adds to a person who already exists, and `--person 1` is the owner, who follows
 the owner's rules either way. `--owner` names the owner.
+
+A clip for a new person that resembles someone already known, short of a
+confident match, is stored, and the new person is marked for review. For the
+owner, before the owner has a voice, such a clip is refused as
+`matches-another-person` and stores nothing: the owner cannot be marked for
+review, and an owner enrolment cannot yet be undone. Once the owner has a voice,
+a clip that does not match it is refused as `does-not-match-target`.
 
 The configuration needs a `[speaker_identity]` section with
 `file_min_kept_share`: the share of the clip's windows that must be kept for the

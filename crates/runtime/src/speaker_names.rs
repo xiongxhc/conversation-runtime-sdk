@@ -32,6 +32,17 @@ const YES: [&str; 17] = [
 const NO: [&str; 7] = ["不是", "不对", "不是我", "没有", "no", "nope", "not me"];
 const ANSWER_TRIM: [char; 8] = ['。', '，', '！', '？', '.', ',', '!', '?'];
 
+/// The longest name kept, in bytes.
+pub(crate) const MAX_NAME_BYTES: usize = 128;
+
+/// A name as a person gave it, spoken or typed: trimmed, and `None` when it is then empty,
+/// longer than `MAX_NAME_BYTES` or holds a control character.
+pub(crate) fn clean_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    (!name.is_empty() && name.len() <= MAX_NAME_BYTES && !name.chars().any(char::is_control))
+        .then_some(name)
+}
+
 /// The form two names are compared in: Chinese characters by toneless pinyin, so names
 /// written with different characters for the same sound match, and everything else by
 /// lowercase letters and digits. `None` when the name has nothing comparable in it.

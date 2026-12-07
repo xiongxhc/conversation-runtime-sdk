@@ -19,7 +19,8 @@ use crate::speaker_identity::usable;
 use crate::speaker_matching::{
     classify, cosine, normalized, IdentityPolicy, VoiceDirectory, VoiceEvidence,
 };
-use crate::speaker_windows::speech_windows;
+use crate::speaker_names::clean_name;
+use crate::speaker_windows::{speech_windows, SpeechWindow};
 use crate::{name_key, SpeakerIdentityError, VoiceEmbedder};
 
 /// The voice of one window of speech cut from the clip.
@@ -265,6 +266,49 @@ fn clip_voice(windows: &[WindowVoice]) -> Vec<f32> {
     normalized(&sum)
 }
 
+/// The name a file enrolment stores for a new person, cleaned as a spoken name is: trimmed,
+/// with no control character, and with something comparable in it. `None` when it cannot be
+/// stored.
+pub fn enrolment_name(display: &str) -> Option<PersonName> {
+    let display = clean_name(display)?;
+    PersonName::new(display, name_key(display)?).ok()
+}
+
+/// Embeds each window of speech in order. Every embedding must be usable and of one size:
+/// `dimension` when the store already holds signatures of this model, otherwise the first
+/// window's. A size the directory cannot score would read as nobody stored and skip every
+/// check against other people.
+pub async fn embed_speech_windows(
+    embedder: &dyn VoiceEmbedder,
+    windows: Vec<SpeechWindow>,
+    dimension: Option<usize>,
+    cancellation: &CancellationToken,
+) -> Result<Vec<WindowVoice>, SpeakerIdentityError> {
+    let mut voices: Vec<WindowVoice> = Vec::with_capacity(windows.len());
+    for window in windows {
+        let embedding = embedder
+            .embed(window.samples, cancellation.clone())
+            .await
+            .map_err(SpeakerIdentityError::Embedder)?;
+        if !usable(&embedding) {
+            return Err(configuration_error(
+                "the voice embedding of a window is empty, not finite or silent",
+            ));
+        }
+        let expected = dimension.or_else(|| voices.first().map(|first| first.embedding.len()));
+        if expected.is_some_and(|expected| expected != embedding.len()) {
+            return Err(configuration_error(
+                "the voice embeddings of a clip differ in size from each other or from the stored signatures",
+            ));
+        }
+        voices.push(WindowVoice {
+            embedding,
+            speech_ms: window.speech_ms,
+        });
+    }
+    Ok(voices)
+}
+
 /// Who a file enrolment is for.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FileEnrolmentTarget {
@@ -379,9 +423,7 @@ impl FileEnrolment {
         // 2. The target, before any audio is processed.
         let target = match &request.target {
             FileEnrolmentTarget::NewPerson { display } => {
-                let Some(name) =
-                    name_key(display).and_then(|key| PersonName::new(display.as_str(), key).ok())
-                else {
+                let Some(name) = enrolment_name(display) else {
                     return Ok(FileEnrolmentReport::refused(
                         None,
                         None,
@@ -454,34 +496,15 @@ impl FileEnrolment {
         };
 
         // 4. Cut and embed the clip. The rules rely on every embedding being usable and of
-        // one size with the stored signatures: a size the directory cannot score would
-        // read as nobody stored and skip every check against other people.
+        // one size with the stored signatures.
         let cut = speech_windows(&request.samples, self.policy.min_sample_ms);
-        let mut windows: Vec<WindowVoice> = Vec::with_capacity(cut.windows.len());
-        for window in cut.windows {
-            let embedding = self
-                .embedder
-                .embed(window.samples, cancellation.clone())
-                .await
-                .map_err(SpeakerIdentityError::Embedder)?;
-            if !usable(&embedding) {
-                return Err(configuration_error(
-                    "the voice embedding of a window is empty, not finite or silent",
-                ));
-            }
-            let dimension = directory
-                .dimension()
-                .or_else(|| windows.first().map(|first| first.embedding.len()));
-            if dimension.is_some_and(|dimension| dimension != embedding.len()) {
-                return Err(configuration_error(
-                    "the voice embeddings of a clip differ in size from each other or from the stored signatures",
-                ));
-            }
-            windows.push(WindowVoice {
-                embedding,
-                speech_ms: window.speech_ms,
-            });
-        }
+        let windows = embed_speech_windows(
+            self.embedder.as_ref(),
+            cut.windows,
+            directory.dimension(),
+            &cancellation,
+        )
+        .await?;
 
         // 5. Room. Samples of every model count toward the per-person limit.
         let free = MAX_SIGNATURES_PER_PERSON.saturating_sub(held);
@@ -520,6 +543,11 @@ impl FileEnrolment {
         };
         if let Some(refusal) = decision.refusal {
             return Ok(refused(refusal));
+        }
+        // The owner cannot be marked for review and an owner enrolment cannot be undone, so
+        // a clip that resembles a known person is refused for the owner instead.
+        if let (true, Some(resembled)) = (owner, decision.resembles) {
+            return Ok(refused(EnrolmentRefusal::MatchesAnotherPerson(resembled)));
         }
 
         // 7. Maturity. The owner is never marked mature.

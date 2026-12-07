@@ -19,6 +19,7 @@ use conversation_memory::{EnrolmentRunId, MAX_NAMES_PER_PERSON, MAX_SIGNATURES_P
 use conversation_protocol::{
     PersonId, RuntimeError, RuntimeErrorKind, RuntimeStage, SessionId, UnixTimestampMillis,
 };
+use conversation_runtime::{embed_speech_windows, enrolment_name, speech_windows, WindowVoice};
 use conversation_runtime::{
     ClaimOutcome, EnrolmentRefusal, FileEnrolment, FileEnrolmentOutcome, FileEnrolmentReport,
     FileEnrolmentRequest, FileEnrolmentTarget, IdentityPolicy, IdentityQuestion, Speaker,
@@ -562,6 +563,60 @@ async fn a_name_that_normalises_to_nothing_is_refused() {
     );
     assert_eq!(fixture.calls(), 0);
     assert_eq!(fixture.snapshot(), before);
+}
+
+#[tokio::test]
+async fn a_name_holding_a_control_character_is_refused() {
+    let fixture = Fixture::new();
+    let before = fixture.snapshot();
+
+    for display in ["Ja\tck", "Ja\nck", "Ja\0ck"] {
+        let report = fixture.run(new_person(display), clip(&[JACK; 2])).await;
+
+        assert_eq!(
+            report,
+            refused_before_audio(None, EnrolmentRefusal::InvalidName),
+            "{display:?}"
+        );
+    }
+    assert_eq!(fixture.calls(), 0);
+    assert_eq!(fixture.snapshot(), before);
+}
+
+#[tokio::test]
+async fn a_name_with_surrounding_spaces_is_stored_trimmed() {
+    let fixture = Fixture::new();
+
+    fixture.run(new_person("  Jack \t"), clip(&[JACK; 2])).await;
+
+    let jack = only_person_named(&fixture, "jack");
+    let names = fixture.store.person(jack).unwrap().names().to_vec();
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].display(), "Jack");
+}
+
+#[test]
+fn an_enrolment_name_is_cleaned_as_a_spoken_name_is() {
+    // Trimmed first, as a spoken name is, so whitespace at either end is not refused.
+    for display in [" Jack ", "\tJack\n"] {
+        let name = enrolment_name(display).unwrap();
+        assert_eq!(
+            (name.display(), name.key()),
+            ("Jack", "jack"),
+            "{display:?}"
+        );
+    }
+    for refused in [
+        "",
+        "   ",
+        "!!!",
+        "Ja\tck",
+        "Ja\rck",
+        "Ja\u{7f}ck",
+        &"a".repeat(129),
+    ] {
+        assert!(enrolment_name(refused).is_none(), "{refused:?}");
+    }
 }
 
 #[tokio::test]
@@ -1174,6 +1229,65 @@ async fn a_run_entered_already_cancelled_is_cancelled_and_not_a_refusal() {
     assert_eq!(fixture.snapshot(), before);
 }
 
+// The embed step on its own.
+
+#[tokio::test]
+async fn the_embed_step_gives_each_window_its_voice_and_length() {
+    let fixture = Fixture::new();
+    let cut = speech_windows(&clip(&[JACK, CHRIS]), policy().min_sample_ms);
+
+    let voices = embed_speech_windows(
+        fixture.embedder.as_ref(),
+        cut.windows,
+        Some(5),
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        voices,
+        [
+            WindowVoice {
+                embedding: JACK_VOICE.to_vec(),
+                speech_ms: 5_000
+            },
+            WindowVoice {
+                embedding: CHRIS_VOICE.to_vec(),
+                speech_ms: 5_000
+            },
+        ]
+    );
+    assert_eq!(fixture.calls(), 2);
+}
+
+#[tokio::test]
+async fn the_embed_step_refuses_an_embedding_of_the_wrong_size() {
+    let fixture = Fixture::new();
+
+    for (levels, dimension) in [
+        // Unlike the store's signatures.
+        (vec![FOUR_VALUES], Some(5)),
+        // Unlike the clip's first window, with nothing stored.
+        (vec![JACK, FOUR_VALUES], None),
+    ] {
+        let cut = speech_windows(&clip(&levels), policy().min_sample_ms);
+
+        let result = embed_speech_windows(
+            fixture.embedder.as_ref(),
+            cut.windows,
+            dimension,
+            &CancellationToken::new(),
+        )
+        .await;
+
+        assert!(
+            matches!(&result, Err(SpeakerIdentityError::Configuration(_))),
+            "{levels:?}: {result:?}"
+        );
+    }
+}
+
 // Failures.
 
 #[tokio::test]
@@ -1377,6 +1491,35 @@ async fn a_new_person_whose_clip_resembles_a_known_person_is_marked_for_review_a
         }
     );
     assert!(fixture.store.person(jack).unwrap().needs_review());
+}
+
+#[tokio::test]
+async fn the_owners_clip_that_resembles_a_known_person_is_refused_and_names_them() {
+    for target in [
+        FileEnrolmentTarget::Owner,
+        FileEnrolmentTarget::Person(PersonId::OWNER),
+    ] {
+        let fixture = Fixture::new();
+        let chris = fixture.mature("Chris", CHRIS);
+        let before = fixture.snapshot();
+
+        let report = fixture.run(target.clone(), clip(&[LIKE_CHRIS; 2])).await;
+
+        assert_eq!(
+            report,
+            FileEnrolmentReport {
+                windows: 2,
+                maturity: Some(PersonMaturity::Provisional),
+                resembles: Some(chris),
+                ..refused_before_audio(
+                    Some(PersonId::OWNER),
+                    EnrolmentRefusal::MatchesAnotherPerson(chris)
+                )
+            },
+            "{target:?}"
+        );
+        assert_eq!(fixture.snapshot(), before, "{target:?}");
+    }
 }
 
 #[tokio::test]

@@ -11,13 +11,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use conversation_memory::{
-    MemoryClock, MemoryStoreErrorKind, PeopleStore, Person, PersonMaturity, PersonName,
-    SystemMemoryClock,
+    MemoryClock, MemoryStoreErrorKind, PeopleStore, Person, PersonMaturity, SystemMemoryClock,
 };
 use conversation_model_adapters::wav_pcm16_mono_16k;
 use conversation_protocol::PersonId;
 use conversation_runtime::{
-    name_key, EnrolmentRefusal, FileEnrolment, FileEnrolmentOutcome, FileEnrolmentReport,
+    enrolment_name, EnrolmentRefusal, FileEnrolment, FileEnrolmentOutcome, FileEnrolmentReport,
     FileEnrolmentRequest, FileEnrolmentTarget, VoiceEmbedder,
 };
 use tokio_util::sync::CancellationToken;
@@ -229,10 +228,7 @@ pub async fn run_people_command(
             // A name that cannot be stored is refused before the audio is opened, with the
             // report the run itself would give.
             if let FileEnrolmentTarget::NewPerson { display } = &target {
-                if name_key(display)
-                    .and_then(|key| PersonName::new(display.as_str(), key).ok())
-                    .is_none()
-                {
+                if enrolment_name(display).is_none() {
                     let report = FileEnrolmentReport {
                         person: None,
                         windows: 0,

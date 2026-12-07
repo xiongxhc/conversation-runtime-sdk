@@ -1,3 +1,6 @@
+-- Schema version 3: where each voice sample came from, a conversation or an audio file.
+-- schema_migrations is rebuilt because its check enumerates the versions it accepts.
+
 CREATE TABLE schema_migrations_next (
     version INTEGER PRIMARY KEY CHECK (version IN (1, 2, 3)),
     checksum TEXT NOT NULL CHECK (length(checksum) = 16)

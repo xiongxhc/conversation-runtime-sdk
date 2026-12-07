@@ -368,7 +368,9 @@ fn a_failed_version_3_upgrade_leaves_the_file_at_version_2() {
         .unwrap();
     let before = (schema(&failed), version_2_rows(&failed));
 
-    assert!(SqliteMemoryStore::open(&failed).is_err());
+    let error = SqliteMemoryStore::open(&failed).unwrap_err();
+
+    assert_eq!(error.kind(), MemoryStoreErrorKind::Storage);
 
     assert_eq!(pragma_user_version(&failed), 2);
     assert_eq!(

@@ -89,7 +89,6 @@ impl SqliteMemoryStore {
         }
         if read_user_version(&connection)? == 2 {
             validate_file_permissions(&database_path)?;
-            validate_migrations(&connection, 2)?;
             upgrade_to_version_3(&mut connection)?;
         }
         validate_database(&connection)?;
@@ -1029,6 +1028,9 @@ fn upgrade_to_version_3(connection: &mut Connection) -> MemoryStoreResult<()> {
     if read_user_version(&transaction)? != 2 {
         return Ok(());
     }
+    // Checked under the lock, so an opener that lost the race never judges a file another
+    // process has just upgraded.
+    validate_migrations(&transaction, 2)?;
     transaction
         .execute_batch(MIGRATIONS[2])
         .map_err(map_sqlite_error)?;

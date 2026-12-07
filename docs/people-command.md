@@ -43,6 +43,8 @@ sentence on standard error, after `people command failed: `:
 - `the owner cannot be deleted`
 - `no person has that identifier`
 - `the memory store refused the operation`
+- `the report could not be written`, when standard output refuses the report. A
+  `delete` that prints this has still deleted the person.
 - the configuration error's own text, when the configuration is refused
 
 Arguments that do not match a form print `people arguments are invalid`.

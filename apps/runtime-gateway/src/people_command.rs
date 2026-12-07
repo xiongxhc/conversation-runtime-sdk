@@ -60,6 +60,7 @@ enum Failure {
     UnknownPerson,
     Configuration(String),
     Store,
+    ReportNotWritten,
 }
 
 impl fmt::Display for PeopleCommandError {
@@ -70,6 +71,7 @@ impl fmt::Display for PeopleCommandError {
             // Configuration errors name fixed sections and rules, never a configured value.
             Failure::Configuration(text) => formatter.write_str(text),
             Failure::Store => formatter.write_str("the memory store refused the operation"),
+            Failure::ReportNotWritten => formatter.write_str("the report could not be written"),
         }
     }
 }
@@ -117,14 +119,14 @@ pub async fn run_people_command(
                     held.file,
                     names(&person),
                 )
-                .map_err(|_| PeopleCommandError(Failure::Store))?;
+                .map_err(|_| PeopleCommandError(Failure::ReportNotWritten))?;
             }
         }
         PeopleCommand::Delete { person } => {
             let held = store.person(person)?;
             store.delete_person(person)?;
             writeln!(output, "deleted\t{}\t{}", person.get(), names(&held))
-                .map_err(|_| PeopleCommandError(Failure::Store))?;
+                .map_err(|_| PeopleCommandError(Failure::ReportNotWritten))?;
         }
     }
     Ok(())

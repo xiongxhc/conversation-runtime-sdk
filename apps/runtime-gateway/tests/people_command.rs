@@ -285,3 +285,61 @@ async fn list_and_delete_work_while_a_gateway_holds_the_same_store() {
     let exit = gateway.close().await;
     assert!(exit.status.success());
 }
+
+#[test]
+fn list_shows_two_names_and_a_named_person_without_samples() {
+    let fixture = Fixture::new();
+    let at = UnixTimestampMillis::new(10_000).unwrap();
+    let person = fixture
+        .store
+        .create_person(NewPerson::new(
+            PersonName::new("Jack", "jack").unwrap(),
+            false,
+            at,
+        ))
+        .unwrap()
+        .id();
+    fixture
+        .store
+        .add_name(person, PersonName::new("Jackie", "jackie").unwrap())
+        .unwrap();
+
+    let output = fixture.list();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("2\tperson\tprovisional\tconversation=0\tfile=0\tJack, Jackie\n"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+struct FailingOutput;
+
+impl std::io::Write for FailingOutput {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("refused"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::other("refused"))
+    }
+}
+
+#[tokio::test]
+async fn an_unwritable_report_has_its_own_content_free_sentence() {
+    use conversation_runtime_gateway::{run_people_command, PeopleCommand};
+    let fixture = Fixture::new();
+    let jack = fixture.jack();
+    let path = fixture.config.to_str().unwrap().to_owned();
+    let database = fixture.database.to_str().unwrap().to_owned();
+
+    for command in [PeopleCommand::List, PeopleCommand::Delete { person: jack }] {
+        let error = run_people_command(&fixture.config, command, None, &mut FailingOutput)
+            .await
+            .unwrap_err();
+        let text = error.to_string();
+        assert_eq!(text, "the report could not be written");
+        assert_content_free_stderr(&text, &["Jack", &path, &database]);
+    }
+    assert!(fixture.store.person(jack).is_err());
+}

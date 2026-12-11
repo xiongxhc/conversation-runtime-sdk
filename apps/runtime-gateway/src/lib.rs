@@ -17,7 +17,7 @@ pub use config::ScriptedGatewayConfig;
 pub use config::{
     GatewayAdapters, GatewayConfig, GatewayConfigError, GatewayDeploymentConfig,
     GatewayMemoryExtraction, LanguageDeployment, PeopleAccess, ProviderEnvironmentPolicy,
-    ProviderHost, ProviderHostOwnership, SpeakerIdentitySettings,
+    ProviderHost, ProviderHostOwnership, SpeakerIdentitySettings, VoiceModelSettings,
 };
 pub use framing::{FrameError, FrameReader, FrameWriter};
 pub use input_relay::{input_relay, InputRelay};

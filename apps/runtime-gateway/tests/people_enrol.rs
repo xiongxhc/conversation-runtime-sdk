@@ -1,6 +1,7 @@
-//! `people enrol` against a real memory database. This build has no voice embedding model, so
-//! the working path is reached through `run_people_command` with a table embedder; the built
-//! binary is run only to show that it refuses `enrol` and its malformed arguments.
+//! `people enrol` against a real memory database. Most runs go through `run_people_command`
+//! with a table embedder standing in for the model, so a clip's voices are chosen exactly; the
+//! built binary is run with the configured toy model file, and to show that it refuses a
+//! missing model file and malformed arguments.
 //!
 //! A clip is written as a 16 kHz mono 16-bit WAV file of 5 s stretches of one constant level,
 //! so each stretch is cut as one window whose first sample is that level; the table embedder
@@ -16,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use conversation_memory::{PeopleStore, PersonMaturity, SignatureModel, SqliteMemoryStore};
+use conversation_model_adapters::{speaker_model_digest, synthetic_voice};
 use conversation_protocol::{PersonId, RuntimeError};
 use conversation_runtime::{FileEnrolmentTarget, SpeakerFuture, VoiceEmbedder};
 use conversation_runtime_gateway::{
@@ -73,11 +75,29 @@ impl VoiceEmbedder for TableEmbedder {
     }
 }
 
-/// Values from the runtime's own test policy, except that maturity takes three windows.
+/// Values from the runtime's own test policy, except that maturity takes three windows. The
+/// model file named does not exist: the runs that pass a table embedder never open it.
 fn section(key_env: &str) -> String {
-    format!(
-        "key_env = \"{key_env}\"\nwait_ms = 1000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 15000\nrefinement_cap = 3\nfile_min_kept_share = 0.75\n"
+    section_with_model(
+        key_env,
+        Path::new("/nonexistent/people-enrol-test/voice-model.onnx"),
+        &"0".repeat(64),
     )
+}
+
+fn section_with_model(key_env: &str, model_path: &Path, model_sha256: &str) -> String {
+    format!(
+        "key_env = \"{key_env}\"\nwait_ms = 1000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 15000\nrefinement_cap = 3\nfile_min_kept_share = 0.75\nmodel = \"wespeaker-fbank-v1\"\nmodel_path = \"{}\"\nmodel_sha256 = \"{model_sha256}\"\n",
+        model_path.to_string_lossy().replace('\\', "\\\\")
+    )
+}
+
+/// The engine's toy model file, made for the tests: a real model's shape, no weights.
+fn toy_model() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/model-adapters/tests/fixtures/speaker-embedding/toy-speaker.onnx")
+        .canonicalize()
+        .unwrap()
 }
 
 /// Schema 3, offline, with `[memory]` on `database` and the given `[speaker_identity]` body.
@@ -844,7 +864,7 @@ fn run_binary(arguments: &[&str], key_env: &str) -> Output {
 }
 
 #[test]
-fn the_shipped_binary_refuses_enrol_for_want_of_a_model_before_opening_the_audio() {
+fn the_shipped_binary_refuses_enrol_when_the_model_file_is_missing_before_opening_the_audio() {
     let fixture = Fixture::new("SHIPPED_BINARY");
     let config = fixture.config.to_str().unwrap();
     let missing = fixture.missing_audio();
@@ -866,8 +886,43 @@ fn the_shipped_binary_refuses_enrol_for_want_of_a_model_before_opening_the_audio
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        "people command failed: speaker identity needs a voice embedding model, which this build does not include\n"
+        "people command failed: speaker identity model file could not be read\n"
     );
+}
+
+#[test]
+fn the_shipped_binary_enrols_a_generated_voice_with_the_configured_model() {
+    let key_env = "CONVERSATION_TEST_PEOPLE_ENROL_KEY_SHIPPED_MODEL";
+    let model = toy_model();
+    let digest = speaker_model_digest(&std::fs::read(&model).unwrap());
+    let fixture =
+        Fixture::with_section(key_env, Some(&section_with_model(key_env, &model, &digest)));
+    let samples: Vec<i16> = synthetic_voice(300.0, 16_000, 177_600, 2)
+        .iter()
+        .map(|&sample| (sample * 32_767.0).round() as i16)
+        .collect();
+    let clip = fixture.directory.path().join("generated-voice.wav");
+    std::fs::write(&clip, wav(16_000, 1, &samples)).unwrap();
+
+    let output = run_binary(
+        &[
+            "enrol",
+            "--config",
+            fixture.config.to_str().unwrap(),
+            "--name",
+            "Jack",
+            "--audio",
+            clip.to_str().unwrap(),
+        ],
+        key_env,
+    );
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(lines.contains(&"outcome\tstored"), "{stdout}");
+    assert!(lines.contains(&"kept\t2"), "{stdout}");
 }
 
 #[test]

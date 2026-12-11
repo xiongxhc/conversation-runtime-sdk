@@ -164,10 +164,15 @@ nothing.
 Run `enrol` between conversations. A conversation in progress may not recognise
 the person until it next loads the people store.
 
-A build without a voice embedding model refuses `enrol` with the configuration
-error `speaker identity needs a voice embedding model, which this build does not
-include`; `list` and `delete` still work. A store this command has opened is
-upgraded, and a build older than this one refuses it.
+`enrol` loads the configured model and checks its digest before the audio is
+opened. It stops with a configuration error when the model file cannot be read
+(`speaker identity model file could not be read`), when the file does not match
+`model_sha256` (`speaker identity model file does not match model_sha256`), when
+the model does not load (`speaker identity model could not be loaded`), or when
+it gives no voice signature for its test input (`speaker identity model did not
+give a voice signature for the test input`). `list` and `delete` never open the
+model file. A store this command has opened is upgraded, and a build older than
+this one refuses it.
 
 ## After a change of model
 

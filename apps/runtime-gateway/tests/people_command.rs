@@ -344,3 +344,93 @@ async fn an_unwritable_report_has_its_own_content_free_sentence() {
     }
     assert!(fixture.store.person(jack).is_err());
 }
+
+#[test]
+fn list_and_delete_never_open_the_model_file() {
+    let fixture = Fixture::new();
+    let jack = fixture.jack();
+    let key_env = "CONVERSATION_TEST_PEOPLE_COMMAND_KEY_NO_MODEL_FILE";
+    let model_path = fixture._directory.path().join("no-such-voice-model.onnx");
+    // Schema 3 with `[speaker_identity]` naming a model file that does not exist.
+    let contents = format!(
+        r#"schema_version = 3
+privacy_mode = "local-only"
+
+[language]
+backend = "ollama-compatible"
+execution = "local"
+provider = "local-language"
+provider_host = "language-host"
+endpoint = "http://127.0.0.1:9"
+model = "local-model-id"
+thinking = false
+temperature = 0.7
+seed = 42
+num_predict = 1024
+num_ctx = 8192
+max_assistant_content_bytes = 65536
+
+[persona]
+mode = "direct-answer"
+warmth = 80
+humor = 60
+teasing = 40
+initiative = 35
+directness = 80
+intimacy = 30
+verbosity = 20
+follow_up_frequency = 25
+
+[[provider_hosts]]
+id = "language-host"
+ownership = "external"
+readiness_url = "http://127.0.0.1:9/api/tags"
+startup_timeout_ms = 5000
+environment = "inherit"
+
+[memory]
+database = "{}"
+maximum_items = 4
+maximum_bytes = 4096
+
+[speaker_identity]
+key_env = "{key_env}"
+wait_ms = 1000
+confident_score = 0.80
+possible_score = 0.60
+margin = 0.10
+anchor_score = 0.85
+min_sample_ms = 1500
+maturity_speech_ms = 5000
+refinement_cap = 3
+model = "wespeaker-fbank-v1"
+model_path = "{}"
+model_sha256 = "{}"
+"#,
+        fixture.database.to_string_lossy().replace('\\', "\\\\"),
+        model_path.to_string_lossy().replace('\\', "\\\\"),
+        "0".repeat(64)
+    );
+    std::fs::write(&fixture.config, contents).unwrap();
+    assert!(!model_path.exists());
+    let config = fixture.config.to_str().unwrap();
+    let people = |arguments: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_conversation-runtime-gateway"))
+            .arg("people")
+            .args(arguments)
+            .env(key_env, KEY)
+            .output()
+            .unwrap()
+    };
+
+    let listed = people(&["list", "--config", config]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert!(stdout(&listed).contains("\tJack\n"));
+    assert_eq!(stderr(&listed), "");
+
+    let deleted = people(&["delete", "--config", config, "--person", "2"]);
+    assert!(deleted.status.success(), "{}", stderr(&deleted));
+    assert_eq!(stdout(&deleted), "deleted\t2\tJack\n");
+    assert_eq!(stderr(&deleted), "");
+    assert!(fixture.store.person(jack).is_err());
+}

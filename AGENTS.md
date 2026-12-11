@@ -34,7 +34,7 @@ tests; see `docs/HUMAN-CHECKLIST.md` for the virtual-environment setup.
 | Capability | Where |
 |---|---|
 | Gateway host, framed stdio protocol, sessions | `apps/runtime-gateway/src/session.rs`, `framing.rs` |
-| Strict gateway configuration and local/API toggle | `apps/runtime-gateway/src/config.rs`, `configs/gateway.toggle.example.toml` |
+| Strict gateway configuration and local/API toggle, including the `[speaker_identity]` voice model keys (`model`, `model_path`, `model_sha256`) | `apps/runtime-gateway/src/config.rs`, `configs/gateway.toggle.example.toml` |
 | Provider-host supervision (`[[provider_hosts]]`) | `apps/runtime-gateway/src/provider_supervisor.rs` |
 | Media server, leases, admission | `apps/runtime-gateway/src/media_server.rs`, `docs/media-protocol-v2.md` |
 | Encrypted timed recording and recovery | `crates/runtime/src/session_recording.rs`, `docs/recording-format-v3.md`, `docs/finalized-recording-recovery.md` |

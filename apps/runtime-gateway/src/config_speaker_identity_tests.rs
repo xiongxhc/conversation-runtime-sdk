@@ -16,10 +16,14 @@ use super::{GatewayConfig, SpeakerIdentityConfig};
 const SPEAKER_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const OTHER_SPEAKER_KEY: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
-/// Values from the runtime's own test policy.
+/// An absolute model path that names no file, so only a test embedder lets the section load.
+const MISSING_MODEL_PATH: &str = "/nonexistent/speaker-identity-test/voice-model.onnx";
+
+/// Values from the runtime's own test policy, and a model file that does not exist.
 fn section(key_env: &str) -> String {
     format!(
-        "key_env = \"{key_env}\"\nwait_ms = 1000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 5000\nrefinement_cap = 3\n"
+        "key_env = \"{key_env}\"\nwait_ms = 1000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 5000\nrefinement_cap = 3\nmodel = \"wespeaker-fbank-v1\"\nmodel_path = \"{MISSING_MODEL_PATH}\"\nmodel_sha256 = \"{}\"\n",
+        "0".repeat(64)
     )
 }
 
@@ -101,7 +105,7 @@ maximum_bytes = 4096
     )
 }
 
-/// Stands in for the voice embedding model this build does not include.
+/// Stands in for the configured voice embedding model, whose file these tests do not supply.
 struct StandInEmbedder {
     model: SignatureModel,
 }
@@ -161,7 +165,7 @@ fn settings_carry_the_key_the_policy_and_the_wait() {
 }
 
 #[test]
-fn a_test_voice_embedder_lets_the_section_load() {
+fn a_test_voice_embedder_stands_in_for_the_model_file() {
     let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_EMBEDDER";
     std::env::set_var(key_env, SPEAKER_KEY);
     let fixture = tempfile::tempdir().unwrap();
@@ -169,9 +173,8 @@ fn a_test_voice_embedder_lets_the_section_load() {
     let path = fixture.path().join("gateway.toml");
     std::fs::write(&path, config(&database, key_env)).unwrap();
 
-    // Without an embedder the section stops at the missing voice model.
-    let expected =
-        "speaker identity needs a voice embedding model, which this build does not include";
+    // Without an embedder the configured model file is read, and it does not exist.
+    let expected = "speaker identity model file could not be read";
     assert_eq!(
         GatewayConfig::load(&path).unwrap_err().to_string(),
         expected
@@ -181,7 +184,8 @@ fn a_test_voice_embedder_lets_the_section_load() {
         GatewayConfig::load_with_test_voice_embedder(&path, stand_in_embedder()).unwrap();
     assert!(adapters.memory_store.is_some());
 
-    // The stand-in removes only the last check; every earlier one still applies. A store
+    // The stand-in replaces only the model load; every earlier check still applies, to both
+    // loaders. A store
     // that holds a signature keeps its key.
     store_a_signature(&database, SPEAKER_KEY);
     let other = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_EMBEDDER_OTHER";
@@ -193,6 +197,10 @@ fn a_test_voice_embedder_lets_the_section_load() {
             .to_string(),
         "speaker identity key does not match the key this memory store was first used with"
     );
+    assert_eq!(
+        GatewayConfig::load(&path).unwrap_err().to_string(),
+        "speaker identity key does not match the key this memory store was first used with"
+    );
     std::fs::write(
         &path,
         config(&database, key_env).replacen("wait_ms = 1000", "wait_ms = 5001", 1),
@@ -202,6 +210,10 @@ fn a_test_voice_embedder_lets_the_section_load() {
         GatewayConfig::load_with_test_voice_embedder(&path, stand_in_embedder())
             .unwrap_err()
             .to_string(),
+        "speaker identity wait_ms must be within 100..=5000"
+    );
+    assert_eq!(
+        GatewayConfig::load(&path).unwrap_err().to_string(),
         "speaker identity wait_ms must be within 100..=5000"
     );
 }

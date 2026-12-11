@@ -21,7 +21,7 @@ use conversation_runtime::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{voice_embedding_model_unavailable, GatewayConfig};
+use crate::config::GatewayConfig;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PeopleCommand {
@@ -220,11 +220,14 @@ pub async fn run_people_command(
             let min_kept_share = settings
                 .file_min_kept_share
                 .ok_or(PeopleCommandError(Failure::NoKeptShare))?;
-            let embedder = embedder.ok_or_else(|| {
-                PeopleCommandError(Failure::Configuration(
-                    voice_embedding_model_unavailable().to_string(),
-                ))
-            })?;
+            // The configured model, read, checked against its digest and loaded, unless a
+            // test supplies its stand-in.
+            let embedder = match embedder {
+                Some(embedder) => embedder,
+                None => settings.load_embedder().map_err(|error| {
+                    PeopleCommandError(Failure::Configuration(error.to_string()))
+                })?,
+            };
             // A name that cannot be stored is refused before the audio is opened, with the
             // report the run itself would give.
             if let FileEnrolmentTarget::NewPerson { display } = &target {

@@ -13,6 +13,7 @@
 mod support;
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -23,14 +24,14 @@ use conversation_memory::{
 use conversation_model_adapters::{
     AdapterError, AdapterFuture, AudioFrame, GenerationLanguageModel, GenerationLanguageRequest,
     GenerationTextDelta, MacOsVoiceSidecar, MacOsVoiceSidecarConfig, PcmFormat, PcmSampleFormat,
-    SidecarTurnAudio, StreamingSpeechRequest, StreamingSpeechSynthesizer, SystemDevice,
-    VoiceIoFactory, VoiceIoSession,
+    SidecarTurnAudio, SpeakerEmbeddingKind, StreamingSpeechRequest, StreamingSpeechSynthesizer,
+    SystemDevice, VoiceIoFactory, VoiceIoSession,
 };
 use conversation_protocol::{PersonId, SessionId, UnixTimestampMillis, MAX_CLIENT_FRAME_BYTES};
 use conversation_runtime::{IdentityPolicy, SpeakerFuture, TextTurnRuntime, VoiceEmbedder};
 use conversation_runtime_gateway::{
     attach_speaker_identity, FrameReader, GatewayConfig, GatewaySession, GatewaySpeakerIdentity,
-    SpeakerIdentitySettings,
+    SpeakerIdentitySettings, VoiceModelSettings,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -372,6 +373,12 @@ impl Gateway {
                     policy: policy(),
                     wait,
                     file_min_kept_share: None,
+                    // Never loaded: the stand-in below is the embedder.
+                    model: VoiceModelSettings {
+                        kind: SpeakerEmbeddingKind::WeSpeaker,
+                        path: PathBuf::from("/nonexistent/speaker-identity-test/voice-model.onnx"),
+                        sha256: [0; 32],
+                    },
                 },
                 embedder: Arc::new(StandInEmbedder {
                     model: model(),
@@ -577,8 +584,7 @@ impl Drop for ScopedScenario {
     }
 }
 
-/// Stands in for the voice embedding model this build does not include: every voice is the
-/// one it was given.
+/// Stands in for the configured voice embedding model: every voice is the one it was given.
 struct StandInEmbedder {
     model: SignatureModel,
     voice: Vec<f32>,

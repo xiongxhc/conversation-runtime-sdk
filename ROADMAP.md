@@ -74,6 +74,9 @@ The first release is not a directory-complete platform. It is one local voice lo
 - First-audible timing, audible-stop p95, representative warm measurements,
   subjective English and Chinese quality, and the 1.2-second
   time-to-useful-audio goal remain unvalidated.
+- Speaker identity is built end to end behind an optional `[speaker_identity]`
+  section, with a voice embedding model the deployer supplies and measures. Its
+  human checks are in `docs/HUMAN-CHECKLIST.md` and are not yet performed.
 
 ## R0 — Toolchain and Feasibility
 

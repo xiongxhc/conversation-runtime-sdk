@@ -18,9 +18,9 @@ use conversation_model_adapters::{
     OpenAiCompatibleStreamingSpeechConfig, OpenAiCompatibleStreamingSpeechSynthesizer,
     OpenAiDiarizationConfig, OpenAiLanguageConfig, OpenAiLanguageModel,
     OpenAiSpeechRecognitionConfig, OpenAiTranscriptionDiarizer, SidecarAsrBackend,
-    SidecarTurnAudio, SpeechSynthesizer, SpeechbrainDiarizationConfig,
-    SpeechbrainTranscriptionDiarizer, StreamingSpeechSynthesizer, SystemDevice,
-    TranscriptionDiarizer, VoiceIoFactory,
+    SidecarTurnAudio, SpeakerEmbeddingEngine, SpeakerEmbeddingKind, SpeakerEmbeddingLoadError,
+    SpeechSynthesizer, SpeechbrainDiarizationConfig, SpeechbrainTranscriptionDiarizer,
+    StreamingSpeechSynthesizer, SystemDevice, TranscriptionDiarizer, VoiceIoFactory,
 };
 use conversation_protocol::{
     ClientComponentDescriptor, ComponentDescriptor, ComponentKind, ConversationMode,
@@ -29,9 +29,10 @@ use conversation_protocol::{
     SilencePolicy, SpeechPace, VoiceResponseMode, MAX_CLIENT_PROVIDER_LABEL_BYTES,
 };
 use conversation_runtime::{
-    ConversationContext, ConversationQualityController, IdentityPolicy, RecordingLimits,
-    RecordingSettings, SilenceAutoStop, VoiceEmbedder, DEFAULT_MAX_RECORDING_BYTES,
-    DEFAULT_MAX_RECORDING_DURATION_MS, DEFAULT_MIN_FREE_DISK_BYTES, DEFAULT_SILENCE_GRACE_MS,
+    ConversationContext, ConversationQualityController, IdentityPolicy, ModelVoiceEmbedder,
+    RecordingLimits, RecordingSettings, SilenceAutoStop, VoiceEmbedder,
+    DEFAULT_MAX_RECORDING_BYTES, DEFAULT_MAX_RECORDING_DURATION_MS, DEFAULT_MIN_FREE_DISK_BYTES,
+    DEFAULT_SILENCE_GRACE_MS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -537,8 +538,8 @@ impl GatewayConfig {
         )
     }
 
-    /// Loads with a stand-in for the voice embedding model this build does not include, so
-    /// a configured `[speaker_identity]` gets past its final check.
+    /// Loads with a stand-in for the configured voice embedding model, whose file is then never
+    /// opened; every other check still applies.
     #[cfg(test)]
     pub(crate) fn load_with_test_voice_embedder(
         path: &Path,
@@ -565,10 +566,9 @@ impl GatewayConfig {
     /// are wired by the runtime, not by this loader.
     pub fn validate(path: &Path) -> Result<RuntimeStatus, GatewayConfigError> {
         let plan = load_toml(path)?.deployment_plan()?;
-        // `validate` never has a voice embedding model, so it refuses the section with the
-        // same final check `load` applies.
-        if plan.speaker_identity.is_some() {
-            return Err(voice_embedding_model_unavailable());
+        // The model is checked as `load` checks it: its digest, its load and one test input.
+        if let Some(settings) = plan.speaker_identity.as_ref() {
+            settings.load_embedder()?;
         }
         Ok(plan.status)
     }
@@ -823,12 +823,16 @@ impl GatewayConfig {
             .and_then(|voice| voice.diarization.as_ref())
             .map(VoiceDiarizationConfig::diarizer)
             .transpose()?;
-        // Last, so a configuration refused here has passed every other rule.
-        let speaker_identity = match (speaker_identity, voice_embedder) {
-            (Some(settings), Some(embedder)) => Some(GatewaySpeakerIdentity { settings, embedder }),
-            (Some(_), None) => return Err(voice_embedding_model_unavailable()),
-            (None, _) => None,
-        };
+        // Last, so a model file is read only for a configuration that passed every other rule.
+        let speaker_identity = speaker_identity
+            .map(|settings| {
+                let embedder = match voice_embedder {
+                    Some(embedder) => embedder,
+                    None => settings.load_embedder()?,
+                };
+                Ok(GatewaySpeakerIdentity { settings, embedder })
+            })
+            .transpose()?;
 
         Ok(GatewayAdapters {
             context,
@@ -2642,6 +2646,12 @@ struct SpeakerIdentityConfig {
     /// The share of a clip's windows `people enrol` must keep; the gateway does not use it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file_min_kept_share: Option<f32>,
+    /// The voice embedding model's kind, one of `SpeakerEmbeddingKind`'s names.
+    model: String,
+    /// The model file, by absolute path.
+    model_path: PathBuf,
+    /// The model file's SHA-256, so a replaced file stops startup.
+    model_sha256: String,
 }
 
 /// The memory store and, when configured, the speaker identity settings the people mode uses.
@@ -2658,6 +2668,45 @@ pub struct SpeakerIdentitySettings {
     pub wait: Duration,
     /// The share of a clip's windows `people enrol` must keep, when configured.
     pub file_min_kept_share: Option<f32>,
+    /// The voice embedding model this deployment names; `load_embedder` reads it.
+    pub model: VoiceModelSettings,
+}
+
+/// The voice embedding model a deployment names. Checked for form only; the file is read by
+/// `SpeakerIdentitySettings::load_embedder`.
+pub struct VoiceModelSettings {
+    pub kind: SpeakerEmbeddingKind,
+    pub path: PathBuf,
+    pub sha256: [u8; 32],
+}
+
+impl SpeakerIdentitySettings {
+    /// The one construction of the embedder: reads the file, checks its digest, loads the model
+    /// and runs it once.
+    pub fn load_embedder(&self) -> Result<Arc<dyn VoiceEmbedder>, GatewayConfigError> {
+        let model = &self.model;
+        let engine = SpeakerEmbeddingEngine::load(model.kind, &model.path, &model.sha256).map_err(
+            |error| {
+                config_error(match error {
+                    SpeakerEmbeddingLoadError::Unreadable => {
+                        "speaker identity model file could not be read"
+                    }
+                    SpeakerEmbeddingLoadError::DigestMismatch => {
+                        "speaker identity model file does not match model_sha256"
+                    }
+                    SpeakerEmbeddingLoadError::NotLoadable => {
+                        "speaker identity model could not be loaded"
+                    }
+                    SpeakerEmbeddingLoadError::NoVector => {
+                        "speaker identity model did not give a voice signature for the test input"
+                    }
+                })
+            },
+        )?;
+        let embedder = ModelVoiceEmbedder::new(engine)
+            .map_err(|_| config_error("speaker identity model could not be loaded"))?;
+        Ok(Arc::new(embedder))
+    }
 }
 
 impl SpeakerIdentityConfig {
@@ -2706,20 +2755,49 @@ impl SpeakerIdentityConfig {
                 "speaker identity file_min_kept_share must be above 0 and at most 1",
             ));
         }
+        let model = self.model_settings()?;
         Ok(SpeakerIdentitySettings {
             key: Arc::new(key),
             policy,
             wait: Duration::from_millis(self.wait_ms),
             file_min_kept_share: self.file_min_kept_share,
+            model,
+        })
+    }
+
+    /// The three model keys, checked for form only: no file is opened here.
+    fn model_settings(&self) -> Result<VoiceModelSettings, GatewayConfigError> {
+        let kind = SpeakerEmbeddingKind::parse(&self.model)
+            .ok_or_else(|| config_error("speaker identity model must be a supported kind"))?;
+        if !self.model_path.is_absolute() {
+            return Err(config_error(
+                "speaker identity model_path must be an absolute path",
+            ));
+        }
+        let sha256 = parse_sha256(&self.model_sha256).ok_or_else(|| {
+            config_error("speaker identity model_sha256 must be 64 hexadecimal characters")
+        })?;
+        Ok(VoiceModelSettings {
+            kind,
+            path: self.model_path.clone(),
+            sha256,
         })
     }
 }
 
-/// The final `[speaker_identity]` check, which a later build removes by supplying the model.
-pub(crate) fn voice_embedding_model_unavailable() -> GatewayConfigError {
-    config_error(
-        "speaker identity needs a voice embedding model, which this build does not include",
-    )
+/// 64 hexadecimal characters, either case, as 32 bytes.
+fn parse_sha256(text: &str) -> Option<[u8; 32]> {
+    let text = text.as_bytes();
+    if text.len() != 64 {
+        return None;
+    }
+    let mut digest = [0_u8; 32];
+    for (byte, pair) in digest.iter_mut().zip(text.chunks_exact(2)) {
+        let high = char::from(pair[0]).to_digit(16)?;
+        let low = char::from(pair[1]).to_digit(16)?;
+        *byte = u8::try_from(high * 16 + low).ok()?;
+    }
+    Some(digest)
 }
 
 /// Everything decided from the configuration file before any adapter exists.

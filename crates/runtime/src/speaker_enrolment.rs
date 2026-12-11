@@ -60,10 +60,14 @@ pub enum EnrolmentRefusal {
     InvalidName,
     NameTaken,
     UnknownPerson,
-    MatureWithoutCurrentModel,
+    /// A mature person with no voice from the current model, and a clip whose kept speech is
+    /// under `maturity_speech_ms`.
+    ShortOfMaturity,
     MatchesAnotherPerson(PersonId),
     NotOneVoice,
-    DoesNotMatchTarget { closest: Option<PersonId> },
+    DoesNotMatchTarget {
+        closest: Option<PersonId>,
+    },
     NoRoom,
     PeopleLimit,
     StoreChanged,
@@ -77,7 +81,7 @@ impl EnrolmentRefusal {
             Self::InvalidName => "invalid-name",
             Self::NameTaken => "name-taken",
             Self::UnknownPerson => "unknown-person",
-            Self::MatureWithoutCurrentModel => "mature-without-current-model",
+            Self::ShortOfMaturity => "short-of-maturity",
             Self::MatchesAnotherPerson(_) => "matches-another-person",
             Self::NotOneVoice => "not-one-voice",
             Self::DoesNotMatchTarget { .. } => "does-not-match-target",
@@ -480,9 +484,10 @@ impl FileEnrolment {
         let trusted = owner || maturity == PersonMaturity::Mature;
         let existing_maturity = person.map(|_| maturity);
 
-        // 3. What the store holds. The count is read before the signatures: a sample added
-        // between the two reads is then judged against but not counted, so the write sees a
-        // changed count and refuses, rather than storing against a voice the rules never saw.
+        // 3. What the store holds. The count, of every model, is read before the signatures:
+        // a sample added between the two reads is then judged against but not counted, so the
+        // write sees a changed count and refuses, rather than storing against a voice the
+        // rules never saw.
         let held = match person {
             None => 0,
             Some(person) => self
@@ -496,20 +501,21 @@ impl FileEnrolment {
         let signatures = self.store.signatures(&self.key, model)?;
         let directory =
             VoiceDirectory::new(&signatures).map_err(SpeakerIdentityError::Configuration)?;
+        let held_of_model = person.map_or(0, |person| {
+            signatures
+                .iter()
+                .filter(|sample| sample.person() == person)
+                .count()
+        });
+        // A target with no sample from the current model, a mature person or the owner
+        // included, has no voice: after a change of model they are enrolled again as such.
         let voice = match person {
-            Some(person) if signatures.iter().any(|sample| sample.person() == person) => {
+            Some(person) if held_of_model > 0 => {
                 if trusted {
                     TargetVoice::Trusted(person)
                 } else {
                     TargetVoice::Provisional(person)
                 }
-            }
-            Some(person) if !owner && maturity == PersonMaturity::Mature => {
-                return Ok(FileEnrolmentReport::refused(
-                    Some(person),
-                    existing_maturity,
-                    EnrolmentRefusal::MatureWithoutCurrentModel,
-                ));
             }
             _ => TargetVoice::None,
         };
@@ -525,8 +531,8 @@ impl FileEnrolment {
         )
         .await?;
 
-        // 5. Room. Samples of every model count toward the per-person limit.
-        let free = MAX_SIGNATURES_PER_PERSON.saturating_sub(held);
+        // 5. Room. The per-person limit bounds the samples of one model.
+        let free = MAX_SIGNATURES_PER_PERSON.saturating_sub(held_of_model);
         let cap = self.policy.refinement_cap;
         let room = match voice {
             TargetVoice::Trusted(person) => EnrolmentRoom {
@@ -569,12 +575,21 @@ impl FileEnrolment {
             return Ok(refused(EnrolmentRefusal::MatchesAnotherPerson(resembled)));
         }
 
-        // 7. Maturity. The owner is never marked mature.
+        // 7. Maturity. The owner is never marked mature, and a mature person is never made
+        // provisional: one with no voice from the current model is enrolled again only from
+        // a clip whose kept speech reaches maturity on its own.
         let kept_speech_ms: u64 = decision
             .kept
             .iter()
             .map(|kept| u64::from(windows[kept.index].speech_ms))
             .sum();
+        let enrolled_again = person.is_some() && !owner && voice == TargetVoice::None;
+        if enrolled_again
+            && maturity == PersonMaturity::Mature
+            && kept_speech_ms < u64::from(self.policy.maturity_speech_ms)
+        {
+            return Ok(refused(EnrolmentRefusal::ShortOfMaturity));
+        }
         let stored_speech_ms = person.map_or(0, |person| directory.speech_ms(person));
         let mark_mature = !trusted
             && stored_speech_ms + kept_speech_ms >= u64::from(self.policy.maturity_speech_ms);
@@ -633,7 +648,9 @@ impl FileEnrolment {
             subject,
             samples,
             mark_mature,
-            mark_for_review: false,
+            // A person with no voice from the current model whose clip also sounds like
+            // someone known. A new person carries the same flag in `NewPerson`.
+            mark_for_review: enrolled_again && decision.resembles.is_some(),
         };
         match self.store.apply_enrolment(&self.key, batch) {
             Ok(stored) => {

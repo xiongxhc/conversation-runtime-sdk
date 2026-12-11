@@ -87,14 +87,16 @@ The reasons:
   character, or is too long to store.
 - `name-taken`: a known person already has that name.
 - `unknown-person`: no person has that identifier.
-- `mature-without-current-model`: the person is mature but holds no sample from
-  the current embedding model.
+- `short-of-maturity`: the person is mature, holds no sample from the current
+  embedding model, and the speech the run would keep is under
+  `maturity_speech_ms`.
 - `matches-another-person`: the clip is confidently another known person, or,
   for the owner, resembles one.
 - `not-one-voice`: too few of the clip's windows match its most typical window.
 - `does-not-match-target`: too few windows match the voice the target already
   has.
-- `no-room`: the person has no room left for another sample.
+- `no-room`: the person has no room left for another sample of the current
+  embedding model.
 - `people-limit`: the store holds as many people as it can.
 - `store-changed`: the target changed in the store during the run; run the
   command again.
@@ -137,8 +139,9 @@ conversation applies. `--name` creates a new person with that name. `--person`
 adds to a person who already exists, and `--person 1` is the owner, who follows
 the owner's rules either way. `--owner` names the owner.
 
-A clip for a new person that resembles someone already known, short of a
-confident match, is stored, and the new person is marked for review. For the
+A clip for a new person, or for a person with no sample from the current
+embedding model, that resembles someone already known, short of a confident
+match, is stored, and the person is marked for review. For the
 owner, before the owner has a voice, such a clip is refused as
 `matches-another-person` and stores nothing: the owner cannot be marked for
 review, and an owner enrolment cannot yet be undone. Once the owner has a voice,
@@ -165,3 +168,20 @@ A build without a voice embedding model refuses `enrol` with the configuration
 error `speaker identity needs a voice embedding model, which this build does not
 include`; `list` and `delete` still work. A store this command has opened is
 upgraded, and a build older than this one refuses it.
+
+## After a change of model
+
+Every voice sample is bound to the embedding model file it came from. After a
+deployment replaces its model file, nobody has a voice under the new one, and
+everyone is someone new until enrolled again with `--person` or `--owner`, one
+run each. Each person's id, names, memories and maturity are kept.
+
+- A person with no sample from the current model is enrolled under the rules
+  for a person with no voice: the clip must be one voice and must not
+  confidently match anyone else.
+- A mature person stays mature. Their run is refused as `short-of-maturity`
+  unless the speech it keeps reaches `maturity_speech_ms` on its own.
+- The new voice is not compared with the person's voice under the old model, so
+  a clip of the wrong person is undone only by deleting the person.
+- The counts `list` prints include samples of every model. The limit of 64
+  samples a person can hold applies to the samples of one model.

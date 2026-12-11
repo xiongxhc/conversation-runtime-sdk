@@ -143,7 +143,7 @@ grid confident_score=<v> margin=<v> split=<s> items=<n> ... left_out_unknown=<n>
   `[[enrol]]` entries. The first stored run of a label creates a person; later entries of
   that label enrol to that person. The fields are the run's report as `people enrol`
   prints it; `reason` is the refusal code `people enrol` prints (`no-speech`,
-  `invalid-name`, `name-taken`, `unknown-person`, `mature-without-current-model`,
+  `invalid-name`, `name-taken`, `unknown-person`, `short-of-maturity`,
   `matches-another-person`, `not-one-voice`, `does-not-match-target`, `no-room`,
   `people-limit`, `store-changed`).
 - `item`: one line per item in manifest order, scored against everyone in the store.

@@ -10,14 +10,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use conversation_memory::{
-    EnrolmentBatch, MemoryStoreError, MemoryStoreErrorKind, MemoryStoreResult, NewPerson,
-    PeopleStore, Person, PersonMaturity, PersonName, SignatureId, SignatureKey, SignatureModel,
-    SignatureRole, SignatureSource, SignatureSourceCounts, SqliteMemoryStore, VoiceSignature,
-    VoiceSignatureDraft,
+    EnrolmentBatch, MemoryStore, MemoryStoreError, MemoryStoreErrorKind, MemoryStoreResult,
+    NewPerson, PeopleStore, Person, PersonMaturity, PersonName, SignatureId, SignatureKey,
+    SignatureModel, SignatureRole, SignatureSource, SignatureSourceCounts, SqliteMemoryStore,
+    VoiceSignature, VoiceSignatureDraft,
 };
 use conversation_memory::{EnrolmentRunId, MAX_NAMES_PER_PERSON, MAX_SIGNATURES_PER_PERSON};
 use conversation_protocol::{
-    PersonId, RuntimeError, RuntimeErrorKind, RuntimeStage, SessionId, UnixTimestampMillis,
+    MemoryConfidence, MemoryDraft, MemoryId, MemoryKind, MemoryProvenance, MemoryProvenanceKind,
+    MemoryRetention, PersonId, RuntimeError, RuntimeErrorKind, RuntimeStage, SessionId,
+    UnixTimestampMillis,
 };
 use conversation_runtime::{embed_speech_windows, enrolment_name, speech_windows, WindowVoice};
 use conversation_runtime::{
@@ -655,8 +657,71 @@ async fn an_unknown_person_is_refused() {
     assert_eq!(fixture.snapshot(), before);
 }
 
+/// A memory about `person`, stored as any memory is.
+fn remember(fixture: &Fixture, person: PersonId) -> MemoryId {
+    fixture
+        .store
+        .create(
+            MemoryDraft::new(
+                MemoryKind::Semantic,
+                "likes tea",
+                MemoryProvenance::new(
+                    MemoryProvenanceKind::UserProvided,
+                    "settings",
+                    at(),
+                    "local-user",
+                    None::<String>,
+                )
+                .unwrap(),
+                MemoryConfidence::new(800).unwrap(),
+                at(),
+                MemoryRetention::UntilDeleted,
+            )
+            .unwrap()
+            .with_subject(person),
+        )
+        .unwrap()
+        .id()
+}
+
+fn subject_of(fixture: &Fixture, memory: MemoryId) -> PersonId {
+    fixture.store.inspect(memory, at()).unwrap().subject()
+}
+
+/// The person's samples of `other_model()`.
+fn other_model_samples(fixture: &Fixture, person: PersonId) -> Vec<VoiceSignature> {
+    fixture
+        .store
+        .signatures(&fixture.key, &other_model())
+        .unwrap()
+        .into_iter()
+        .filter(|signature| signature.person() == person)
+        .collect()
+}
+
 #[tokio::test]
-async fn a_mature_person_with_no_sample_from_this_model_is_refused() {
+async fn a_mature_person_with_no_voice_from_this_model_is_enrolled_again_and_stays_mature() {
+    let fixture = Fixture::new();
+    let jack = fixture.person("Jack", JACK, other_model(), true);
+    let memory = remember(&fixture, jack);
+    let person_before = fixture.store.person(jack).unwrap();
+    let old_samples = other_model_samples(&fixture, jack);
+
+    // Three 5 s windows reach the policy's 15 s of maturity.
+    let report = fixture
+        .run(FileEnrolmentTarget::Person(jack), clip(&[JACK; 3]))
+        .await;
+
+    assert_eq!(report, stored(jack, 3, PersonMaturity::Mature));
+    assert_eq!(fixture.roles(jack), [Anchor, Enrolment, Enrolment]);
+    assert_eq!(fixture.store.person(jack).unwrap(), person_before);
+    assert_eq!(fixture.maturity(jack), PersonMaturity::Mature);
+    assert_eq!(other_model_samples(&fixture, jack), old_samples);
+    assert_eq!(subject_of(&fixture, memory), jack);
+}
+
+#[tokio::test]
+async fn a_clip_short_of_maturity_is_refused_for_a_mature_person_with_no_voice() {
     let fixture = Fixture::new();
     let jack = fixture.person("Jack", JACK, other_model(), true);
     let before = fixture.snapshot();
@@ -668,12 +733,115 @@ async fn a_mature_person_with_no_sample_from_this_model_is_refused() {
     assert_eq!(
         report,
         FileEnrolmentReport {
+            windows: 2,
             maturity: Some(PersonMaturity::Mature),
-            ..refused_before_audio(Some(jack), EnrolmentRefusal::MatureWithoutCurrentModel)
+            ..refused_before_audio(Some(jack), EnrolmentRefusal::ShortOfMaturity)
         }
     );
-    assert_eq!(fixture.calls(), 0);
     assert_eq!(fixture.snapshot(), before);
+    assert_eq!(fixture.maturity(jack), PersonMaturity::Mature);
+}
+
+#[tokio::test]
+async fn the_owner_with_no_voice_from_this_model_is_enrolled_again() {
+    for target in [
+        FileEnrolmentTarget::Owner,
+        FileEnrolmentTarget::Person(PersonId::OWNER),
+    ] {
+        let fixture = Fixture::new();
+        fixture.add(PersonId::OWNER, Anchor, CHRIS, other_model());
+        fixture.add(PersonId::OWNER, Enrolment, CHRIS, other_model());
+        let memory = remember(&fixture, PersonId::OWNER);
+
+        // Short of maturity: the owner's rule is not a mature person's.
+        let report = fixture.run(target.clone(), clip(&[CHRIS; 2])).await;
+
+        assert_eq!(
+            report,
+            stored(PersonId::OWNER, 2, PersonMaturity::Provisional),
+            "{target:?}"
+        );
+        assert_eq!(
+            fixture.roles(PersonId::OWNER),
+            [Anchor, Enrolment],
+            "{target:?}"
+        );
+        assert_eq!(
+            fixture.maturity(PersonId::OWNER),
+            PersonMaturity::Provisional,
+            "{target:?}"
+        );
+        assert_eq!(
+            other_model_samples(&fixture, PersonId::OWNER).len(),
+            2,
+            "{target:?}"
+        );
+        assert_eq!(subject_of(&fixture, memory), PersonId::OWNER, "{target:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_person_enrolled_again_from_a_clip_resembling_someone_is_marked_for_review() {
+    for mature in [true, false] {
+        let fixture = Fixture::new();
+        let chris = fixture.mature("Chris", CHRIS);
+        let jack = fixture.person("Jack", JACK, other_model(), mature);
+
+        // Three windows reach maturity, so a provisional person matures as well.
+        let report = fixture
+            .run(FileEnrolmentTarget::Person(jack), clip(&[LIKE_CHRIS; 3]))
+            .await;
+
+        assert_eq!(
+            report,
+            FileEnrolmentReport {
+                resembles: Some(chris),
+                ..stored(jack, 3, PersonMaturity::Mature)
+            },
+            "mature {mature}"
+        );
+        assert!(
+            fixture.store.person(jack).unwrap().needs_review(),
+            "mature {mature}"
+        );
+        assert!(!fixture.store.person(chris).unwrap().needs_review());
+    }
+}
+
+#[tokio::test]
+async fn a_person_enrolled_again_from_a_clip_resembling_nobody_is_not_marked_for_review() {
+    let fixture = Fixture::new();
+    fixture.mature("Chris", CHRIS);
+    let jack = fixture.person("Jack", JACK, other_model(), true);
+
+    let report = fixture
+        .run(FileEnrolmentTarget::Person(jack), clip(&[JACK; 3]))
+        .await;
+
+    assert_eq!(report.outcome, FileEnrolmentOutcome::Stored);
+    assert_eq!(report.resembles, None);
+    assert!(!fixture.store.person(jack).unwrap().needs_review());
+}
+
+#[tokio::test]
+async fn room_counts_only_samples_of_the_current_model() {
+    let fixture = Fixture::new();
+    let jack = fixture.person("Jack", JACK, other_model(), false);
+    for _ in 2..MAX_SIGNATURES_PER_PERSON {
+        fixture.add(jack, Enrolment, JACK, other_model());
+    }
+    assert_eq!(
+        other_model_samples(&fixture, jack).len(),
+        MAX_SIGNATURES_PER_PERSON
+    );
+
+    let report = fixture
+        .run(FileEnrolmentTarget::Person(jack), clip(&[JACK; 2]))
+        .await;
+
+    assert_eq!(report, stored(jack, 2, PersonMaturity::Provisional));
+    assert_eq!(report.kept, 2);
+    assert_eq!(fixture.roles(jack), [Anchor, Enrolment]);
 }
 
 #[tokio::test]

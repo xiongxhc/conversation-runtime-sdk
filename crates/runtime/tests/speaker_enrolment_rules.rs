@@ -938,10 +938,7 @@ fn every_refusal_has_its_report_code() {
         (EnrolmentRefusal::InvalidName, "invalid-name"),
         (EnrolmentRefusal::NameTaken, "name-taken"),
         (EnrolmentRefusal::UnknownPerson, "unknown-person"),
-        (
-            EnrolmentRefusal::MatureWithoutCurrentModel,
-            "mature-without-current-model",
-        ),
+        (EnrolmentRefusal::ShortOfMaturity, "short-of-maturity"),
         (
             EnrolmentRefusal::MatchesAnotherPerson(person),
             "matches-another-person",

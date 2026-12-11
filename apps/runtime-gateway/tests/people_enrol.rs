@@ -341,6 +341,51 @@ async fn a_two_voice_clip_is_refused_with_its_reason_and_exit_failure() {
 }
 
 #[tokio::test]
+async fn a_mature_person_enrolled_again_short_of_maturity_is_refused_with_its_reason() {
+    let fixture = Fixture::new("SHORT_OF_MATURITY");
+    fixture.chris().await;
+    let listed = fixture.list().await;
+    // The deployment's model file changes: Chris has no voice under the new one.
+    let replaced: Arc<dyn VoiceEmbedder> = Arc::new(TableEmbedder {
+        model: SignatureModel::new("ecapa", "2").unwrap(),
+        calls: AtomicUsize::new(0),
+    });
+    let clip = fixture.clip("chris-again.wav", &[CHRIS; 2]);
+
+    let mut output = Vec::new();
+    let result = run_people_command(
+        &fixture.config,
+        PeopleCommand::Enrol {
+            target: FileEnrolmentTarget::Person(PersonId::new(2).unwrap()),
+            audio: clip,
+            check: false,
+        },
+        Some(replaced),
+        &mut output,
+    )
+    .await
+    .map_err(|error| error.to_string());
+
+    assert_eq!(result.unwrap_err(), REFUSED);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        report(&[
+            "outcome\trefused",
+            "reason\tshort-of-maturity",
+            "person\t2\tChris",
+            "windows\t2",
+            "kept\t0",
+            "not-matching\t0",
+            "over-limit\t0",
+            "dropped-ms\t0",
+            "stored-speech-ms\t0",
+            "maturity\tmature",
+        ])
+    );
+    assert_eq!(fixture.list().await, listed);
+}
+
+#[tokio::test]
 async fn a_clip_of_another_person_names_them_in_the_report() {
     let fixture = Fixture::new("ANOTHER_PERSON");
     fixture.chris().await;

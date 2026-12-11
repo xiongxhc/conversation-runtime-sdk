@@ -590,8 +590,11 @@ dependencies = [
 name = "conversation-speaker-probe"
 version = "0.1.0"
 dependencies = [
+ "conversation-memory",
  "conversation-model-adapters",
+ "conversation-protocol",
  "conversation-runtime",
+ "ring",
  "serde",
  "tempfile",
  "tokio",

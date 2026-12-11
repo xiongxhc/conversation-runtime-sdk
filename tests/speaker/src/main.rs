@@ -1,15 +1,18 @@
-//! Measures a voice embedding model with the runtime's own speech cutter and enrolment rule.
+//! Measures a voice embedding model with the runtime's own speech cutter, file enrolment,
+//! matcher and classifier.
 //!
 //! Output is numbers and fixed words only. No name, path, signature or sample is printed, on
 //! either stream, in success or in failure, and nothing is logged.
 
 mod manifest;
 mod measure;
+mod score;
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::Arc;
 use std::time::Instant;
 
 use conversation_model_adapters::{
@@ -17,7 +20,8 @@ use conversation_model_adapters::{
 };
 use conversation_runtime::ModelVoiceEmbedder;
 
-use manifest::Manifest;
+use manifest::{valid_tag, Manifest};
+use score::{CachedEmbedder, Grid, ScoreRequest, Values};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Failure {
@@ -32,6 +36,7 @@ pub enum Failure {
     ModelNotLoadable,
     ModelNoVector,
     Measurement,
+    Values,
 }
 
 impl Failure {
@@ -48,11 +53,14 @@ impl Failure {
             Self::ModelNotLoadable => "the model could not be loaded",
             Self::ModelNoVector => "the model did not give a voice signature for the test input",
             Self::Measurement => "the measurement could not be completed",
+            Self::Values => "the values file is not valid",
         }
     }
 }
 
+/// Removes the probe's temporary store first, so no path out of the probe leaves it behind.
 fn fail(failure: Failure) -> ! {
+    score::remove_temporary();
     eprintln!("speaker probe failed: {}", failure.sentence());
     process::exit(1);
 }
@@ -62,6 +70,7 @@ fn main() {
     std::panic::set_hook(Box::new(|_| fail(Failure::Measurement)));
     match run(std::env::args().skip(1).collect()) {
         Ok(output) => {
+            score::remove_temporary();
             let mut stdout = std::io::stdout().lock();
             if stdout
                 .write_all(output.as_bytes())
@@ -84,6 +93,14 @@ enum Command {
         min_sample_ms: u32,
         anchor_scores: Vec<f32>,
     },
+    Score {
+        manifest: PathBuf,
+        values: PathBuf,
+        request: ScoreRequest,
+    },
+    Anchors {
+        manifest: PathBuf,
+    },
 }
 
 struct Model {
@@ -95,7 +112,20 @@ struct Model {
 const MODEL_FLAGS: [&str; 3] = ["--model-kind", "--model-path", "--model-sha256"];
 const TIMING_FLAGS: [&str; 1] = ["--runs"];
 const WINDOWS_FLAGS: [&str; 3] = ["--manifest", "--min-sample-ms", "--anchor-scores"];
+const SCORE_FLAGS: [&str; 6] = [
+    "--manifest",
+    "--values",
+    "--enrol-set",
+    "--leave-one-out",
+    "--confident-scores",
+    "--margins",
+];
+const ANCHORS_FLAGS: [&str; 1] = ["--manifest"];
+/// Flags that take no value.
+const SWITCHES: [&str; 1] = ["--leave-one-out"];
 const DEFAULT_RUNS: u32 = 20;
+/// The most values one grid axis takes: every hundredth from 0 to 1.
+const MAX_GRID_VALUES: usize = 101;
 
 /// Nothing is printed until every step has succeeded, so a failure leaves stdout empty.
 fn run(arguments: Vec<String>) -> Result<String, Failure> {
@@ -131,8 +161,7 @@ fn run(arguments: Vec<String>) -> Result<String, Failure> {
             min_sample_ms,
             anchor_scores,
         } => {
-            let text = std::fs::read_to_string(manifest).map_err(|_| Failure::Manifest)?;
-            let manifest = Manifest::parse(&text)?;
+            let manifest = read_manifest(&manifest)?;
             if manifest.clips.is_empty() {
                 return Err(Failure::Manifest);
             }
@@ -143,7 +172,27 @@ fn run(arguments: Vec<String>) -> Result<String, Failure> {
                 &anchor_scores,
             ))
         }
+        Command::Score {
+            manifest,
+            values,
+            request,
+        } => {
+            let manifest = read_manifest(&manifest)?;
+            let text = std::fs::read_to_string(values).map_err(|_| Failure::Values)?;
+            let values = Values::parse(&text)?;
+            let embedder = Arc::new(CachedEmbedder::new(embedder));
+            runtime.block_on(score::score(embedder, &manifest, &values, &request))
+        }
+        Command::Anchors { manifest } => {
+            let manifest = read_manifest(&manifest)?;
+            runtime.block_on(score::anchors(&CachedEmbedder::new(embedder), &manifest))
+        }
     }
+}
+
+fn read_manifest(path: &Path) -> Result<Manifest, Failure> {
+    let text = std::fs::read_to_string(path).map_err(|_| Failure::Manifest)?;
+    Manifest::parse(&text)
 }
 
 fn parse_arguments(arguments: Vec<String>) -> Result<(Model, Command), Failure> {
@@ -152,12 +201,18 @@ fn parse_arguments(arguments: Vec<String>) -> Result<(Model, Command), Failure> 
     let command_flags: &[&str] = match command.as_str() {
         "timing" => &TIMING_FLAGS,
         "windows" => &WINDOWS_FLAGS,
+        "score" => &SCORE_FLAGS,
+        "anchors" => &ANCHORS_FLAGS,
         _ => return Err(Failure::Arguments),
     };
     let mut flags = BTreeMap::new();
     while let Some(flag) = arguments.next() {
         let known = MODEL_FLAGS.contains(&flag.as_str()) || command_flags.contains(&flag.as_str());
-        let value = arguments.next().ok_or(Failure::Arguments)?;
+        let value = if SWITCHES.contains(&flag.as_str()) {
+            String::new()
+        } else {
+            arguments.next().ok_or(Failure::Arguments)?
+        };
         if !known || flags.insert(flag, value).is_some() {
             return Err(Failure::Arguments);
         }
@@ -167,25 +222,70 @@ fn parse_arguments(arguments: Vec<String>) -> Result<(Model, Command), Failure> 
     let kind = SpeakerEmbeddingKind::parse(&take("--model-kind")?).ok_or(Failure::Arguments)?;
     let path = absolute(take("--model-path")?)?;
     let sha256 = sha256(&take("--model-sha256")?)?;
-    let command = if command == "timing" {
-        let runs = match flags.remove("--runs") {
-            Some(runs) => runs.parse().map_err(|_| Failure::Arguments)?,
-            None => DEFAULT_RUNS,
-        };
-        if runs == 0 {
-            return Err(Failure::Arguments);
-        }
-        Command::Timing { runs }
-    } else {
-        Command::Windows {
+    let command = match command.as_str() {
+        "timing" => timing(&mut flags)?,
+        "windows" => Command::Windows {
             manifest: absolute(take("--manifest")?)?,
             min_sample_ms: take("--min-sample-ms")?
                 .parse()
                 .map_err(|_| Failure::Arguments)?,
             anchor_scores: scores(&take("--anchor-scores")?)?,
+        },
+        "score" => {
+            let manifest = absolute(take("--manifest")?)?;
+            let values = absolute(take("--values")?)?;
+            let enrol_set = flags
+                .remove("--enrol-set")
+                .unwrap_or_else(|| "main".to_owned());
+            let grid = match (
+                flags.remove("--confident-scores"),
+                flags.remove("--margins"),
+            ) {
+                (None, None) => None,
+                (Some(confident_scores), Some(margins)) => Some(Grid {
+                    confident_scores: grid_axis(&confident_scores)?,
+                    margins: grid_axis(&margins)?,
+                }),
+                _ => return Err(Failure::Arguments),
+            };
+            if !valid_tag(&enrol_set) {
+                return Err(Failure::Arguments);
+            }
+            Command::Score {
+                manifest,
+                values,
+                request: ScoreRequest {
+                    enrol_set,
+                    leave_one_out: flags.remove("--leave-one-out").is_some(),
+                    grid,
+                },
+            }
         }
+        _ => Command::Anchors {
+            manifest: absolute(take("--manifest")?)?,
+        },
     };
     Ok((Model { kind, path, sha256 }, command))
+}
+
+fn timing(flags: &mut BTreeMap<String, String>) -> Result<Command, Failure> {
+    let runs = match flags.remove("--runs") {
+        Some(runs) => runs.parse().map_err(|_| Failure::Arguments)?,
+        None => DEFAULT_RUNS,
+    };
+    if runs == 0 {
+        return Err(Failure::Arguments);
+    }
+    Ok(Command::Timing { runs })
+}
+
+/// One axis of the score grid: at most `MAX_GRID_VALUES` scores.
+fn grid_axis(list: &str) -> Result<Vec<f32>, Failure> {
+    let values = scores(list)?;
+    if values.len() > MAX_GRID_VALUES {
+        return Err(Failure::Arguments);
+    }
+    Ok(values)
 }
 
 fn absolute(path: String) -> Result<PathBuf, Failure> {

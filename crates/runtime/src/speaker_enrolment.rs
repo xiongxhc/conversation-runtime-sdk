@@ -69,6 +69,25 @@ pub enum EnrolmentRefusal {
     StoreChanged,
 }
 
+impl EnrolmentRefusal {
+    /// The fixed word a report prints for the refusal.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::NoSpeech => "no-speech",
+            Self::InvalidName => "invalid-name",
+            Self::NameTaken => "name-taken",
+            Self::UnknownPerson => "unknown-person",
+            Self::MatureWithoutCurrentModel => "mature-without-current-model",
+            Self::MatchesAnotherPerson(_) => "matches-another-person",
+            Self::NotOneVoice => "not-one-voice",
+            Self::DoesNotMatchTarget { .. } => "does-not-match-target",
+            Self::NoRoom => "no-room",
+            Self::PeopleLimit => "people-limit",
+            Self::StoreChanged => "store-changed",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileEnrolmentDecision {
     /// In storing order; the anchor first when there is one.

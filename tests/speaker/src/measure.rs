@@ -6,19 +6,85 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::time::Instant;
 
-use conversation_model_adapters::{synthetic_voice, wav_pcm16_mono};
+use conversation_model_adapters::{resample_24k_to_16k, synthetic_voice, wav_pcm16_mono};
 use conversation_runtime::{
     decide_file_enrolment, embed_speech_windows, speech_windows, EnrolmentRoom, IdentityPolicy,
     ModelVoiceEmbedder, TargetVoice, VoiceDirectory, VoiceEmbedder,
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::manifest::Manifest;
+use crate::manifest::{Item, Manifest};
 use crate::Failure;
 
 const TIMING_SAMPLES: usize = 160_000;
 const WINDOWS_RATE_HZ: u32 = 16_000;
-const SAMPLES_PER_MS: usize = 16;
+pub const SAMPLES_PER_MS: usize = 16;
+/// An item is scored on its last 10 s at 16 kHz.
+const ITEM_SAMPLES: usize = 160_000;
+
+/// The manifest's audio files, each read once and checked against its declared rate.
+#[derive(Default)]
+pub struct AudioFiles {
+    decoded: HashMap<u64, Vec<i16>>,
+}
+
+impl AudioFiles {
+    /// `[start, end)` of a file and the file's rate. The file is checked against its declared
+    /// rate, then the 16 kHz rule when `only_16k`, then the range.
+    fn pcm(
+        &mut self,
+        manifest: &Manifest,
+        id: u64,
+        (start, end): (usize, usize),
+        only_16k: bool,
+    ) -> Result<(&[i16], u32), Failure> {
+        let audio = &manifest.audio[&id];
+        let file = match self.decoded.entry(id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let bytes = std::fs::read(&audio.path).map_err(|_| Failure::AudioUnreadable)?;
+                entry.insert(
+                    wav_pcm16_mono(&bytes, audio.rate_hz).map_err(|_| Failure::AudioFormat)?,
+                )
+            }
+        };
+        if only_16k && audio.rate_hz != WINDOWS_RATE_HZ {
+            return Err(Failure::Not16k);
+        }
+        let pcm = file.get(start..end).ok_or(Failure::Range)?;
+        Ok((pcm, audio.rate_hz))
+    }
+
+    /// `[start, end)` of a 16 kHz file, within -1 through 1.
+    pub fn range_16k(
+        &mut self,
+        manifest: &Manifest,
+        id: u64,
+        range: (usize, usize),
+    ) -> Result<Vec<f32>, Failure> {
+        let (pcm, _) = self.pcm(manifest, id, range, true)?;
+        Ok(pcm
+            .iter()
+            .map(|&sample| f32::from(sample) / 32_768.0)
+            .collect())
+    }
+
+    /// An item's samples: its range, taken to 16 kHz by the runtime's resampler when the file
+    /// is 24 kHz, then its last 10 s.
+    pub fn item(&mut self, manifest: &Manifest, item: &Item) -> Result<Vec<f32>, Failure> {
+        let (pcm, rate_hz) = self.pcm(manifest, item.audio, (item.start, item.end), false)?;
+        let mut samples = if rate_hz == WINDOWS_RATE_HZ {
+            pcm.iter()
+                .map(|&sample| f32::from(sample) / 32_768.0)
+                .collect()
+        } else {
+            resample_24k_to_16k(pcm)
+        };
+        let excess = samples.len().saturating_sub(ITEM_SAMPLES);
+        samples.drain(..excess);
+        Ok(samples)
+    }
+}
 
 /// `runs` embeddings of one 10 s generated signal, timed one by one.
 pub async fn timing(embedder: &ModelVoiceEmbedder, runs: u32) -> Result<String, Failure> {
@@ -56,28 +122,10 @@ pub async fn windows(
     anchor_scores: &[f32],
 ) -> Result<String, Failure> {
     let directory = VoiceDirectory::new(&[]).map_err(|_| Failure::Measurement)?;
-    let mut decoded: HashMap<u64, Vec<i16>> = HashMap::new();
+    let mut files = AudioFiles::default();
     let mut output = String::new();
     for (index, clip) in manifest.clips.iter().enumerate() {
-        let audio = &manifest.audio[&clip.audio];
-        // The file is checked against its declared rate before the rate is judged.
-        let file = match decoded.entry(audio.id) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let bytes = std::fs::read(&audio.path).map_err(|_| Failure::AudioUnreadable)?;
-                entry.insert(
-                    wav_pcm16_mono(&bytes, audio.rate_hz).map_err(|_| Failure::AudioFormat)?,
-                )
-            }
-        };
-        if audio.rate_hz != WINDOWS_RATE_HZ {
-            return Err(Failure::Not16k);
-        }
-        let pcm = file.get(clip.start..clip.end).ok_or(Failure::Range)?;
-        let samples: Vec<f32> = pcm
-            .iter()
-            .map(|&sample| f32::from(sample) / 32_768.0)
-            .collect();
+        let samples = files.range_16k(manifest, clip.audio, (clip.start, clip.end))?;
 
         let cut = speech_windows(&samples, min_sample_ms);
         let speech_ms: u64 = cut

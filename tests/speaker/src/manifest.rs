@@ -1,10 +1,10 @@
-//! The manifest a deployer writes: audio files by integer id and the clips cut from them.
-//! It holds no name. Unknown keys are refused.
+//! The manifest a deployer writes: audio files by integer id, the clips cut from them, the
+//! enrolment runs and the items to score. People are integer labels; it holds no name.
+//! Unknown keys are refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use serde::de::IgnoredAny;
 use serde::Deserialize;
 
 use crate::Failure;
@@ -16,11 +16,10 @@ struct ManifestFile {
     audio: Vec<Audio>,
     #[serde(default)]
     clip: Vec<Clip>,
-    /// Read by a later measurement; accepted and ignored here.
-    #[serde(default, rename = "enrol")]
-    _enrol: Option<IgnoredAny>,
-    #[serde(default, rename = "item")]
-    _item: Option<IgnoredAny>,
+    #[serde(default)]
+    enrol: Vec<Enrol>,
+    #[serde(default)]
+    item: Vec<Item>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -41,10 +40,61 @@ pub struct Clip {
     pub tag: String,
 }
 
+/// One `people enrol` run: `[start, end)` of a 16 kHz file, for the person labelled `label`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Enrol {
+    pub label: u32,
+    pub audio: u64,
+    pub start: usize,
+    pub end: usize,
+    #[serde(default = "main_tag")]
+    pub set: String,
+}
+
+/// One utterance to score: `[start, end)` of a 16 or 24 kHz file, spoken by `label`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Item {
+    pub label: u32,
+    pub audio: u64,
+    pub start: usize,
+    pub end: usize,
+    pub split: Split,
+    pub condition: String,
+    #[serde(default = "main_tag")]
+    pub group: String,
+    #[serde(default)]
+    pub anchor: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Split {
+    #[serde(rename = "tune")]
+    Tune,
+    #[serde(rename = "held-out")]
+    HeldOut,
+}
+
+impl Split {
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Tune => "tune",
+            Self::HeldOut => "held-out",
+        }
+    }
+}
+
+fn main_tag() -> String {
+    "main".to_owned()
+}
+
 #[derive(Debug)]
 pub struct Manifest {
     pub audio: BTreeMap<u64, Audio>,
     pub clips: Vec<Clip>,
+    pub enrol: Vec<Enrol>,
+    pub items: Vec<Item>,
 }
 
 pub const RATES_HZ: [u32; 2] = [16_000, 24_000];
@@ -61,23 +111,53 @@ impl Manifest {
                 return Err(Failure::Manifest);
             }
         }
-        let referenced: BTreeSet<u64> = file.clip.iter().map(|clip| clip.audio).collect();
-        let clips_valid = file
+        let ranges = file
             .clip
             .iter()
-            .all(|clip| clip.start < clip.end && valid_tag(&clip.tag));
-        if !clips_valid || !referenced.iter().all(|id| audio.contains_key(id)) {
+            .map(|clip| (clip.audio, clip.start, clip.end))
+            .chain(
+                file.enrol
+                    .iter()
+                    .map(|enrol| (enrol.audio, enrol.start, enrol.end)),
+            )
+            .chain(
+                file.item
+                    .iter()
+                    .map(|item| (item.audio, item.start, item.end)),
+            );
+        let mut referenced = BTreeSet::new();
+        for (id, start, end) in ranges {
+            if start >= end {
+                return Err(Failure::Manifest);
+            }
+            referenced.insert(id);
+        }
+        let tags = file
+            .clip
+            .iter()
+            .map(|clip| &clip.tag)
+            .chain(file.enrol.iter().map(|enrol| &enrol.set))
+            .chain(
+                file.item
+                    .iter()
+                    .flat_map(|item| [&item.condition, &item.group]),
+            );
+        if !tags.into_iter().all(|tag| valid_tag(tag))
+            || !referenced.iter().all(|id| audio.contains_key(id))
+        {
             return Err(Failure::Manifest);
         }
         Ok(Self {
             audio,
             clips: file.clip,
+            enrol: file.enrol,
+            items: file.item,
         })
     }
 }
 
 /// `[a-z0-9-]{1,32}`.
-fn valid_tag(tag: &str) -> bool {
+pub fn valid_tag(tag: &str) -> bool {
     (1..=32).contains(&tag.len())
         && tag
             .bytes()
@@ -98,15 +178,41 @@ mod tests {
         assert!(!valid_tag("two_3"));
     }
 
+    const AUDIO: &str = "[[audio]]\nid = 1\npath = \"/a.wav\"\nrate_hz = 24000\n";
+
     #[test]
-    fn enrol_and_item_tables_are_accepted_and_ignored() {
-        let manifest = Manifest::parse(
-            "[[audio]]\nid = 1\npath = \"/a.wav\"\nrate_hz = 24000\n\
-             [[enrol]]\nanything = 1\n[[item]]\nanything = 2\n",
-        )
+    fn enrol_and_item_entries_take_their_defaults() {
+        let manifest = Manifest::parse(&format!(
+            "{AUDIO}[[enrol]]\nlabel = 3\naudio = 1\nstart = 0\nend = 9\n\
+             [[item]]\nlabel = 3\naudio = 1\nstart = 1\nend = 9\nsplit = \"held-out\"\n\
+             condition = \"room-room\"\n"
+        ))
         .unwrap();
-        assert_eq!(manifest.audio.len(), 1);
-        assert!(manifest.clips.is_empty());
+        assert_eq!(manifest.enrol[0].set, "main");
+        let item = &manifest.items[0];
+        assert_eq!(
+            (item.label, item.split, item.anchor),
+            (3, Split::HeldOut, false)
+        );
+        assert_eq!(item.group, "main");
+    }
+
+    #[test]
+    fn enrol_and_item_entries_are_checked() {
+        let item = "[[item]]\nlabel = 3\naudio = 1\nstart = 1\nend = 9\n";
+        for broken in [
+            format!("{AUDIO}[[enrol]]\nlabel = 3\naudio = 1\nstart = 0\nend = 9\nname = \"x\"\n"),
+            format!("{AUDIO}[[enrol]]\nlabel = 3\naudio = 2\nstart = 0\nend = 9\n"),
+            format!("{AUDIO}[[enrol]]\nlabel = 3\naudio = 1\nstart = 9\nend = 9\n"),
+            format!("{AUDIO}[[enrol]]\nlabel = 3\naudio = 1\nstart = 0\nend = 9\nset = \"S\"\n"),
+            format!("{AUDIO}{item}split = \"train\"\ncondition = \"c\"\n"),
+            format!("{AUDIO}{item}split = \"tune\"\ncondition = \"\"\n"),
+            format!("{AUDIO}{item}split = \"tune\"\ncondition = \"c\"\ngroup = \"a b\"\n"),
+            format!("{AUDIO}{item}split = \"tune\"\n"),
+            format!("{AUDIO}[[item]]\nlabel = -1\naudio = 1\nstart = 1\nend = 9\nsplit = \"tune\"\ncondition = \"c\"\n"),
+        ] {
+            assert!(Manifest::parse(&broken).is_err(), "{broken}");
+        }
     }
 
     #[test]

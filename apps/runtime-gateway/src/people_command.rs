@@ -380,19 +380,7 @@ fn named(store: &dyn PeopleStore, person: PersonId) -> String {
 }
 
 const fn reason(refusal: EnrolmentRefusal) -> &'static str {
-    match refusal {
-        EnrolmentRefusal::NoSpeech => "no-speech",
-        EnrolmentRefusal::InvalidName => "invalid-name",
-        EnrolmentRefusal::NameTaken => "name-taken",
-        EnrolmentRefusal::UnknownPerson => "unknown-person",
-        EnrolmentRefusal::MatureWithoutCurrentModel => "mature-without-current-model",
-        EnrolmentRefusal::MatchesAnotherPerson(_) => "matches-another-person",
-        EnrolmentRefusal::NotOneVoice => "not-one-voice",
-        EnrolmentRefusal::DoesNotMatchTarget { .. } => "does-not-match-target",
-        EnrolmentRefusal::NoRoom => "no-room",
-        EnrolmentRefusal::PeopleLimit => "people-limit",
-        EnrolmentRefusal::StoreChanged => "store-changed",
-    }
+    refusal.code()
 }
 
 const fn maturity(maturity: PersonMaturity) -> &'static str {

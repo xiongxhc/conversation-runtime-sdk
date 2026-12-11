@@ -3,7 +3,7 @@ use std::process::{Command, Output};
 
 use conversation_model_adapters::{speaker_model_digest, synthetic_voice};
 
-const FAILURES: [&str; 11] = [
+const FAILURES: [&str; 12] = [
     "the arguments are invalid",
     "the manifest is not valid",
     "an audio file could not be read",
@@ -15,6 +15,7 @@ const FAILURES: [&str; 11] = [
     "the model could not be loaded",
     "the model did not give a voice signature for the test input",
     "the measurement could not be completed",
+    "the values file is not valid",
 ];
 
 fn toy_model() -> PathBuf {
@@ -38,9 +39,14 @@ fn model_arguments(digest: &str) -> Vec<String> {
 }
 
 fn probe(command: &str, arguments: &[String]) -> Output {
+    probe_with_temporary(command, arguments, &std::env::temp_dir())
+}
+
+fn probe_with_temporary(command: &str, arguments: &[String], temporary: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_conversation-speaker-probe"))
         .arg(command)
         .args(arguments)
+        .env("TMPDIR", temporary)
         .output()
         .unwrap()
 }
@@ -295,4 +301,394 @@ fn a_wrong_digest_stops_the_probe_before_any_audio_is_read() {
         "the model file does not match its digest",
         directory.path(),
     );
+}
+
+const VALUES: &str = "confident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\n\
+anchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 5000\nrefinement_cap = 3\n\
+file_min_kept_share = 0.75\n";
+
+/// Generated voices: 300 Hz is label 1, 3000 Hz is label 2. Audio 1 and 2 enrol them; 3, 4
+/// and 5 are 2 s items (5 at 24 kHz); 6 and 7 are further enrolment clips of each voice.
+fn voices(directory: &Path) -> String {
+    let files = [
+        (1, 300.0, 16_000, 177_600, 1),
+        (2, 3_000.0, 16_000, 177_600, 2),
+        (3, 300.0, 16_000, 32_000, 5),
+        (4, 3_000.0, 16_000, 32_000, 6),
+        (5, 300.0, 24_000, 48_000, 7),
+        (6, 300.0, 16_000, 177_600, 8),
+        (7, 3_000.0, 16_000, 177_600, 9),
+    ];
+    let mut text = String::new();
+    for (id, frequency, rate, samples, seed) in files {
+        let path = directory.join(format!("voice-{id}.wav"));
+        write_wav(
+            &path,
+            rate,
+            &pcm16(&synthetic_voice(frequency, rate, samples, seed)),
+        );
+        text += &format!("[[audio]]\nid = {id}\npath = {path:?}\nrate_hz = {rate}\n\n");
+    }
+    text
+}
+
+fn enrol(label: u32, audio: u32, end: u32, set: &str) -> String {
+    format!(
+        "[[enrol]]\nlabel = {label}\naudio = {audio}\nstart = 0\nend = {end}\nset = {set:?}\n\n"
+    )
+}
+
+fn item(label: u32, audio: u32, end: u32, condition: &str, anchor: bool) -> String {
+    format!(
+        "[[item]]\nlabel = {label}\naudio = {audio}\nstart = 0\nend = {end}\nsplit = \"tune\"\n\
+         condition = {condition:?}\nanchor = {anchor}\n\n"
+    )
+}
+
+/// Both voices enrolled; items 0 (label 1), 1 (label 2) and 2 (label 1, from 24 kHz).
+fn scored_manifest(directory: &Path) -> PathBuf {
+    let text = voices(directory)
+        + &enrol(1, 1, 177_600, "main")
+        + &enrol(2, 2, 177_600, "main")
+        + &item(1, 3, 32_000, "room-room", true)
+        + &item(2, 4, 32_000, "room-other", false)
+        + &item(1, 5, 48_000, "media-room", false);
+    write_manifest(directory, &text)
+}
+
+fn write_manifest(directory: &Path, text: &str) -> PathBuf {
+    let manifest = directory.join("manifest.toml");
+    std::fs::write(&manifest, text).unwrap();
+    manifest
+}
+
+fn score_arguments(directory: &Path, manifest: &Path, extra: &[&str]) -> Vec<String> {
+    let values = directory.join("values.toml");
+    if !values.exists() {
+        std::fs::write(&values, VALUES).unwrap();
+    }
+    let mut arguments = model_arguments(&toy_digest());
+    arguments.extend([
+        "--manifest".into(),
+        manifest.to_str().unwrap().into(),
+        "--values".into(),
+        values.to_str().unwrap().into(),
+    ]);
+    arguments.extend(extra.iter().map(|argument| (*argument).to_owned()));
+    arguments
+}
+
+fn line_starting<'a>(lines: &'a [String], prefix: &str) -> &'a str {
+    let mut found = lines.iter().filter(|line| line.starts_with(prefix));
+    let line = found
+        .next()
+        .unwrap_or_else(|| panic!("no line starts {prefix}: {lines:?}"));
+    assert!(found.next().is_none(), "two lines start {prefix}");
+    line
+}
+
+fn score(field_value: &str) -> f32 {
+    field_value.parse().unwrap()
+}
+
+#[test]
+fn score_enrols_and_scores_generated_voices() {
+    let directory = tempfile::tempdir().unwrap();
+    let manifest = scored_manifest(directory.path());
+    let lines = stdout_lines(&probe(
+        "score",
+        &score_arguments(directory.path(), &manifest, &[]),
+    ));
+
+    for (index, label) in [(0, 1), (1, 2)] {
+        let enrol = line_starting(&lines, &format!("enrol index={index} "));
+        assert!(
+            enrol.starts_with(&format!(
+                "enrol index={index} label={label} set=main outcome=stored reason=- windows=2 \
+                 kept=2 not_matching=0 over_limit=0 dropped_ms="
+            )),
+            "{enrol}"
+        );
+        assert_digits(field(enrol, "dropped_ms"));
+        assert!(
+            enrol.ends_with(" stored_speech_ms=10000 maturity=mature"),
+            "{enrol}"
+        );
+    }
+    for (index, label, ms) in [(0, 1, 2000), (1, 2, 2000), (2, 1, 2000)] {
+        let item = line_starting(&lines, &format!("item index={index} "));
+        assert!(
+            item.starts_with(&format!(
+                "item index={index} label={label} known=1 split=tune "
+            )),
+            "{item}"
+        );
+        assert_eq!(field(item, "group"), "main");
+        assert_eq!(field(item, "ms"), ms.to_string());
+        assert_eq!(field(item, "best"), label.to_string(), "{item}");
+        assert_eq!(field(item, "evidence"), "confident", "{item}");
+        assert!(score(field(item, "best_score")) >= 0.80);
+        score(field(item, "runner_up"));
+        assert_digits(field(item, "embed_us"));
+    }
+    let summary = line_starting(
+        &lines,
+        "summary split=tune group=main condition=room-room length=all ",
+    );
+    assert_eq!(field(summary, "items"), "1");
+    assert_eq!(field(summary, "confident_correct"), "1");
+    assert_eq!(field(summary, "confident_wrong"), "0");
+    line_starting(
+        &lines,
+        "summary split=tune group=main condition=room-room length=medium items=1 ",
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.starts_with("summary "))
+            .count(),
+        6
+    );
+    assert!(!lines.iter().any(|line| line.starts_with("grid ")));
+}
+
+#[test]
+fn leave_one_out_scores_the_left_out_label_as_unknown() {
+    let directory = tempfile::tempdir().unwrap();
+    let manifest = scored_manifest(directory.path());
+    let lines = stdout_lines(&probe(
+        "score",
+        &score_arguments(directory.path(), &manifest, &["--leave-one-out"]),
+    ));
+
+    let left_out: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("item index=1 label=2 known=0 "))
+        .collect();
+    assert_eq!(left_out.len(), 1, "{lines:?}");
+    assert_eq!(field(left_out[0], "evidence"), "unknown", "{}", left_out[0]);
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.starts_with("item "))
+            .count(),
+        6
+    );
+    let summary = line_starting(
+        &lines,
+        "summary split=tune group=main condition=room-other length=all ",
+    );
+    assert_eq!(field(summary, "items"), "1");
+    assert_eq!(field(summary, "left_out_items"), "1");
+    assert_eq!(field(summary, "left_out_unknown"), "1");
+    assert_eq!(field(summary, "left_out_confident"), "0");
+}
+
+#[test]
+fn a_second_enrol_entry_for_a_label_goes_to_that_person() {
+    let directory = tempfile::tempdir().unwrap();
+    let text = voices(directory.path())
+        + &enrol(1, 1, 177_600, "main")
+        + &enrol(1, 6, 177_600, "main")
+        + &enrol(1, 7, 177_600, "main");
+    let manifest = write_manifest(directory.path(), &text);
+    let lines = stdout_lines(&probe(
+        "score",
+        &score_arguments(directory.path(), &manifest, &[]),
+    ));
+
+    assert!(
+        line_starting(&lines, "enrol index=1 ")
+            .starts_with("enrol index=1 label=1 set=main outcome=stored reason=- "),
+        "{lines:?}"
+    );
+    assert!(
+        line_starting(&lines, "enrol index=2 ").starts_with(
+            "enrol index=2 label=1 set=main outcome=refused reason=does-not-match-target "
+        ),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn enrol_sets_select_which_entries_apply() {
+    let directory = tempfile::tempdir().unwrap();
+    let text =
+        voices(directory.path()) + &enrol(1, 1, 177_600, "main") + &enrol(2, 2, 177_600, "s5");
+    let manifest = write_manifest(directory.path(), &text);
+
+    let main = stdout_lines(&probe(
+        "score",
+        &score_arguments(directory.path(), &manifest, &[]),
+    ));
+    assert_eq!(main.len(), 1, "{main:?}");
+    assert!(main[0].starts_with("enrol index=0 label=1 set=main outcome=stored "));
+
+    let s5 = stdout_lines(&probe(
+        "score",
+        &score_arguments(directory.path(), &manifest, &["--enrol-set", "s5"]),
+    ));
+    assert_eq!(s5.len(), 1, "{s5:?}");
+    assert!(s5[0].starts_with("enrol index=1 label=2 set=s5 outcome=stored "));
+}
+
+#[test]
+fn the_grid_counts_follow_the_shipped_classifier() {
+    let directory = tempfile::tempdir().unwrap();
+    let manifest = scored_manifest(directory.path());
+    let lines = stdout_lines(&probe(
+        "score",
+        &score_arguments(
+            directory.path(),
+            &manifest,
+            &["--confident-scores", "0.5,1.0", "--margins", "0.0"],
+        ),
+    ));
+
+    let grid: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("grid "))
+        .collect();
+    assert_eq!(grid.len(), 2, "{lines:?}");
+    let low = line_starting(
+        &lines,
+        "grid confident_score=0.5000 margin=0.0000 split=tune ",
+    );
+    assert_eq!(field(low, "items"), "3");
+    assert_eq!(field(low, "confident_correct"), "3");
+    let high = line_starting(
+        &lines,
+        "grid confident_score=1.0000 margin=0.0000 split=tune ",
+    );
+    assert_eq!(field(high, "items"), "3");
+    assert_eq!(field(high, "confident_correct"), "0");
+    assert_eq!(field(high, "confident_wrong"), "0");
+
+    let mut one_grid = score_arguments(directory.path(), &manifest, &["--margins", "0.0"]);
+    assert_fixed_failure(
+        &probe("score", &one_grid),
+        "the arguments are invalid",
+        directory.path(),
+    );
+    one_grid.truncate(one_grid.len() - 2);
+    one_grid.extend(["--confident-scores".into(), "0.5,,1.0".into()]);
+    assert_fixed_failure(
+        &probe("score", &one_grid),
+        "the arguments are invalid",
+        directory.path(),
+    );
+}
+
+#[test]
+fn anchors_prints_one_pair_per_anchor_and_other_item() {
+    let directory = tempfile::tempdir().unwrap();
+    let manifest = scored_manifest(directory.path());
+    let mut arguments = model_arguments(&toy_digest());
+    arguments.extend(["--manifest".into(), manifest.to_str().unwrap().into()]);
+    let lines = stdout_lines(&probe("anchors", &arguments));
+
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let other = lines[0]
+        .strip_prefix("pair anchor=0 item=1 same=0 score=")
+        .unwrap();
+    assert!(score(other) <= 0.50, "{other}");
+    let same = lines[1]
+        .strip_prefix("pair anchor=0 item=2 same=1 score=")
+        .unwrap();
+    assert!(score(same) >= 0.90, "{same}");
+}
+
+#[test]
+fn enrolling_from_24_khz_audio_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let text = voices(directory.path()) + &enrol(1, 5, 48_000, "main");
+    let manifest = write_manifest(directory.path(), &text);
+    assert_fixed_failure(
+        &probe("score", &score_arguments(directory.path(), &manifest, &[])),
+        "this audio must be 16 kHz",
+        directory.path(),
+    );
+}
+
+#[test]
+fn a_values_file_missing_a_key_or_holding_another_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let manifest = scored_manifest(directory.path());
+    let values = directory.path().join("values.toml");
+    for text in [
+        VALUES.replace("refinement_cap = 3\n", ""),
+        format!("{VALUES}speaker = 1\n"),
+        VALUES.replace("possible_score = 0.60", "possible_score = 0.90"),
+        VALUES.replace("file_min_kept_share = 0.75", "file_min_kept_share = 1.5"),
+        VALUES.replace("min_sample_ms = 1500", "min_sample_ms = 1000"),
+    ] {
+        std::fs::write(&values, &text).unwrap();
+        assert_fixed_failure(
+            &probe("score", &score_arguments(directory.path(), &manifest, &[])),
+            "the values file is not valid",
+            directory.path(),
+        );
+    }
+}
+
+#[test]
+fn output_holds_no_path_no_name_and_no_vector() {
+    let directory = tempfile::tempdir().unwrap();
+    let manifest = scored_manifest(directory.path());
+    let mut anchors = model_arguments(&toy_digest());
+    anchors.extend(["--manifest".into(), manifest.to_str().unwrap().into()]);
+    let runs = [
+        probe(
+            "score",
+            &score_arguments(
+                directory.path(),
+                &manifest,
+                &[
+                    "--leave-one-out",
+                    "--confident-scores",
+                    "0.5",
+                    "--margins",
+                    "0.1",
+                ],
+            ),
+        ),
+        probe("anchors", &anchors),
+    ];
+    for output in runs {
+        assert!(output.status.success());
+        for stream in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8(stream.clone()).unwrap();
+            assert!(!text.contains(directory.path().to_str().unwrap()), "{text}");
+            assert!(!text.contains('/') && !text.contains(".wav"), "{text}");
+            assert!(!text.contains("probe "), "{text}");
+            assert!(!text.contains('['), "{text}");
+        }
+    }
+}
+
+#[test]
+fn the_temporary_store_is_gone_when_the_probe_ends() {
+    let directory = tempfile::tempdir().unwrap();
+    let temporary = directory.path().join("temporary");
+    std::fs::create_dir(&temporary).unwrap();
+    let manifest = scored_manifest(directory.path());
+
+    let stored = probe_with_temporary(
+        "score",
+        &score_arguments(directory.path(), &manifest, &["--leave-one-out"]),
+        &temporary,
+    );
+    stdout_lines(&stored);
+    assert_eq!(std::fs::read_dir(&temporary).unwrap().count(), 0);
+
+    let text =
+        voices(directory.path()) + &enrol(1, 1, 177_600, "main") + &enrol(1, 5, 48_000, "main");
+    let refused = write_manifest(directory.path(), &text);
+    let output = probe_with_temporary(
+        "score",
+        &score_arguments(directory.path(), &refused, &[]),
+        &temporary,
+    );
+    assert_fixed_failure(&output, "this audio must be 16 kHz", directory.path());
+    assert_eq!(std::fs::read_dir(&temporary).unwrap().count(), 0);
 }

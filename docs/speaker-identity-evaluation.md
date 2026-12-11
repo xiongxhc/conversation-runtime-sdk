@@ -1,0 +1,223 @@
+# Speaker identity evaluation
+
+The speaker probe (`tests/speaker`, binary `conversation-speaker-probe`) measures a
+voice embedding model on labelled recordings, so that a deployment can choose a model
+and every `[speaker_identity]` value from evidence. It drives the code that ships and
+reimplements none of it: the runtime's speech cutter (`speech_windows`), its window
+embedding and enrolment rule (`embed_speech_windows`, `decide_file_enrolment`), the
+file enrolment `people enrol` runs (`FileEnrolment`), the matcher (`VoiceDirectory`), the
+classifier (`classify`), the shared 24 kHz resampler (`resample_24k_to_16k`) and the
+engine behind `ModelVoiceEmbedder`.
+
+The probe prints numbers and fixed words only: no name, path, signature or sample, on
+standard output or standard error, in success, failure or panic. People are integer
+labels. No threshold has a default; every value comes from the arguments or a values
+file the deployer writes. Recordings, manifests, values files and outputs stay outside
+the repository.
+
+## The probe's store
+
+`score` enrols into a SQLite people store in a new temporary directory (under `TMPDIR`)
+with a signature key of 32 random bytes. Each leave-one-out pass uses another fresh
+store in the same directory. The directory is removed when the probe ends, on success,
+on a failure and on a panic. The probe takes no store path and never opens a
+deployment's store.
+
+## Command line
+
+```
+conversation-speaker-probe timing  --model-kind <kind> --model-path <abs> --model-sha256 <hex> [--runs <n>]
+conversation-speaker-probe windows --model-kind <kind> --model-path <abs> --model-sha256 <hex> --manifest <abs> --min-sample-ms <n> --anchor-scores <v,...>
+conversation-speaker-probe score   --model-kind <kind> --model-path <abs> --model-sha256 <hex> --manifest <abs> --values <abs> [--enrol-set <tag>] [--leave-one-out] [--confident-scores <v,...> --margins <v,...>]
+conversation-speaker-probe anchors --model-kind <kind> --model-path <abs> --model-sha256 <hex> --manifest <abs>
+```
+
+- The subcommand comes first; flags follow in any order, each at most once. Every flag
+  takes a value except `--leave-one-out`.
+- `--model-kind` is `wespeaker-fbank-v1` or `3dspeaker-fbank-v1`; `--model-sha256` is the
+  file's SHA-256 as 64 hexadecimal digits. Paths are absolute.
+- `--runs` is at least 1 and defaults to 20.
+- `--anchor-scores`, `--confident-scores` and `--margins` are comma-separated numbers within
+  -1 through 1. The two grid lists come together or not at all, at most 101 values each.
+- `--enrol-set` is a tag and defaults to `main`.
+
+A failure prints `speaker probe failed: <sentence>` on standard error, nothing on standard
+output, and exits 1. The sentences: `the arguments are invalid`, `the manifest is not
+valid`, `the values file is not valid`, `an audio file could not be read`, `an audio file
+is not mono 16-bit PCM WAV at its declared rate`, `a range lies outside its audio file`,
+`this audio must be 16 kHz`, `the model file could not be read`, `the model file does not
+match its digest`, `the model could not be loaded`, `the model did not give a voice
+signature for the test input`, `the measurement could not be completed`.
+
+## The manifest
+
+TOML. Unknown keys are refused everywhere. Tags are 1 to 32 characters of `a-z`, `0-9`
+and `-`. Ranges are `[start, end)` in samples at the file's own rate, with `start < end`.
+
+```toml
+[[audio]]
+id = 1                      # integer, unique
+path = "/absolute/file.wav" # mono 16-bit PCM WAV
+rate_hz = 16000             # 16000 or 24000
+
+[[clip]]                    # read by `windows`
+audio = 1
+start = 0
+end = 480000
+tag = "two-3s-30"
+
+[[enrol]]                   # read by `score`: one `people enrol` run each, in file order
+label = 3                   # integer person label
+audio = 1                   # must be a 16 kHz file
+start = 0
+end = 2400000
+set = "main"                # optional, default "main"; --enrol-set picks one set
+
+[[item]]                    # read by `score` and `anchors`
+label = 3
+audio = 2                   # 16 or 24 kHz
+start = 16000
+end = 80000
+split = "tune"              # "tune" or "held-out"
+condition = "room-room"     # tag
+group = "cross"             # optional tag, default "main"
+anchor = false              # optional, default false; read by `anchors`
+```
+
+An item's samples are its range, taken to 16 kHz by the runtime's resampler when its
+file is 24 kHz, then cut to their last 160,000 (10 s).
+
+## The values file
+
+TOML with exactly these keys, every one required, no other key allowed:
+
+```toml
+confident_score = 0.0
+possible_score = 0.0
+margin = 0.0
+anchor_score = 0.0
+min_sample_ms = 0
+maturity_speech_ms = 0
+refinement_cap = 0
+file_min_kept_share = 0.0
+```
+
+The numbers above only show each key's type (scores are written with a decimal point);
+they are not values to use. The file is checked by the runtime's `IdentityPolicy::validate`
+and the file enrolment's rule that the kept share is above 0 and at most 1.
+
+## Output
+
+`timing`:
+
+```
+load load_us=<n> dimension=<n>
+timing samples=160000 runs=<n> median_us=<n> p95_us=<n>
+```
+
+`load_us` covers loading the model; each run embeds 10 s of a generated signal and is
+timed alone; percentiles are nearest-rank.
+
+`windows`, per clip in manifest order, then one `clip-kept` line per anchor score:
+
+```
+clip index=<n> tag=<tag> clip_ms=<n> windows=<n> speech_ms=<n> dropped_ms=<n>
+clip-kept index=<n> anchor_score=<v> kept=<n> not_matching=<n>
+```
+
+`windows` is what the cutter made of the clip at `--min-sample-ms`; `speech_ms` is the
+windows' speech and `dropped_ms` the speech at the end too short for a window; `kept` and
+`not_matching` are what the enrolment rule keeps for a new person at that anchor score.
+
+`score`, in this order:
+
+```
+enrol index=<n> label=<l> set=<s> outcome=<stored|refused> reason=<code|-> windows=<n> kept=<n> not_matching=<n> over_limit=<n> dropped_ms=<n> stored_speech_ms=<n> maturity=<provisional|mature|->
+item index=<n> label=<l> known=<0|1> split=<s> condition=<c> group=<g> ms=<n> best=<label|-> best_score=<v|-> runner_up=<v|-> evidence=<confident|possible|unknown|none> embed_us=<n>
+summary split=<s> group=<g> condition=<c> length=<short|medium|long|all> items=<n> confident_correct=<n> confident_wrong=<n> possible=<n> unknown=<n> left_out_items=<n> left_out_confident=<n> left_out_possible=<n> left_out_unknown=<n>
+grid confident_score=<v> margin=<v> split=<s> items=<n> ... left_out_unknown=<n>
+```
+
+- `enrol`: one line per entry of the chosen set, `index` being its position among all
+  `[[enrol]]` entries. The first stored run of a label creates a person; later entries of
+  that label enrol to that person. The fields are the run's report as `people enrol`
+  prints it; `reason` is the refusal code `people enrol` prints (`no-speech`,
+  `invalid-name`, `name-taken`, `unknown-person`, `mature-without-current-model`,
+  `matches-another-person`, `not-one-voice`, `does-not-match-target`, `no-room`,
+  `people-limit`, `store-changed`).
+- `item`: one line per item in manifest order, scored against everyone in the store.
+  `known` is 1 when the item's label has a person in that store. `ms` is the scored
+  length. `best` is the best-scoring person's label, `best_score` and `runner_up` the two
+  highest scores (`-` when there is no such person; the classifier then measures the lead
+  against 0). `evidence` is the runtime's classification under the values file; `none`
+  means the engine refused the item. `embed_us` is the engine's time for the item.
+- With `--leave-one-out`, after the items: for each label that has a person in the full
+  store, a fresh store with every entry of the set except that label's, and that label's
+  items scored again with `known=0`. These passes print no `enrol` lines. Embeddings are
+  cached by the SHA-256 of their samples, so nothing is embedded twice; a re-scored item
+  shows the time of its first embedding.
+- Counts. A line with `known=1` counts in `items` and in `confident_correct` (confident
+  for its own person), `confident_wrong` (confident for anyone else), `possible` or
+  `unknown`. A line with `known=0` counts in `left_out_items` and in `left_out_confident`,
+  `left_out_possible` or `left_out_unknown`. A refused item counts only in `items` or
+  `left_out_items`. Length is `short` under 1,500 ms, `medium` up to 3,000 ms and `long`
+  above.
+- `summary`: one line for every split, group, condition and length that has lines, and
+  one with `length=all` for every split, group and condition.
+- `grid`: only with both grid lists; for every confident score, margin and split that has
+  lines, the same counts over all of that split's lines, each from the runtime's
+  classifier with the values file's `confident_score` and `margin` replaced by the pair.
+
+`anchors`:
+
+```
+pair anchor=<index> item=<index> same=<0|1> score=<v|->
+```
+
+For each item with `anchor = true`, one line per other item in manifest order: `same` is
+1 when the labels match, `score` the cosine of the two embeddings (`-` when the engine
+refused either).
+
+## Method
+
+The design's Stage 2, in the order it is run on the owner's machine.
+
+1. **The cutter** (`windows`). Two-voice clips (two labelled people alternating in
+   stretches of about 3 s and 6 s, 15 to 150 s long), one-voice clips of the same lengths,
+   and every person's existing enrolment clip, for each candidate at a range of anchor
+   scores. Tabulate the share of windows kept, two-voice beside one-voice, and for the
+   enrolment clips `speech_ms + dropped_ms` beside the labelled speech.
+2. **Manifests.** Every labelled turn is an item, alternately `tune` and `held-out` in time
+   order within each recording; `condition` records the kind enrolled and the kind heard,
+   or a 24 kHz copy; `group` separates items whose person is enrolled from another
+   recording from those enrolled from the same one. Enrol sets hold one clip per person,
+   the first 5 to 60 s of it, and the ways of holding a call voice and a room voice for one
+   person.
+3. **Short anchors** (`anchors`). The lowest same-person and highest different-person pair
+   score over short anchor turns propose `anchor_score`, with the cutter's table.
+4. **A working values file** per candidate from that proposal, every other value
+   provisional and revisited from the output.
+5. **The runs** (`score`): the baseline with leave-one-out and the grid, so unknown voices
+   are counted; the enrol sets by length, for `maturity_speech_ms`; the two-voice sets, for
+   what each run kept or refused and how items of both kinds then score; and `timing`.
+6. **Values.** From the tuning lines of the grid, the `confident_score` and `margin` with
+   `confident_wrong` 0 and `left_out_confident` 0 and the fewest `possible` plus `unknown`.
+   The held-out half is scored once at those values; if it names an item wrongly, the next
+   setting at which neither half does is taken, and the report says the held-out half is no
+   longer an independent check.
+7. **The report and the proposal** per candidate, kept private, go to the owner, who
+   chooses the model and the values.
+
+## Established before the measurement
+
+The load check passed on 2026-12-11 on the owner's Mac (Apple Silicon, release build).
+`tract-onnx` 0.23.11 loads and runs all four candidate files (WeSpeaker CAM++, WeSpeaker
+ResNet34-LM, 3D-Speaker CAM++ zh_en advanced, 3D-Speaker ERes2Net base 200k) with no
+operator rejected, and one loaded model handles any number of frames. For 10 s of audio
+on one thread, median and 95th percentile: WeSpeaker CAM++ 93.8 / 96.1 ms, WeSpeaker
+ResNet34-LM 196.8 / 201.9 ms, 3D-Speaker CAM++ 92.5 / 93.4 ms, 3D-Speaker ERes2Net
+362.9 / 369.0 ms. All four remain candidates.
+
+SpeechBrain ECAPA was not measured: it has no published ONNX file, its audio preparation
+is not the Kaldi one the engine carries, and two upstream issues on exporting it were open
+on 2026-12-11, so a faithful export is not little work.

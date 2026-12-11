@@ -465,6 +465,76 @@ max_error_bytes = 65536
     )
 }
 
+/// Schema 3, offline: the language model on a declared external provider host `language-host`,
+/// and `[memory]` on `database`. The shape of `tests/people_enrol.rs`'s private `config`, without
+/// a `[speaker_identity]`.
+pub fn schema_v3_offline_config_contents(language_endpoint: &str, database: &Path) -> String {
+    format!(
+        r#"schema_version = 3
+privacy_mode = "local-only"
+
+[language]
+backend = "ollama-compatible"
+execution = "local"
+provider = "local-language"
+provider_host = "language-host"
+endpoint = "{language_endpoint}"
+model = "local-model-id"
+thinking = false
+temperature = 0.7
+seed = 42
+num_predict = 1024
+num_ctx = 8192
+max_assistant_content_bytes = 65536
+
+[persona]
+mode = "direct-answer"
+warmth = 80
+humor = 60
+teasing = 40
+initiative = 35
+directness = 80
+intimacy = 30
+verbosity = 20
+follow_up_frequency = 25
+
+[[provider_hosts]]
+id = "language-host"
+ownership = "external"
+readiness_url = "{language_endpoint}/api/tags"
+startup_timeout_ms = 5000
+environment = "inherit"
+
+[memory]
+database = "{}"
+maximum_items = 4
+maximum_bytes = 4096
+"#,
+        database.to_string_lossy().replace('\\', "\\\\")
+    )
+}
+
+/// The schema 3 form of `voice_lane_config_contents`: the same `[voice.*]` sections wired to the
+/// fake sidecar, with `provider_host = "speech-host"` on `[voice.speech]` and the
+/// `[[provider_hosts]]` entry that declares it (external, readiness at `speech_endpoint`), which
+/// a schema 3 local speech lane must name.
+#[cfg(unix)]
+pub fn schema_v3_voice_lane_config_contents(model_path: &Path, speech_endpoint: &str) -> String {
+    voice_lane_config_contents(model_path, speech_endpoint).replace(
+        "provider = \"fixture-speech-synthesis\"\n",
+        "provider = \"fixture-speech-synthesis\"\nprovider_host = \"speech-host\"\n",
+    ) + &format!(
+        r#"
+[[provider_hosts]]
+id = "speech-host"
+ownership = "external"
+readiness_url = "{speech_endpoint}/health"
+startup_timeout_ms = 5000
+environment = "inherit"
+"#
+    )
+}
+
 /// Builds (once, cached) and locates the `conversation-fake-voice-sidecar` binary from the
 /// sibling `conversation-voice-probe` crate. `CARGO_BIN_EXE_*` only covers binaries within the
 /// current test's own package, so a cross-package fixture binary must be built and located

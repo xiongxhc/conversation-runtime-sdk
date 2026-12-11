@@ -101,11 +101,13 @@ min_sample_ms = 0
 maturity_speech_ms = 0
 refinement_cap = 0
 file_min_kept_share = 0.0
+file_min_mature_windows = 0
 ```
 
 The numbers above only show each key's type (scores are written with a decimal point);
 they are not values to use. The file is checked by the runtime's `IdentityPolicy::validate`
-and the file enrolment's rule that the kept share is above 0 and at most 1.
+and the file enrolment's rules that the kept share is above 0 and at most 1 and that the
+windows one clip needs before it can make a person mature number at least 1.
 
 ## Output
 

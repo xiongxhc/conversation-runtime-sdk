@@ -305,7 +305,7 @@ fn a_wrong_digest_stops_the_probe_before_any_audio_is_read() {
 
 const VALUES: &str = "confident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\n\
 anchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 5000\nrefinement_cap = 3\n\
-file_min_kept_share = 0.75\n";
+file_min_kept_share = 0.75\nfile_min_mature_windows = 2\n";
 
 /// Generated voices: 300 Hz is label 1, 3000 Hz is label 2. Audio 1 and 2 enrol them; 3, 4
 /// and 5 are 2 s items (5 at 24 kHz); 6 and 7 are further enrolment clips of each voice.
@@ -627,6 +627,7 @@ fn a_values_file_missing_a_key_or_holding_another_is_refused() {
         format!("{VALUES}speaker = 1\n"),
         VALUES.replace("possible_score = 0.60", "possible_score = 0.90"),
         VALUES.replace("file_min_kept_share = 0.75", "file_min_kept_share = 1.5"),
+        VALUES.replace("file_min_mature_windows = 2", "file_min_mature_windows = 0"),
         VALUES.replace("min_sample_ms = 1500", "min_sample_ms = 1000"),
     ] {
         std::fs::write(&values, &text).unwrap();

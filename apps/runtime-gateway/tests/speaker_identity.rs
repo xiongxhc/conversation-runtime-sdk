@@ -504,6 +504,7 @@ impl Gateway {
                     policy: policy(),
                     wait,
                     file_min_kept_share: None,
+                    file_min_mature_windows: None,
                     // Never loaded: the stand-in below is the embedder.
                     model: VoiceModelSettings {
                         kind: SpeakerEmbeddingKind::WeSpeaker,
@@ -675,7 +676,7 @@ impl ConfiguredGateway {
             &self.directory.path().join("asr-model"),
             "http://127.0.0.1:9",
         ) + &format!(
-            "\n[speaker_identity]\nkey_env = \"{}\"\nwait_ms = 2000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 5000\nrefinement_cap = 3\nfile_min_kept_share = 0.75\nmodel = \"wespeaker-fbank-v1\"\nmodel_path = \"{}\"\nmodel_sha256 = \"{digest}\"\n",
+            "\n[speaker_identity]\nkey_env = \"{}\"\nwait_ms = 2000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 5000\nrefinement_cap = 3\nfile_min_kept_share = 0.75\nfile_min_mature_windows = 2\nmodel = \"wespeaker-fbank-v1\"\nmodel_path = \"{}\"\nmodel_sha256 = \"{digest}\"\n",
             self.key_env,
             model.display()
         );

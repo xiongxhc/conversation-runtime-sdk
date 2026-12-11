@@ -20,6 +20,8 @@ use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
 const SHARE: f32 = 0.75;
+/// The generated 11.1 s clip gives two kept windows.
+const MATURE_WINDOWS: usize = 2;
 const MODEL_A: &str = "toy-speaker.onnx";
 const MODEL_B: &str = "toy-speaker-b.onnx";
 
@@ -104,6 +106,7 @@ impl Fixture {
             embedder,
             policy: policy(),
             min_kept_share: SHARE,
+            min_mature_windows: MATURE_WINDOWS,
         }
         .run(
             FileEnrolmentRequest {

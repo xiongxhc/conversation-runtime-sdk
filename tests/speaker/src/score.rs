@@ -40,15 +40,18 @@ struct ValuesFile {
     maturity_speech_ms: u32,
     refinement_cap: usize,
     file_min_kept_share: f32,
+    file_min_mature_windows: usize,
 }
 
 pub struct Values {
     policy: IdentityPolicy,
     min_kept_share: f32,
+    min_mature_windows: usize,
 }
 
 impl Values {
-    /// Checked by the runtime's own policy check and the file enrolment's share rule.
+    /// Checked by the runtime's own policy check and the file enrolment's share and window
+    /// rules.
     pub fn parse(text: &str) -> Result<Self, Failure> {
         let file: ValuesFile = toml::from_str(text).map_err(|_| Failure::Values)?;
         let policy = IdentityPolicy {
@@ -65,9 +68,13 @@ impl Values {
         if !(share > 0.0 && share <= 1.0) {
             return Err(Failure::Values);
         }
+        if file.file_min_mature_windows == 0 {
+            return Err(Failure::Values);
+        }
         Ok(Self {
             policy,
             min_kept_share: share,
+            min_mature_windows: file.file_min_mature_windows,
         })
     }
 }
@@ -249,6 +256,7 @@ impl Store {
             embedder: embedder.clone(),
             policy: values.policy.clone(),
             min_kept_share: values.min_kept_share,
+            min_mature_windows: values.min_mature_windows,
         };
         for &(index, entry) in entries {
             let samples = files.range_16k(manifest, entry.audio, (entry.start, entry.end))?;

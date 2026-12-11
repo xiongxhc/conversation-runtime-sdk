@@ -120,6 +120,7 @@ enum Failure {
     ReportNotWritten,
     NoSpeakerIdentity,
     NoKeptShare,
+    NoMatureWindows,
     AudioTooLong,
     AudioUnreadable,
     AudioFormat,
@@ -141,6 +142,9 @@ impl fmt::Display for PeopleCommandError {
             }
             Failure::NoKeptShare => {
                 formatter.write_str("people enrol requires file_min_kept_share")
+            }
+            Failure::NoMatureWindows => {
+                formatter.write_str("people enrol requires file_min_mature_windows")
             }
             Failure::AudioTooLong => formatter.write_str("the audio is longer than 10 minutes"),
             Failure::AudioUnreadable => formatter.write_str("the audio file could not be read"),
@@ -220,6 +224,9 @@ pub async fn run_people_command(
             let min_kept_share = settings
                 .file_min_kept_share
                 .ok_or(PeopleCommandError(Failure::NoKeptShare))?;
+            let min_mature_windows = settings
+                .file_min_mature_windows
+                .ok_or(PeopleCommandError(Failure::NoMatureWindows))?;
             // The configured model, read, checked against its digest and loaded, unless a
             // test supplies its stand-in.
             let embedder = match embedder {
@@ -261,6 +268,7 @@ pub async fn run_people_command(
                 embedder,
                 policy: settings.policy,
                 min_kept_share,
+                min_mature_windows,
             };
             let report = enrolment
                 .run(

@@ -367,7 +367,10 @@ impl GatewayProcess {
         if timeout(CONTROL_TIMEOUT, self.child.wait()).await.is_err() {
             let _ = self.child.kill().await;
         }
-        let _ = timeout(CONTROL_TIMEOUT, &mut self.stderr_reader).await;
+        timeout(CONTROL_TIMEOUT, &mut self.stderr_reader)
+            .await
+            .expect("gateway stderr closed")
+            .expect("gateway stderr reader finished");
         self.diagnostics().await
     }
 }
@@ -928,10 +931,11 @@ fn identity_policy() -> IdentityPolicy {
     }
 }
 
-/// `[memory]` on `database` and `[speaker_identity]` naming `model`, with the policy above.
+/// `[memory]` on `database` and `[speaker_identity]` naming `model`, with the policy above. Jack's
+/// generated 11.1 s clip gives two kept windows, so maturity from one clip takes two.
 fn speaker_identity_sections(database: &Path, model: &Path, digest: &str) -> String {
     format!(
-        "\n[memory]\ndatabase = \"{}\"\nmaximum_items = 4\nmaximum_bytes = 4096\n\n[speaker_identity]\nkey_env = \"{SPEAKER_KEY_ENV}\"\nwait_ms = 2000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 5000\nrefinement_cap = 3\nfile_min_kept_share = 0.75\nmodel = \"wespeaker-fbank-v1\"\nmodel_path = \"{}\"\nmodel_sha256 = \"{digest}\"\n",
+        "\n[memory]\ndatabase = \"{}\"\nmaximum_items = 4\nmaximum_bytes = 4096\n\n[speaker_identity]\nkey_env = \"{SPEAKER_KEY_ENV}\"\nwait_ms = 2000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 5000\nrefinement_cap = 3\nfile_min_kept_share = 0.75\nfile_min_mature_windows = 2\nmodel = \"wespeaker-fbank-v1\"\nmodel_path = \"{}\"\nmodel_sha256 = \"{digest}\"\n",
         database.display(),
         model.display(),
     )
@@ -961,6 +965,7 @@ async fn enrol_jack(database: &Path, model: &Path, digest: &str) -> PersonId {
         embedder: Arc::new(ModelVoiceEmbedder::new(engine).unwrap()),
         policy: identity_policy(),
         min_kept_share: 0.75,
+        min_mature_windows: 2,
     }
     .run(
         FileEnrolmentRequest {
@@ -1068,10 +1073,13 @@ async fn a_configured_model_identifies_a_media_bridge_turn() {
         directory.path().display().to_string(),
         model.display().to_string(),
         env!("CARGO_MANIFEST_DIR").to_owned(),
+        SPEAKER_KEY.to_owned(),
+        KEY.to_owned(),
+        CREDENTIAL.to_owned(),
     ] {
         assert!(
             !stderr.contains(&private),
-            "standard error quoted a name or a path: {stderr}"
+            "standard error quoted a name, a path, a key or a credential: {stderr}"
         );
     }
 }

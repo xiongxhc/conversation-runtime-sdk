@@ -87,7 +87,7 @@ fn section(key_env: &str) -> String {
 
 fn section_with_model(key_env: &str, model_path: &Path, model_sha256: &str) -> String {
     format!(
-        "key_env = \"{key_env}\"\nwait_ms = 1000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 15000\nrefinement_cap = 3\nfile_min_kept_share = 0.75\nmodel = \"wespeaker-fbank-v1\"\nmodel_path = \"{}\"\nmodel_sha256 = \"{model_sha256}\"\n",
+        "key_env = \"{key_env}\"\nwait_ms = 1000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 15000\nrefinement_cap = 3\nfile_min_kept_share = 0.75\nfile_min_mature_windows = 3\nmodel = \"wespeaker-fbank-v1\"\nmodel_path = \"{}\"\nmodel_sha256 = \"{model_sha256}\"\n",
         model_path.to_string_lossy().replace('\\', "\\\\")
     )
 }
@@ -782,6 +782,23 @@ async fn a_configuration_without_file_min_kept_share_is_refused_before_the_audio
     assert_eq!(
         result.unwrap_err(),
         "people enrol requires file_min_kept_share"
+    );
+    assert_eq!(output, "");
+}
+
+#[tokio::test]
+async fn a_configuration_without_file_min_mature_windows_is_refused_before_the_audio_is_opened() {
+    let key_env = "CONVERSATION_TEST_PEOPLE_ENROL_KEY_NO_MATURE_WINDOWS";
+    let without_windows = section(key_env).replace("file_min_mature_windows = 3\n", "");
+    let fixture = Fixture::with_section(key_env, Some(&without_windows));
+
+    let (output, result) = fixture
+        .enrol(name("Jack"), &fixture.missing_audio(), false)
+        .await;
+
+    assert_eq!(
+        result.unwrap_err(),
+        "people enrol requires file_min_mature_windows"
     );
     assert_eq!(output, "");
 }

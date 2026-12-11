@@ -84,7 +84,13 @@ maturity          <provisional|mature>
   `[speaker_identity]`, summed, including a whole stretch that short. Removed
   pauses are not counted.
   `stored-speech-ms` is the speech in the kept windows.
-- `maturity` is what the person is, or would be, after the run.
+- `maturity` is what the person is, or would be, after the run. A run makes a
+  person mature when the speech already stored for them and the speech it keeps
+  reach `maturity_speech_ms` together, and the run itself keeps at least
+  `file_min_mature_windows` windows. A clip cut into fewer windows leaves the
+  person provisional however much speech it holds; a later clip with enough
+  windows can then make them mature, the speech stored before counting as
+  usual. The owner is never marked mature.
 
 The reasons:
 
@@ -95,7 +101,8 @@ The reasons:
 - `unknown-person`: no person has that identifier.
 - `short-of-maturity`: the person is mature, holds no sample from the current
   embedding model, and the speech the run would keep is under
-  `maturity_speech_ms`.
+  `maturity_speech_ms` or the windows it would keep are fewer than
+  `file_min_mature_windows`.
 - `matches-another-person`: the clip is confidently another known person, or,
   for the owner, resembles one.
 - `not-one-voice`: too few of the clip's windows match its most typical window.
@@ -119,6 +126,7 @@ sentence on standard error, after `people command failed: `:
   `delete` or a stored `enrol` that prints this has still made its change.
 - `people enrol requires a speaker_identity section`
 - `people enrol requires file_min_kept_share`
+- `people enrol requires file_min_mature_windows`
 - `the audio is longer than 10 minutes`
 - `the audio file could not be read`
 - `the audio must be 16 kHz mono 16-bit PCM WAV`
@@ -155,9 +163,10 @@ a clip that does not match it is refused as `does-not-match-target`.
 
 The configuration needs a `[speaker_identity]` section with
 `file_min_kept_share`: the share of the clip's windows that must be kept for the
-run to store anything, above 0 and at most 1, with no default. The section and
-the key are checked before the audio is opened, and so is a name that cannot be
-stored.
+run to store anything, above 0 and at most 1, with no default; and
+`file_min_mature_windows`: the number of windows the run must keep before it can
+make a person mature, at least 1, with no default. The section and the keys are
+checked before the audio is opened, and so is a name that cannot be stored.
 
 The audio must be a 16 kHz mono 16-bit PCM WAV file. Anything else is refused;
 nothing is resampled. A file larger than 20 MiB, or longer than 10 minutes, is
@@ -191,7 +200,8 @@ run each. Each person's id, names, memories and maturity are kept.
   for a person with no voice: the clip must be one voice and must not
   confidently match anyone else.
 - A mature person stays mature. Their run is refused as `short-of-maturity`
-  unless the speech it keeps reaches `maturity_speech_ms` on its own.
+  unless the speech it keeps reaches `maturity_speech_ms` on its own and it
+  keeps at least `file_min_mature_windows` windows.
 - The new voice is not compared with the person's voice under the old model, so
   a clip of the wrong person is undone only by deleting the person.
 - The counts `list` prints include samples of every model. The limit of 64

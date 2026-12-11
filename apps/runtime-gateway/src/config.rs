@@ -2655,6 +2655,10 @@ struct SpeakerIdentityConfig {
     /// The share of a clip's windows `people enrol` must keep; the gateway does not use it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file_min_kept_share: Option<f32>,
+    /// The kept windows one clip needs before `people enrol` can make a person mature from
+    /// it; the gateway does not use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file_min_mature_windows: Option<usize>,
     /// The voice embedding model's kind, one of `SpeakerEmbeddingKind`'s names.
     model: String,
     /// The model file, by absolute path.
@@ -2680,6 +2684,9 @@ pub struct SpeakerIdentitySettings {
     pub wait: Duration,
     /// The share of a clip's windows `people enrol` must keep, when configured.
     pub file_min_kept_share: Option<f32>,
+    /// The kept windows one clip needs before `people enrol` can make a person mature from
+    /// it, when configured.
+    pub file_min_mature_windows: Option<usize>,
     /// The voice embedding model this deployment names; `load_embedder` reads it.
     pub model: VoiceModelSettings,
     /// Where each sidecar session appends its content-free turn-audio arrival record.
@@ -2769,6 +2776,11 @@ impl SpeakerIdentityConfig {
                 "speaker identity file_min_kept_share must be above 0 and at most 1",
             ));
         }
+        if self.file_min_mature_windows == Some(0) {
+            return Err(config_error(
+                "speaker identity file_min_mature_windows must be at least 1",
+            ));
+        }
         let model = self.model_settings()?;
         if self
             .turn_audio_record
@@ -2784,6 +2796,7 @@ impl SpeakerIdentityConfig {
             policy,
             wait: Duration::from_millis(self.wait_ms),
             file_min_kept_share: self.file_min_kept_share,
+            file_min_mature_windows: self.file_min_mature_windows,
             model,
             turn_audio_record: self.turn_audio_record.clone(),
         })

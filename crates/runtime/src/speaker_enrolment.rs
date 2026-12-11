@@ -61,7 +61,8 @@ pub enum EnrolmentRefusal {
     NameTaken,
     UnknownPerson,
     /// A mature person with no voice from the current model, and a clip whose kept speech is
-    /// under `maturity_speech_ms`.
+    /// under `maturity_speech_ms` or whose kept windows are fewer than the run's minimum for
+    /// maturity.
     ShortOfMaturity,
     MatchesAnotherPerson(PersonId),
     NotOneVoice,
@@ -352,6 +353,8 @@ pub struct FileEnrolment {
     pub policy: IdentityPolicy,
     /// The share of a clip's windows that must be kept for the run to store anything.
     pub min_kept_share: f32,
+    /// The kept windows one clip needs before it can make a person mature.
+    pub min_mature_windows: usize,
 }
 
 pub struct FileEnrolmentRequest {
@@ -440,6 +443,11 @@ impl FileEnrolment {
         if !(self.min_kept_share > 0.0 && self.min_kept_share <= 1.0) {
             return Err(configuration_error(
                 "speaker identity file kept share must be above 0 and at most 1",
+            ));
+        }
+        if self.min_mature_windows == 0 {
+            return Err(configuration_error(
+                "speaker identity file mature windows must be at least 1",
             ));
         }
 
@@ -575,23 +583,26 @@ impl FileEnrolment {
             return Ok(refused(EnrolmentRefusal::MatchesAnotherPerson(resembled)));
         }
 
-        // 7. Maturity. The owner is never marked mature, and a mature person is never made
-        // provisional: one with no voice from the current model is enrolled again only from
-        // a clip whose kept speech reaches maturity on its own.
+        // 7. Maturity. One clip makes a person mature only from enough kept windows. The
+        // owner is never marked mature, and a mature person is never made provisional: one
+        // with no voice from the current model is enrolled again only from a clip whose kept
+        // speech and windows reach maturity on their own.
         let kept_speech_ms: u64 = decision
             .kept
             .iter()
             .map(|kept| u64::from(windows[kept.index].speech_ms))
             .sum();
+        let enough_windows = decision.kept.len() >= self.min_mature_windows;
         let enrolled_again = person.is_some() && !owner && voice == TargetVoice::None;
         if enrolled_again
             && maturity == PersonMaturity::Mature
-            && kept_speech_ms < u64::from(self.policy.maturity_speech_ms)
+            && (kept_speech_ms < u64::from(self.policy.maturity_speech_ms) || !enough_windows)
         {
             return Ok(refused(EnrolmentRefusal::ShortOfMaturity));
         }
         let stored_speech_ms = person.map_or(0, |person| directory.speech_ms(person));
         let mark_mature = !trusted
+            && enough_windows
             && stored_speech_ms + kept_speech_ms >= u64::from(self.policy.maturity_speech_ms);
 
         // 8. Write once, or not at all.

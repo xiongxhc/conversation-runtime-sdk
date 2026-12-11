@@ -399,3 +399,63 @@ fn file_min_kept_share_is_optional_and_checked_when_present() {
         Some("speaker identity file_min_kept_share must be above 0 and at most 1".to_owned())
     );
 }
+
+#[test]
+fn file_min_mature_windows_is_optional_and_checked_when_present() {
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_MATURE_WINDOWS";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    let fixture = tempfile::tempdir().unwrap();
+    let (_, store) = initialized_store(fixture.path());
+    let with_windows =
+        |value: &str| format!("{}file_min_mature_windows = {value}\n", section(key_env));
+
+    let absent: SpeakerIdentityConfig = toml::from_str(&section(key_env)).unwrap();
+    assert_eq!(
+        absent.settings(&store).unwrap().file_min_mature_windows,
+        None
+    );
+
+    for (value, expected) in [("1", 1), ("4", 4)] {
+        let present: SpeakerIdentityConfig = toml::from_str(&with_windows(value)).unwrap();
+        assert_eq!(
+            present.settings(&store).unwrap().file_min_mature_windows,
+            Some(expected)
+        );
+    }
+
+    let zero: SpeakerIdentityConfig = toml::from_str(&with_windows("0")).unwrap();
+    assert_eq!(
+        zero.settings(&store).err().map(|error| error.to_string()),
+        Some("speaker identity file_min_mature_windows must be at least 1".to_owned())
+    );
+
+    for value in ["-1", "1.5", "\"two\"", "true"] {
+        assert!(
+            toml::from_str::<SpeakerIdentityConfig>(&with_windows(value)).is_err(),
+            "{value}"
+        );
+    }
+
+    // The gateway starts without it, and its own loaders refuse 0 the same way.
+    let database = fixture.path().join("runtime.sqlite3");
+    let path = fixture.path().join("gateway.toml");
+    std::fs::write(&path, config(&database, key_env)).unwrap();
+    assert!(GatewayConfig::load_with_test_voice_embedder(&path, stand_in_embedder()).is_ok());
+    std::fs::write(
+        &path,
+        config(&database, key_env) + "file_min_mature_windows = 0\n",
+    )
+    .unwrap();
+    assert_eq!(
+        GatewayConfig::load_with_test_voice_embedder(&path, stand_in_embedder())
+            .err()
+            .map(|error| error.to_string()),
+        Some("speaker identity file_min_mature_windows must be at least 1".to_owned())
+    );
+    assert_eq!(
+        GatewayConfig::people_access(&path)
+            .err()
+            .map(|error| error.to_string()),
+        Some("speaker identity file_min_mature_windows must be at least 1".to_owned())
+    );
+}

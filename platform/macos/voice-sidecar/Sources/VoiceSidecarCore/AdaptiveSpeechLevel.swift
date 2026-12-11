@@ -5,12 +5,13 @@
 /// `lowestSpeechLevel` and `highestSpeechLevel`. The floor is the median level
 /// of the last `historyTenths` tenths in which no segment was open.
 public struct AdaptiveSpeechLevel: Equatable, Sendable {
-    /// Today's fixed level, and the ceiling of the adaptive one, so a tenth that
-    /// counts as speech today never stops counting. It was calibrated against
-    /// capture with the voice-processing AGC disabled: quiet-room RMS measures
-    /// 0.004-0.028 and near-mic speech peaks 0.05-0.13, so 0.04 rejects the
-    /// noise floor while keeping speech onsets detectable. WhisperKit's default
-    /// (0.02) sits inside the noise band and fires on ambient sound.
+    /// The earlier fixed level of 0.04, and the ceiling of the adaptive one, so
+    /// a tenth that counted as speech at the fixed level still counts. It was
+    /// calibrated against capture with the voice-processing AGC disabled:
+    /// quiet-room RMS measures 0.004-0.028 and near-mic speech peaks
+    /// 0.05-0.13, so 0.04 rejects the noise floor while keeping speech onsets
+    /// detectable. WhisperKit's default (0.02) sits inside the noise band and
+    /// fires on ambient sound.
     public static let highestSpeechLevel: Float = 0.04
 
     /// The level for a silent floor. A headset that gates to silence reads
@@ -23,11 +24,14 @@ public struct AdaptiveSpeechLevel: Equatable, Sendable {
     public static let floorFactor: Float = 15
 
     /// 300 tenths is the last 30 seconds: long enough that one burst of
-    /// speech cannot move the median, short enough to follow a device change.
+    /// speech cannot move the median, short enough to follow a change in the
+    /// room within a session. A capture discontinuity, which the capture ring
+    /// or the voice mailbox overflowing produces, clears the history; a device
+    /// change ends the session, and the next session starts with an empty one.
     public static let historyTenths = 300
 
     /// Fewer tenths than this say too little about the floor, so the level
-    /// stays at today's value until 2 seconds of them have been recorded.
+    /// stays at the highest level until 2 seconds of them have been recorded.
     public static let warmUpTenths = 20
 
     private var levels: [Float] = []

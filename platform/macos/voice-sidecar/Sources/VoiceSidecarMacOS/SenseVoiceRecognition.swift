@@ -614,6 +614,10 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
         _ window: [Float],
         endingAt capturePosition: UInt64
     ) async throws {
+        // The voice-window worker is serial, so no other window or reset
+        // reaches `windowSpeech` across the `voiceWindow` emit before
+        // `gateObserved`; a `start` in between replaces it with a value that
+        // has nothing to record.
         let decision = windowSpeech.decide(window)
         let isSpeech = decision.isSpeech
         if isSpeech {

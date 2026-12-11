@@ -160,8 +160,10 @@ calibration recorded in the code.
 - Unit tests that run the level and the speech gate together as the backends
   do: after silence, a steady sound of 0.015 ends its own segment and the
   level is 0.04 from then on; after silence, noise of 0.004 to 0.028 brings
-  the level back to 0.04 within an asserted number of tenths; and an unbroken
-  12 s sentence at 0.02 leaves the level at 0.01.
+  the level back to 0.04 within an asserted number of tenths; an unbroken
+  12 s sentence at 0.02 after 20 s of silence leaves the level at 0.01; and
+  the same sentence after only 3 s of silence raises the level to 0.04 and
+  ends its own segment, at the tenth the test pins.
 - A test on the SenseVoice backend, run when its model is installed: after
   2 s of silence a clip scaled to sit between 0.01 and 0.04 starts speech, and
   the same clip straight after a capture discontinuity does not.
@@ -189,6 +191,11 @@ calibration recorded in the code.
   then decides whether there are words. While the companion is replying,
   such a sound cancels the reply before anything is decoded, as speech
   would.
+- **The first seconds of a session.** With little history a long unbroken
+  sentence is most of it. On a silent-floor microphone, a quiet sentence that
+  runs past 5 s within about the first 7 s of a session lifts the level to
+  0.04 and ends its own segment; the level comes back down once silence is
+  again more than half the history.
 - **One recording.** The rule's constants (the 30 seconds, the 20 tenths, the
   5 seconds and the factor) come from one session. They are named constants with their
   reason written beside them.

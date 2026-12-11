@@ -30,7 +30,7 @@ private func record(
 }
 
 @Test
-func warmUpHoldsTodaysLevel() {
+func warmUpHoldsTheHighestLevel() {
     var speech = AdaptiveSpeechLevel()
     #expect(near(speech.speechLevel, 0.04))
 
@@ -51,7 +51,7 @@ func aSilentFloorGivesTheLowestLevel() {
 }
 
 @Test
-func theLevelRisesWithTheFloorAndStopsAtTodays() {
+func theLevelRisesWithTheFloorAndStopsAtTheHighest() {
     let expectations: [(floor: Float, level: Float)] = [
         (0.001, 0.025), (0.002, 0.04), (0.004, 0.04), (0.5, 0.04),
     ]
@@ -63,7 +63,7 @@ func theLevelRisesWithTheFloorAndStopsAtTodays() {
 }
 
 @Test
-func anOpenMicrophoneBehavesAsToday() {
+func anOpenMicrophoneKeepsTheEarlierFixedLevel() {
     var speech = AdaptiveSpeechLevel()
     var noise = NoiseLevels()
     for _ in 0..<600 {
@@ -86,16 +86,18 @@ func aGatedMicrophoneIsDetected() {
 }
 
 @Test
-func quietSpeechAndEchoNeverPushPastTodaysLevel() {
+func quietSpeechAndEchoHoldTheHighestLevel() {
     var speech = AdaptiveSpeechLevel()
     for index in 0..<1_000 {
         speech.recordClosedTenth(level: index.isMultiple(of: 2) ? 0.03 : 0.2)
-        #expect(speech.speechLevel <= 0.04 + tolerance)
+        if index >= 19 {
+            #expect(near(speech.speechLevel, 0.04))
+        }
     }
 }
 
 @Test
-func silenceThenNoiseReturnsToTodaysLevelAfter150Tenths() {
+func silenceThenNoiseReturnsToTheHighestLevelAfter150Tenths() {
     var speech = AdaptiveSpeechLevel()
     record(0, times: 200, into: &speech)
 
@@ -112,10 +114,25 @@ func silenceThenNoiseReturnsToTodaysLevelAfter150Tenths() {
 @Test
 func onlyTheLast300TenthsCount() {
     var speech = AdaptiveSpeechLevel()
-    record(0, times: 300, into: &speech)
     record(0.005, times: 300, into: &speech)
-
     #expect(near(speech.speechLevel, 0.04))
+
+    record(0, times: 300, into: &speech)
+    #expect(near(speech.speechLevel, 0.01))
+}
+
+@Test
+func anOddCountTakesTheMiddleTenth() {
+    // 21 tenths: the median is the 11th smallest, index 21 / 2 = 10.
+    var mostlyZeros = AdaptiveSpeechLevel()
+    record(0, times: 11, into: &mostlyZeros)
+    record(0.004, times: 10, into: &mostlyZeros)
+    #expect(near(mostlyZeros.speechLevel, 0.01))
+
+    var mostlyNoise = AdaptiveSpeechLevel()
+    record(0, times: 10, into: &mostlyNoise)
+    record(0.004, times: 11, into: &mostlyNoise)
+    #expect(near(mostlyNoise.speechLevel, 0.04))
 }
 
 @Test

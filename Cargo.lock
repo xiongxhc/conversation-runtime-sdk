@@ -587,6 +587,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "conversation-speaker-probe"
+version = "0.1.0"
+dependencies = [
+ "conversation-model-adapters",
+ "conversation-runtime",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml 0.8.2",
+]
+
+[[package]]
 name = "conversation-tts-probe"
 version = "0.1.0"
 dependencies = [

@@ -123,10 +123,18 @@ impl WavPcmDecoder {
 
 /// 16 kHz mono 16-bit PCM WAV as samples in -1.0..1.0. Any other format is an error.
 pub fn wav_pcm16_mono_16k(bytes: &[u8]) -> Result<Vec<f32>, AdapterError> {
+    Ok(wav_pcm16_mono(bytes, 16_000)?
+        .into_iter()
+        .map(|sample| f32::from(sample) / 32_768.0)
+        .collect())
+}
+
+/// Mono 16-bit PCM WAV at exactly `sample_rate_hz`, as its samples. Any other format is an error.
+pub fn wav_pcm16_mono(bytes: &[u8], sample_rate_hz: u32) -> Result<Vec<i16>, AdapterError> {
     let (format, data_bytes) = parse_wav(bytes, bytes.len(), &mut || Ok(()))?;
-    if format.sample_rate_hz() != 16_000 || format.channels() != 1 {
+    if format.sample_rate_hz() != sample_rate_hz || format.channels() != 1 {
         return Err(AdapterError::new(
-            "WAV audio must be 16 kHz mono 16-bit PCM",
+            "WAV audio is not mono 16-bit PCM at the expected rate",
         ));
     }
     if !data_bytes.is_multiple_of(2) {
@@ -142,7 +150,7 @@ pub fn wav_pcm16_mono_16k(bytes: &[u8]) -> Result<Vec<f32>, AdapterError> {
     })?;
     Ok(pcm_bytes
         .chunks_exact(2)
-        .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32_768.0)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
         .collect())
 }
 

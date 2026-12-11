@@ -9,6 +9,7 @@ members = [
     "tests/latency",
     "tests/memory",
     "tests/ollama",
+    "tests/speaker",
     "tests/tts",
     "tests/voice",
 ]

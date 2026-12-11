@@ -1,6 +1,6 @@
 use conversation_model_adapters::{
-    wav_pcm16_mono_16k, AudioFormat, PcmSampleFormat, SynthesizedAudio, WavPcmDecoder,
-    MAX_PCM_FRAME_BYTES,
+    wav_pcm16_mono, wav_pcm16_mono_16k, AudioFormat, PcmSampleFormat, SynthesizedAudio,
+    WavPcmDecoder, MAX_PCM_FRAME_BYTES,
 };
 use conversation_protocol::{GenerationId, TurnId, UtteranceId};
 
@@ -206,6 +206,23 @@ fn a_16k_mono_pcm16_file_decodes_to_scaled_samples() {
     let samples = wav_pcm16_mono_16k(audio.bytes()).unwrap();
 
     assert_eq!(samples, vec![0.5, 0.0, -0.5, -1.0, 32_767.0 / 32_768.0]);
+}
+
+#[test]
+fn a_24k_mono_pcm16_file_decodes_at_24k_and_is_refused_at_16k() {
+    let audio = wav_with_chunks([
+        (*b"fmt ", pcm_format_body(1, 24_000, 1, 16)),
+        (*b"data", pcm16_bytes(&[16_384, 0])),
+        (*b"data", pcm16_bytes(&[i16::MIN, i16::MAX])),
+    ]);
+
+    assert_eq!(
+        wav_pcm16_mono(audio.bytes(), 24_000).unwrap(),
+        vec![16_384, 0, i16::MIN, i16::MAX]
+    );
+    assert!(wav_pcm16_mono(audio.bytes(), 16_000).is_err());
+    assert!(wav_pcm16_mono_16k(audio.bytes()).is_err());
+    assert!(wav_pcm16_mono(pcm16_wav(24_000, 2, vec![0_i16; 4]).bytes(), 24_000).is_err());
 }
 
 #[test]

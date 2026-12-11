@@ -21,6 +21,7 @@ mod openai_diarization;
 mod openai_language;
 mod openai_speech_recognition;
 mod recognition;
+mod resample;
 mod speaker_embedding;
 mod speaker_fbank;
 mod speech;
@@ -98,6 +99,7 @@ pub use recognition::{
     FinalizedUtterance, RecognitionEvent, RecognitionHypothesis, RecognitionStream,
     SpeechRecognizer,
 };
+pub use resample::resample_24k_to_16k;
 pub use speaker_embedding::{
     speaker_model_digest, SpeakerEmbeddingEngine, SpeakerEmbeddingError, SpeakerEmbeddingKind,
     SpeakerEmbeddingLoadError, MAX_EMBEDDING_SAMPLES, MAX_SPEAKER_MODEL_BYTES,
@@ -119,7 +121,7 @@ pub use voice_mock::{
     MockAudioCapture, MockContinuousAudioOutput, MockGenerationLanguageModel, MockSpeechRecognizer,
     MockStreamingSpeechSynthesizer, MockVoiceCaptureControl, MockVoiceInput, MockVoiceIoFactory,
 };
-pub use wav_pcm::{wav_pcm16_mono_16k, WavPcmDecoder};
+pub use wav_pcm::{wav_pcm16_mono, wav_pcm16_mono_16k, WavPcmDecoder};
 
 pub type AdapterFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AdapterError>> + Send + 'a>>;
 

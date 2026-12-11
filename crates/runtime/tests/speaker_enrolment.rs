@@ -5,7 +5,8 @@
 //! five axes: Chris on the first, Jack on the second, a stranger nobody has stored on the
 //! fifth. The policy is the rules' own, except that maturity takes three windows (15 s)
 //! so that one window short of it is a whole window. One clip can make a person mature from
-//! three kept windows; the tests of that number raise it.
+//! one kept window, so that only speech decides maturity; the tests of the window minimum
+//! raise it.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 use SignatureRole::{Anchor, Enrolment, Refinement};
 
 const SHARE: f32 = 0.75;
-const MATURE_WINDOWS: usize = 3;
+const MATURE_WINDOWS: usize = 1;
 const WINDOW: usize = 80_000;
 
 // Levels a clip's stretches are made of; each names the voice the embedder returns.
@@ -476,6 +477,28 @@ async fn a_second_clip_can_then_mature_them() {
         fixture.roles(jack),
         [Anchor, Enrolment, Enrolment, Enrolment, Enrolment, Enrolment, Enrolment]
     );
+}
+
+#[tokio::test]
+async fn windows_are_counted_per_run_not_across_runs() {
+    let fixture = Fixture::needing(4);
+    fixture.run(new_person("Jack"), clip(&[JACK; 3])).await;
+    let jack = only_person_named(&fixture, "jack");
+
+    // Three windows and then two more: five across the runs, never four in one. The speech,
+    // 15 s and then 4 s, is enough.
+    let report = fixture
+        .run(FileEnrolmentTarget::Person(jack), short_windows(JACK, 2))
+        .await;
+
+    assert_eq!(
+        report,
+        FileEnrolmentReport {
+            stored_speech_ms: 4_000,
+            ..stored(jack, 2, PersonMaturity::Provisional)
+        }
+    );
+    assert_eq!(fixture.maturity(jack), PersonMaturity::Provisional);
 }
 
 #[tokio::test]

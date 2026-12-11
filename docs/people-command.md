@@ -90,7 +90,9 @@ maturity          <provisional|mature>
   `file_min_mature_windows` windows. A clip cut into fewer windows leaves the
   person provisional however much speech it holds; a later clip with enough
   windows can then make them mature, the speech stored before counting as
-  usual. The owner is never marked mature.
+  usual. Only windows the run stores count, so windows left out because the
+  person's samples for this model are at the limit do not count toward the
+  minimum. The owner is never marked mature.
 
 The reasons:
 

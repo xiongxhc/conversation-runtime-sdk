@@ -570,6 +570,8 @@ pub async fn score(
                     margin,
                     ..values.policy.clone()
                 };
+                // Whether the gateway would accept this pair with the file's other values.
+                let valid = u8::from(policy.validate().is_ok());
                 for &split in &splits {
                     let mut counts = Counts::default();
                     for scored in scored.iter().filter(|scored| scored.item.split == split) {
@@ -577,7 +579,8 @@ pub async fn score(
                     }
                     let _ = writeln!(
                         output,
-                        "grid confident_score={confident_score:.4} margin={margin:.4} split={} {}",
+                        "grid confident_score={confident_score:.4} margin={margin:.4} split={} {} \
+                         valid={valid}",
                         split.word(),
                         counts.fields()
                     );

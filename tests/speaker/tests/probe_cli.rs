@@ -541,28 +541,35 @@ fn the_grid_counts_follow_the_shipped_classifier() {
         &score_arguments(
             directory.path(),
             &manifest,
-            &["--confident-scores", "0.5,1.0", "--margins", "0.0"],
+            &["--confident-scores", "0.5,0.8,1.0", "--margins", "0.0"],
         ),
     ));
 
+    // The values file holds possible 0.60 and anchor 0.85: 0.5 is below possible and 1.0
+    // above anchor, so the gateway would refuse both; 0.8 it would accept.
     let grid: Vec<&String> = lines
         .iter()
         .filter(|line| line.starts_with("grid "))
         .collect();
-    assert_eq!(grid.len(), 2, "{lines:?}");
-    let low = line_starting(
-        &lines,
-        "grid confident_score=0.5000 margin=0.0000 split=tune ",
-    );
-    assert_eq!(field(low, "items"), "3");
-    assert_eq!(field(low, "confident_correct"), "3");
-    let high = line_starting(
-        &lines,
-        "grid confident_score=1.0000 margin=0.0000 split=tune ",
-    );
-    assert_eq!(field(high, "items"), "3");
-    assert_eq!(field(high, "confident_correct"), "0");
-    assert_eq!(field(high, "confident_wrong"), "0");
+    assert_eq!(grid.len(), 3, "{lines:?}");
+    for (confident, correct, possible, valid) in [
+        ("0.5000", "3", "0", "0"),
+        ("0.8000", "3", "0", "1"),
+        // At the strictest setting no score reaches 1.0, so all three items, each at least
+        // 0.80 for its own person, went to possible.
+        ("1.0000", "0", "3", "0"),
+    ] {
+        let line = line_starting(
+            &lines,
+            &format!("grid confident_score={confident} margin=0.0000 split=tune "),
+        );
+        assert_eq!(field(line, "items"), "3", "{line}");
+        assert_eq!(field(line, "confident_correct"), correct, "{line}");
+        assert_eq!(field(line, "confident_wrong"), "0", "{line}");
+        assert_eq!(field(line, "possible"), possible, "{line}");
+        assert_eq!(field(line, "unknown"), "0", "{line}");
+        assert!(line.ends_with(&format!(" valid={valid}")), "{line}");
+    }
 
     let mut one_grid = score_arguments(directory.path(), &manifest, &["--margins", "0.0"]);
     assert_fixed_failure(
@@ -691,4 +698,103 @@ fn the_temporary_store_is_gone_when_the_probe_ends() {
     );
     assert_fixed_failure(&output, "this audio must be 16 kHz", directory.path());
     assert_eq!(std::fs::read_dir(&temporary).unwrap().count(), 0);
+}
+
+/// Labels 1 (300 Hz) and 2 (3000 Hz) enrolled; one 2 s item labelled 2 whose voice is a third
+/// generated voice, 450 Hz (seed 33, the first 32,000 samples of a 177,600-sample file). On the
+/// toy model that voice scores about 0.79 against label 1 and about 0.24 against label 2.
+fn wrong_name_manifest(directory: &Path) -> PathBuf {
+    let near = directory.join("near.wav");
+    write_wav(
+        &near,
+        16_000,
+        &pcm16(&synthetic_voice(450.0, 16_000, 177_600, 33)),
+    );
+    let text = voices(directory)
+        + &format!("[[audio]]\nid = 8\npath = {near:?}\nrate_hz = 16000\n\n")
+        + &enrol(1, 1, 177_600, "main")
+        + &enrol(2, 2, 177_600, "main")
+        + &item(2, 8, 32_000, "room-room", false);
+    write_manifest(directory, &text)
+}
+
+/// Both settings are valid with the values file (possible 0.60 <= confident <= anchor 0.85).
+const WRONG_NAME_GRID: [&str; 4] = ["--confident-scores", "0.75,0.80", "--margins", "0.10"];
+
+fn grid_line<'a>(lines: &'a [String], confident: &str) -> &'a str {
+    let line = line_starting(
+        lines,
+        &format!("grid confident_score={confident} margin=0.1000 split=tune "),
+    );
+    assert!(line.ends_with(" valid=1"), "{line}");
+    line
+}
+
+#[test]
+fn a_voice_confidently_given_to_another_label_counts_as_confident_wrong() {
+    let directory = tempfile::tempdir().unwrap();
+    let manifest = wrong_name_manifest(directory.path());
+    let lines = stdout_lines(&probe(
+        "score",
+        &score_arguments(directory.path(), &manifest, &WRONG_NAME_GRID),
+    ));
+
+    // The premise: the item's best person is label 1, scored between 0.75 and 0.80 and leading
+    // the runner-up by more than 0.10.
+    let item = line_starting(&lines, "item index=0 label=2 known=1 ");
+    assert_eq!(field(item, "best"), "1", "{item}");
+    let best = score(field(item, "best_score"));
+    assert!(best > 0.75 && best < 0.80, "{item}");
+    assert!(best - score(field(item, "runner_up")) > 0.10, "{item}");
+    assert_eq!(field(item, "evidence"), "possible", "{item}");
+
+    // At 0.75 the one item is confident for label 1, not its own label 2: one wrong name.
+    let loose = grid_line(&lines, "0.7500");
+    assert_eq!(field(loose, "items"), "1");
+    assert_eq!(field(loose, "confident_wrong"), "1", "{loose}");
+    assert_eq!(field(loose, "confident_correct"), "0", "{loose}");
+    assert_eq!(field(loose, "possible"), "0", "{loose}");
+    // At 0.80 its score falls short of confident but reaches possible 0.60.
+    let strict = grid_line(&lines, "0.8000");
+    assert_eq!(field(strict, "confident_wrong"), "0", "{strict}");
+    assert_eq!(field(strict, "possible"), "1", "{strict}");
+    assert_eq!(field(strict, "left_out_items"), "0", "{strict}");
+}
+
+#[test]
+fn a_left_out_voice_confident_for_another_label_counts_as_left_out_confident() {
+    let directory = tempfile::tempdir().unwrap();
+    let manifest = wrong_name_manifest(directory.path());
+    let mut extra = vec!["--leave-one-out"];
+    extra.extend(WRONG_NAME_GRID);
+    let lines = stdout_lines(&probe(
+        "score",
+        &score_arguments(directory.path(), &manifest, &extra),
+    ));
+
+    // Only label 2 has items, so one pass: a store holding label 1 alone. The item scores the
+    // same against label 1 and, with nobody else, leads by its whole score.
+    let left_out = line_starting(&lines, "item index=0 label=2 known=0 ");
+    assert_eq!(field(left_out, "best"), "1", "{left_out}");
+    assert_eq!(field(left_out, "runner_up"), "-", "{left_out}");
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.starts_with("item "))
+            .count(),
+        2
+    );
+
+    // At 0.75 the left-out line is confident for label 1, and the known line a wrong name.
+    let loose = grid_line(&lines, "0.7500");
+    assert_eq!(field(loose, "left_out_items"), "1", "{loose}");
+    assert_eq!(field(loose, "left_out_confident"), "1", "{loose}");
+    assert_eq!(field(loose, "left_out_possible"), "0", "{loose}");
+    assert_eq!(field(loose, "confident_wrong"), "1", "{loose}");
+    // At 0.80 it is counted apart, as possible, and nothing is confident.
+    let strict = grid_line(&lines, "0.8000");
+    assert_eq!(field(strict, "left_out_confident"), "0", "{strict}");
+    assert_eq!(field(strict, "left_out_possible"), "1", "{strict}");
+    assert_eq!(field(strict, "left_out_unknown"), "0", "{strict}");
+    assert_eq!(field(strict, "confident_wrong"), "0", "{strict}");
 }

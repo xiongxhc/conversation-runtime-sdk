@@ -52,7 +52,8 @@ signature for the test input`, `the measurement could not be completed`.
 ## The manifest
 
 TOML. Unknown keys are refused everywhere. Tags are 1 to 32 characters of `a-z`, `0-9`
-and `-`. Ranges are `[start, end)` in samples at the file's own rate, with `start < end`.
+and `-`. Tags and labels must not be names or anything else that identifies a person: the
+probe prints them in its output. Ranges are `[start, end)` in samples at the file's own rate, with `start < end`.
 
 ```toml
 [[audio]]
@@ -135,7 +136,7 @@ windows' speech and `dropped_ms` the speech at the end too short for a window; `
 enrol index=<n> label=<l> set=<s> outcome=<stored|refused> reason=<code|-> windows=<n> kept=<n> not_matching=<n> over_limit=<n> dropped_ms=<n> stored_speech_ms=<n> maturity=<provisional|mature|->
 item index=<n> label=<l> known=<0|1> split=<s> condition=<c> group=<g> ms=<n> best=<label|-> best_score=<v|-> runner_up=<v|-> evidence=<confident|possible|unknown|none> embed_us=<n>
 summary split=<s> group=<g> condition=<c> length=<short|medium|long|all> items=<n> confident_correct=<n> confident_wrong=<n> possible=<n> unknown=<n> left_out_items=<n> left_out_confident=<n> left_out_possible=<n> left_out_unknown=<n>
-grid confident_score=<v> margin=<v> split=<s> items=<n> ... left_out_unknown=<n>
+grid confident_score=<v> margin=<v> split=<s> items=<n> ... left_out_unknown=<n> valid=<0|1>
 ```
 
 - `enrol`: one line per entry of the chosen set, `index` being its position among all
@@ -167,6 +168,10 @@ grid confident_score=<v> margin=<v> split=<s> items=<n> ... left_out_unknown=<n>
 - `grid`: only with both grid lists; for every confident score, margin and split that has
   lines, the same counts over all of that split's lines, each from the runtime's
   classifier with the values file's `confident_score` and `margin` replaced by the pair.
+  `valid` is 1 when the runtime's `IdentityPolicy::validate` accepts the values file with
+  that pair substituted, and 0 when the gateway would refuse it (for example a confident
+  score below `possible_score` or above `anchor_score`). A line with `valid=0` is shown for
+  comparison only and must never be chosen.
 
 `anchors`:
 
@@ -200,8 +205,8 @@ The design's Stage 2, in the order it is run on the owner's machine.
 5. **The runs** (`score`): the baseline with leave-one-out and the grid, so unknown voices
    are counted; the enrol sets by length, for `maturity_speech_ms`; the two-voice sets, for
    what each run kept or refused and how items of both kinds then score; and `timing`.
-6. **Values.** From the tuning lines of the grid, the `confident_score` and `margin` with
-   `confident_wrong` 0 and `left_out_confident` 0 and the fewest `possible` plus `unknown`.
+6. **Values.** From the tuning lines of the grid with `valid=1`, the `confident_score` and
+   `margin` with `confident_wrong` 0 and `left_out_confident` 0 and the fewest `possible` plus `unknown`.
    The held-out half is scored once at those values; if it names an item wrongly, the next
    setting at which neither half does is taken, and the report says the held-out half is no
    longer an independent check.

@@ -21,6 +21,7 @@ mod openai_diarization;
 mod openai_language;
 mod openai_speech_recognition;
 mod recognition;
+mod speaker_fbank;
 mod speech;
 #[cfg(unix)]
 mod speechbrain_diarization;
@@ -94,6 +95,9 @@ pub use openai_speech_recognition::{
 pub use recognition::{
     FinalizedUtterance, RecognitionEvent, RecognitionHypothesis, RecognitionStream,
     SpeechRecognizer,
+};
+pub use speaker_fbank::{
+    Fbank, FbankOptions, FbankWindow, FBANK_BINS, FBANK_FRAME_SAMPLES, FBANK_SHIFT_SAMPLES,
 };
 pub use speech::{AudioFormat, SpeechRequest, SpeechSynthesizer, SynthesizedAudio};
 #[cfg(unix)]

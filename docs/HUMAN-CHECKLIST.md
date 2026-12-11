@@ -261,11 +261,7 @@ do not run it from CI, a developer laptop on a public network, or an untrusted b
 
 ## 8. Turn audio from the voice sidecar on real hardware
 
-Not yet performed, and it cannot be performed yet. It is blocked on two things. The gateway
-refuses a configured `[speaker_identity]`, and so starts no version 2 session, until the voice
-embedding model of plan 3 exists. And the gateway does not record turn-audio arrival in any
-content-free form today: a record of each frame's segment id, final-segment count, sample count
-and playback flag, never its samples or the words, has to exist first.
+Not yet performed.
 
 The automated tests drive the sidecar session with fakes, and drive the turn buffer and speech
 gate with synthetic windows. For SenseVoice only, three tests also feed a recorded clip from the
@@ -283,9 +279,23 @@ turn, or still playing at its end. Audible means within a margin of 100 ms plus 
 output latency the audio engine reports. A reply that ended inside the pre-roll drops the samples
 captured before its end plus the margin, and the rest of the turn is sent unflagged.
 
-When the embedding model and that record exist, run this once per recognition backend
-(`--asr-backend whisperkit` and `--asr-backend sensevoice`), each in a version 2 session, which
-the gateway selects when speaker identity is configured:
+Run this once per recognition backend (`--asr-backend whisperkit` and `--asr-backend
+sensevoice`), each in a version 2 session, which the gateway selects when speaker identity is
+configured. Set `turn_audio_record` in `[speaker_identity]` to an absolute path in an existing
+directory. Each voice session then appends one tab-separated line to that file for every
+hypothesis, final and turn-audio frame the gateway reads from the sidecar, as it reads it:
+
+```text
+<session start, Unix ms>	<ms since session start>	hypothesis	<segment id>
+<session start, Unix ms>	<ms since session start>	final	<segment id>
+<session start, Unix ms>	<ms since session start>	turn-audio	<segment id>	<final segments>	<samples>	<speech_ms>	<0|1 playback flag>
+```
+
+The lines hold numbers and those three words only, never samples or the words spoken. Segment
+ids are the gateway's session-unique ones, the ids the session's finals carry. The gateway
+creates the file owner-only (mode 0600). When the path is a symbolic link, or an existing file
+other than a regular file of mode 0600, that session has no record and the file is left as it
+was.
 
 1. After more than ten seconds of silence, one person speaks a short turn (about two seconds).
    Then, after the companion's reply has finished playing, the person speaks a long turn (more
@@ -294,11 +304,18 @@ the gateway selects when speaker identity is configured:
    name, started once the reply has finished, does not. The person pauses past the configured
    final silence after each turn.
 2. The same person speaks one more turn while the companion's reply is playing.
-3. The person must observe, from the record, that each finished turn produced exactly one
-   turn-audio frame, after that turn's finals and before the next turn's hypotheses; that the
-   short turn's sample count is close to its own length plus under half a second, far below
-   160,000; that the long turn's frame holds 160,000 samples; and that the turn spoken over
-   playback has the playback flag set while the short and long turns do not.
+3. The person must observe, from the record:
+   - that each finished turn produced exactly one turn-audio frame, after that turn's finals
+     and before the next turn's hypotheses: one `turn-audio` line per turn, naming the segment
+     id of that turn's last `final` line, whose second field (milliseconds since the session
+     started) falls after that turn's `final` lines and before the next turn's first
+     `hypothesis` or `final` line;
+   - that the short turn's sample count is close to its own length plus under half a second,
+     far below 160,000: the `<samples>` field of its `turn-audio` line, at 16,000 samples a
+     second;
+   - that the long turn's frame holds 160,000 samples: its `<samples>` field reads `160000`;
+   - that the turn spoken over playback has the playback flag set while the short and long
+     turns do not: the last field reads `1` for it and `0` for the other two.
 
 ## 9. The playback flag on real hardware
 

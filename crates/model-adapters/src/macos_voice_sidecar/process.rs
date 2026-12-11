@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use command_fds::{CommandFdExt, FdMapping};
 use conversation_protocol::{
@@ -25,8 +25,8 @@ use crate::turn_audio::TurnAudioRun;
 use crate::{
     AdapterError, AdapterFuture, AudioDeviceStatus, AudioFrame, CaptureEvent, CapturedTurnAudio,
     ContinuousAudioOutput, PlaybackReceipt, RecognitionEvent, RecognitionHypothesis,
-    SidecarTurnAudio, VoiceCaptureControl, VoiceInput, VoiceInputEvent, VoiceIoFactory,
-    VoiceIoSession,
+    SidecarTurnAudio, TurnAudioArrival, TurnAudioArrivalObserver, VoiceCaptureControl, VoiceInput,
+    VoiceInputEvent, VoiceIoFactory, VoiceIoSession,
 };
 
 const SPEECH_START_MS: std::ops::RangeInclusive<u64> = 100..=1_000;
@@ -1546,10 +1546,14 @@ async fn resolve_media_ack(
 /// A version 2 session's turn audio. The sidecar restarts segment ids at 1 on
 /// every turn; this gives each hypothesis and turn audio frame a session-unique
 /// id (the sidecar's id plus the highest id the earlier turns used) and tells
-/// the handle about each turn's audio and end. Dropping it ends the session.
+/// the handle about each turn's audio and end, and reports each arrival to the
+/// handle's observer, if it has one. Dropping it ends the session.
 struct TurnAudioCollector {
     turn_audio: SidecarTurnAudio,
     run: TurnAudioRun,
+    observer: Option<Arc<dyn TurnAudioArrivalObserver>>,
+    /// When this reader began; arrivals are reported from here.
+    started: Instant,
     /// The highest session-unique id used by the turns before this one.
     earlier: u64,
     /// The highest sidecar id this turn used, partial or final; zero if none.
@@ -1561,9 +1565,16 @@ struct TurnAudioCollector {
 impl TurnAudioCollector {
     fn begin(turn_audio: SidecarTurnAudio, session_id: SessionId) -> Self {
         let run = turn_audio.begin(session_id);
+        let observer = turn_audio.observer();
+        let started = Instant::now();
+        if let Some(observer) = &observer {
+            observer.session_began();
+        }
         Self {
             turn_audio,
             run,
+            observer,
+            started,
             earlier: 0,
             used: 0,
             final_through: None,
@@ -1584,6 +1595,11 @@ impl TurnAudioCollector {
             self.end_turn();
         }
         let unique = self.unique(segment_id)?;
+        self.report(if hypothesis.is_engine_final() {
+            TurnAudioArrival::Final { segment_id: unique }
+        } else {
+            TurnAudioArrival::Hypothesis { segment_id: unique }
+        });
         Ok(if hypothesis.is_engine_final() {
             self.final_through = Some(self.final_through.unwrap_or(0).max(segment_id));
             RecognitionHypothesis::engine_final(unique, hypothesis.text())
@@ -1595,15 +1611,28 @@ impl TurnAudioCollector {
     /// A turn audio frame carries its turn's audio and ends the turn. Audio
     /// that does not name the turn's latest final is never offered, so no
     /// request can receive another turn's audio whatever order the frames
-    /// arrive in.
+    /// arrive in. Every frame is reported, offered or not.
     fn turn_audio(&mut self, frame: &SidecarTurnAudioFrame) -> Result<(), AdapterError> {
         let unique = self.unique(frame.segment_id)?;
+        self.report(TurnAudioArrival::TurnAudio {
+            segment_id: unique,
+            final_segments: frame.final_segments,
+            samples: u32::try_from(frame.samples.len()).unwrap_or(u32::MAX),
+            speech_ms: turn_audio_speech_ms(frame),
+            playback_overlap: frame.playback_overlap,
+        });
         if self.final_through == Some(frame.segment_id) {
             self.turn_audio
                 .offer(self.run, unique, captured_turn_audio(frame));
         }
         self.end_turn();
         Ok(())
+    }
+
+    fn report(&self, arrival: TurnAudioArrival) {
+        if let Some(observer) = &self.observer {
+            observer.arrived(self.started.elapsed(), arrival);
+        }
     }
 
     fn end_turn(&mut self) {
@@ -1638,8 +1667,13 @@ impl Drop for TurnAudioCollector {
 /// the 100 ms window that closed the speech; neither is speech.
 const SIDECAR_NON_SPEECH_MS: u32 = 400;
 
-fn captured_turn_audio(frame: &SidecarTurnAudioFrame) -> CapturedTurnAudio {
+/// How long the person spoke in a sidecar turn's audio.
+fn turn_audio_speech_ms(frame: &SidecarTurnAudioFrame) -> u32 {
     let audio_ms = u32::try_from(frame.samples.len() * 1_000 / 16_000).unwrap_or(u32::MAX);
+    audio_ms.saturating_sub(SIDECAR_NON_SPEECH_MS)
+}
+
+fn captured_turn_audio(frame: &SidecarTurnAudioFrame) -> CapturedTurnAudio {
     CapturedTurnAudio {
         samples: frame
             .samples
@@ -1648,7 +1682,7 @@ fn captured_turn_audio(frame: &SidecarTurnAudioFrame) -> CapturedTurnAudio {
             .collect(),
         playback_overlap: frame.playback_overlap,
         final_segments: usize::from(frame.final_segments),
-        speech_ms: audio_ms.saturating_sub(SIDECAR_NON_SPEECH_MS),
+        speech_ms: turn_audio_speech_ms(frame),
     }
 }
 
@@ -3322,6 +3356,181 @@ mod process_tests {
                 speech_ms: 0,
             }))
         );
+    }
+
+    /// Notes what a reader reports, in order.
+    #[derive(Default)]
+    struct RecordingObserver {
+        sessions: std::sync::Mutex<usize>,
+        arrivals: std::sync::Mutex<Vec<(Duration, TurnAudioArrival)>>,
+    }
+
+    impl RecordingObserver {
+        fn sessions(&self) -> usize {
+            *self.sessions.lock().unwrap()
+        }
+
+        fn arrivals(&self) -> Vec<TurnAudioArrival> {
+            self.arrivals
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, arrival)| *arrival)
+                .collect()
+        }
+
+        fn times(&self) -> Vec<Duration> {
+            self.arrivals
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(time, _)| *time)
+                .collect()
+        }
+
+        /// Waits, bounded by the reader timeout, until `count` arrivals are noted.
+        async fn wait_for(&self, count: usize) {
+            tokio::time::timeout(READER_TIMEOUT, async {
+                while self.arrivals.lock().unwrap().len() < count {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("arrival timeout");
+        }
+    }
+
+    impl TurnAudioArrivalObserver for RecordingObserver {
+        fn session_began(&self) {
+            *self.sessions.lock().unwrap() += 1;
+        }
+
+        fn arrived(&self, since_session_start: Duration, arrival: TurnAudioArrival) {
+            self.arrivals
+                .lock()
+                .unwrap()
+                .push((since_session_start, arrival));
+        }
+    }
+
+    fn observed() -> (SidecarTurnAudio, Arc<RecordingObserver>) {
+        let observer = Arc::new(RecordingObserver::default());
+        let handle = SidecarTurnAudio::observed(Arc::clone(&observer) as _);
+        (handle, observer)
+    }
+
+    /// One second of audio for a one-final turn, spoken without playback.
+    fn one_second_of_turn_audio(segment_id: u64) -> SidecarFrame {
+        SidecarFrame::turn_audio(SidecarTurnAudioFrame {
+            session_id: READER_SESSION,
+            segment_id,
+            final_segments: 1,
+            playback_overlap: false,
+            samples: vec![1_000; 16_000],
+        })
+    }
+
+    #[tokio::test]
+    async fn every_hypothesis_final_and_turn_audio_frame_is_reported_in_arrival_order() {
+        let (turn_audio, observer) = observed();
+        let mut reader = ReaderHarness::ready(Some(turn_audio)).await;
+        reader.send(hypothesis(4, false)).await;
+        reader.send(hypothesis(4, true)).await;
+        reader.send(one_second_of_turn_audio(4)).await;
+        reader.stop().await;
+
+        assert_eq!(observer.sessions(), 1);
+        assert_eq!(
+            observer.arrivals(),
+            [
+                TurnAudioArrival::Hypothesis { segment_id: 4 },
+                TurnAudioArrival::Final { segment_id: 4 },
+                TurnAudioArrival::TurnAudio {
+                    segment_id: 4,
+                    final_segments: 1,
+                    samples: 16_000,
+                    speech_ms: 600,
+                    playback_overlap: false,
+                },
+            ]
+        );
+        let times = observer.times();
+        assert!(times.windows(2).all(|pair| pair[0] <= pair[1]), "{times:?}");
+    }
+
+    #[tokio::test]
+    async fn turn_audio_nobody_can_take_is_still_reported() {
+        let (turn_audio, observer) = observed();
+        let mut reader = ReaderHarness::ready(Some(turn_audio.clone())).await;
+        // Audio naming an earlier final of its turn, which is never offered.
+        reader.send(hypothesis(1, true)).await;
+        reader.send(hypothesis(2, true)).await;
+        reader.send(one_second_of_turn_audio(1)).await;
+        observer.wait_for(3).await;
+        assert_eq!(answer_now(&turn_audio, 1), Some(None));
+        reader.stop().await;
+
+        assert_eq!(
+            observer.arrivals(),
+            [
+                TurnAudioArrival::Final { segment_id: 1 },
+                TurnAudioArrival::Final { segment_id: 2 },
+                TurnAudioArrival::TurnAudio {
+                    segment_id: 1,
+                    final_segments: 1,
+                    samples: 16_000,
+                    speech_ms: 600,
+                    playback_overlap: false,
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_second_turns_ids_are_the_session_unique_ones() {
+        let (turn_audio, observer) = observed();
+        let mut reader = ReaderHarness::ready(Some(turn_audio)).await;
+        for _ in 0..2 {
+            reader.send(hypothesis(1, true)).await;
+            reader.send(one_second_of_turn_audio(1)).await;
+        }
+        reader.stop().await;
+
+        let turn = |segment_id| {
+            [
+                TurnAudioArrival::Final { segment_id },
+                TurnAudioArrival::TurnAudio {
+                    segment_id,
+                    final_segments: 1,
+                    samples: 16_000,
+                    speech_ms: 600,
+                    playback_overlap: false,
+                },
+            ]
+        };
+        assert_eq!(observer.arrivals(), [turn(1), turn(2)].concat());
+    }
+
+    #[tokio::test]
+    async fn an_observed_handle_still_offers_the_turns_audio_and_taking_it_reports_nothing() {
+        let (turn_audio, observer) = observed();
+        let mut reader = ReaderHarness::ready(Some(turn_audio.clone())).await;
+        reader.send(hypothesis(4, true)).await;
+        reader.send(one_second_of_turn_audio(4)).await;
+        observer.wait_for(2).await;
+        let before = observer.arrivals().len();
+
+        let taken = tokio::time::timeout(
+            READER_TIMEOUT,
+            turn_audio.take(READER_SESSION, 4, CancellationToken::new()),
+        )
+        .await
+        .expect("turn audio timeout")
+        .expect("the turn's audio");
+        assert_eq!(taken.samples.len(), 16_000);
+        assert_eq!(observer.arrivals().len(), before);
+        reader.stop().await;
+        assert_eq!(observer.arrivals().len(), before);
     }
 
     #[tokio::test]

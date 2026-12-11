@@ -31,7 +31,7 @@ use conversation_protocol::{PersonId, SessionId, UnixTimestampMillis, MAX_CLIENT
 use conversation_runtime::{IdentityPolicy, SpeakerFuture, TextTurnRuntime, VoiceEmbedder};
 use conversation_runtime_gateway::{
     attach_speaker_identity, FrameReader, GatewayConfig, GatewaySession, GatewaySpeakerIdentity,
-    SpeakerIdentitySettings, VoiceModelSettings,
+    SpeakerIdentitySettings, TurnAudioRecord, VoiceModelSettings,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -61,6 +61,32 @@ async fn a_sidecar_voice_turn_reports_its_speaker() {
     assert!(speaker < terminal, "the speaker comes before the turn ends");
 
     gateway.stop().await;
+}
+
+#[tokio::test]
+async fn a_voice_session_writes_the_turn_audio_record() {
+    let records = tempfile::tempdir().unwrap();
+    let path = records.path().join("turn-audio.tsv");
+    let turn_audio = SidecarTurnAudio::observed(Arc::new(TurnAudioRecord::new(path.clone())));
+    let mut gateway =
+        Gateway::start_with_turn_audio("turn-audio", Duration::from_secs(5), turn_audio).await;
+    gateway.start_voice().await;
+    gateway.voice_events_through_turn_terminal(1).await;
+    gateway.stop().await;
+
+    let record = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<Vec<&str>> = record
+        .lines()
+        .map(|line| line.split('\t').collect())
+        .collect();
+    let kinds: Vec<(&str, &str)> = lines.iter().map(|line| (line[2], line[3])).collect();
+    assert_eq!(
+        kinds,
+        [("hypothesis", "4"), ("final", "4"), ("turn-audio", "4")],
+        "{record}"
+    );
+    assert!(record.ends_with("\t1\t16000\t600\t0\n"), "{record}");
+    assert!(lines.iter().all(|line| line[0] == lines[0][0]), "{record}");
 }
 
 #[tokio::test]
@@ -317,6 +343,15 @@ impl Gateway {
     /// A protocol-4 gateway session whose voice lane runs the fake sidecar in `scenario`, with
     /// speaker identity bounded by `wait`.
     async fn start(scenario: &'static str, wait: Duration) -> Self {
+        Self::start_with_turn_audio(scenario, wait, SidecarTurnAudio::new()).await
+    }
+
+    /// The same, with the sidecar speaking into `turn_audio`.
+    async fn start_with_turn_audio(
+        scenario: &'static str,
+        wait: Duration,
+        turn_audio: SidecarTurnAudio,
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let model_path = directory.path().join("asr-model");
         std::fs::create_dir(&model_path).unwrap();
@@ -332,7 +367,6 @@ impl Gateway {
 
         // The configuration's sidecar and speech provider are replaced by the fake sidecar,
         // speaking version 2 into one turn audio handle, and an in-process speech fake.
-        let turn_audio = SidecarTurnAudio::new();
         voice.io = Arc::new(ScenarioSidecar {
             sidecar: MacOsVoiceSidecar::new(
                 MacOsVoiceSidecarConfig::new(
@@ -379,6 +413,7 @@ impl Gateway {
                         path: PathBuf::from("/nonexistent/speaker-identity-test/voice-model.onnx"),
                         sha256: [0; 32],
                     },
+                    turn_audio_record: None,
                 },
                 embedder: Arc::new(StandInEmbedder {
                     model: model(),

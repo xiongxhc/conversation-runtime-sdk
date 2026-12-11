@@ -41,6 +41,7 @@ use crate::media_server::{
 };
 use crate::memory_extraction::MemoryExtractionSettings;
 use crate::speaker_identity::GatewaySpeakerIdentity;
+use crate::turn_audio_record::TurnAudioRecord;
 use crate::voice_adapters::{GatewayVoiceAdapters, VoicePolicyTemplate};
 
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
@@ -807,7 +808,7 @@ impl GatewayConfig {
                     self.privacy_mode.into(),
                     components,
                     provider_endpoints,
-                    speaker_identity.is_some(),
+                    speaker_identity.as_ref(),
                 )
             })
             .transpose()?;
@@ -1201,7 +1202,7 @@ impl VoiceConfig {
         privacy_mode: ProtocolPrivacyMode,
         components: Vec<ComponentDescriptor>,
         provider_endpoints: Option<ProviderEndpointOverrides<'_>>,
-        speaker_identity: bool,
+        speaker_identity: Option<&SpeakerIdentitySettings>,
     ) -> Result<GatewayVoiceAdapters, GatewayConfigError> {
         let policy = VoicePolicyTemplate::new(
             privacy_mode,
@@ -1239,8 +1240,16 @@ impl VoiceConfig {
                 if matches!(self.asr.backend, VoiceAsrBackend::Sensevoice) {
                     sidecar = sidecar.with_asr_backend(SidecarAsrBackend::Sensevoice);
                 }
-                // One handle: the sidecar session fills it, speaker identity reads it.
-                let turn_audio = speaker_identity.then(SidecarTurnAudio::new);
+                // One handle: the sidecar session fills it, speaker identity reads it, and the
+                // turn-audio record, when configured, notes each arrival.
+                let turn_audio = speaker_identity.map(|settings| {
+                    settings
+                        .turn_audio_record
+                        .as_ref()
+                        .map_or_else(SidecarTurnAudio::new, |path| {
+                            SidecarTurnAudio::observed(Arc::new(TurnAudioRecord::new(path.clone())))
+                        })
+                });
                 if let Some(turn_audio) = &turn_audio {
                     sidecar = sidecar.with_turn_audio(turn_audio.clone());
                 }
@@ -2652,6 +2661,9 @@ struct SpeakerIdentityConfig {
     model_path: PathBuf,
     /// The model file's SHA-256, so a replaced file stops startup.
     model_sha256: String,
+    /// Where to keep the content-free record of turn-audio arrival, when wanted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_audio_record: Option<PathBuf>,
 }
 
 /// The memory store and, when configured, the speaker identity settings the people mode uses.
@@ -2670,6 +2682,8 @@ pub struct SpeakerIdentitySettings {
     pub file_min_kept_share: Option<f32>,
     /// The voice embedding model this deployment names; `load_embedder` reads it.
     pub model: VoiceModelSettings,
+    /// Where each sidecar session appends its content-free turn-audio arrival record.
+    pub turn_audio_record: Option<PathBuf>,
 }
 
 /// The voice embedding model a deployment names. Checked for form only; the file is read by
@@ -2756,12 +2770,22 @@ impl SpeakerIdentityConfig {
             ));
         }
         let model = self.model_settings()?;
+        if self
+            .turn_audio_record
+            .as_deref()
+            .is_some_and(|path| !path.is_absolute() || !path.parent().is_some_and(Path::is_dir))
+        {
+            return Err(config_error(
+                "speaker identity turn_audio_record must be an absolute path in an existing directory",
+            ));
+        }
         Ok(SpeakerIdentitySettings {
             key: Arc::new(key),
             policy,
             wait: Duration::from_millis(self.wait_ms),
             file_min_kept_share: self.file_min_kept_share,
             model,
+            turn_audio_record: self.turn_audio_record.clone(),
         })
     }
 

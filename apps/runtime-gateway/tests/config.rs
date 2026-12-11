@@ -2847,6 +2847,64 @@ fn the_model_keys_are_checked_for_form_before_any_file_is_opened() {
 }
 
 #[test]
+fn the_turn_audio_record_path_is_optional_absolute_and_in_an_existing_directory() {
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_TURN_AUDIO_RECORD";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let complete = speaker_identity_config(&database, key_env);
+    let with_record =
+        |record: &Path| format!("{complete}turn_audio_record = \"{}\"\n", toml_path(record));
+
+    // Optional: the complete section has no record and starts.
+    GatewayConfig::validate(&write_config(fixture.path(), &complete)).unwrap();
+
+    // An absolute path in an existing directory starts, and nothing is created until a
+    // session begins.
+    let record = fixture.path().join("turn-audio.tsv");
+    let path = write_config(fixture.path(), &with_record(&record));
+    GatewayConfig::validate(&path).unwrap();
+    GatewayConfig::load(&path).unwrap();
+    assert!(!record.exists());
+
+    let expected =
+        "speaker identity turn_audio_record must be an absolute path in an existing directory";
+    let a_file = fixture.path().join("a-file");
+    std::fs::write(&a_file, b"").unwrap();
+    for refused in [
+        PathBuf::from("records/turn-audio.tsv"),
+        PathBuf::from("turn-audio.tsv"),
+        fixture.path().join("absent").join("turn-audio.tsv"),
+        a_file.join("turn-audio.tsv"),
+        PathBuf::from("/"),
+    ] {
+        let path = write_config(fixture.path(), &with_record(&refused));
+        for error in [validate_error(&path), load_error(&path)] {
+            assert_eq!(error, expected, "{}", refused.display());
+            assert!(!error.contains("turn-audio.tsv"), "{error}");
+            assert!(
+                !error.contains(&fixture.path().display().to_string()),
+                "{error}"
+            );
+        }
+    }
+
+    // Checked after the model keys.
+    let path = write_config(
+        fixture.path(),
+        &with_record(Path::new("turn-audio.tsv")).replacen(
+            &format!("model = \"{TOY_MODEL_KIND}\""),
+            "model = \"ecapa\"",
+            1,
+        ),
+    );
+    assert_eq!(
+        validate_error(&path),
+        "speaker identity model must be a supported kind"
+    );
+}
+
+#[test]
 fn speaker_identity_requires_schema_three_and_a_memory_section() {
     let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_SCHEMA";
     std::env::set_var(key_env, SPEAKER_KEY);

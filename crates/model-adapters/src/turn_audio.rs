@@ -1,5 +1,6 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use conversation_protocol::SessionId;
 use tokio::sync::Notify;
@@ -28,6 +29,32 @@ impl fmt::Debug for CapturedTurnAudio {
     }
 }
 
+/// What a version 2 sidecar session's reader saw arrive. Segment ids are the session-unique ones.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TurnAudioArrival {
+    Hypothesis {
+        segment_id: u64,
+    },
+    Final {
+        segment_id: u64,
+    },
+    TurnAudio {
+        segment_id: u64,
+        final_segments: u16,
+        samples: u32,
+        speech_ms: u32,
+        playback_overlap: bool,
+    },
+}
+
+/// Told when each hypothesis, final and turn audio frame of a version 2 sidecar session arrives.
+pub trait TurnAudioArrivalObserver: Send + Sync {
+    /// A sidecar session's reader started.
+    fn session_began(&self);
+    /// Called as each frame is read. Must return quickly and cannot fail the session.
+    fn arrived(&self, since_session_start: Duration, arrival: TurnAudioArrival);
+}
+
 /// The most recent turn's audio from a version 2 sidecar session.
 ///
 /// Segment ids are session-unique (the reader renumbers the sidecar's per-turn
@@ -42,6 +69,8 @@ impl fmt::Debug for CapturedTurnAudio {
 #[derive(Clone, Default)]
 pub struct SidecarTurnAudio {
     inner: Arc<TurnAudioSlot>,
+    /// Told of every arrival the reader sees; never of a take.
+    observer: Option<Arc<dyn TurnAudioArrivalObserver>>,
 }
 
 #[derive(Default)]
@@ -75,6 +104,19 @@ enum Answer {
 impl SidecarTurnAudio {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A handle whose reader reports every arrival to `observer`.
+    pub fn observed(observer: Arc<dyn TurnAudioArrivalObserver>) -> Self {
+        Self {
+            inner: Arc::default(),
+            observer: Some(observer),
+        }
+    }
+
+    /// The observer the reader reports arrivals to, when there is one.
+    pub(crate) fn observer(&self) -> Option<Arc<dyn TurnAudioArrivalObserver>> {
+        self.observer.clone()
     }
 
     /// Waits for the audio of `segment_id` and takes it. Returns `None` once

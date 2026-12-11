@@ -131,3 +131,11 @@ follow_up_frequency = 25
 # model =
 # model_path =
 # model_sha256 =
+# Optional, for docs/HUMAN-CHECKLIST.md section 8: an absolute path in an
+# existing directory. Each voice session appends one tab-separated line per
+# hypothesis, final and turn-audio frame it reads from the voice sidecar: the
+# session's start, the milliseconds since it, the kind, the segment id and, for
+# turn audio, its final-segment count, sample count, speech milliseconds and
+# playback flag. Numbers and kind words only, never audio or words. The file is
+# created owner-only.
+# turn_audio_record =

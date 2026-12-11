@@ -10,6 +10,7 @@ mod provider_supervisor;
 mod session;
 mod speaker_audio;
 mod speaker_identity;
+mod turn_audio_record;
 mod voice_adapters;
 
 #[cfg(feature = "scripted-providers")]
@@ -31,4 +32,5 @@ pub use provider_supervisor::{ProviderSupervisor, ProviderSupervisorError};
 pub use session::{GatewaySession, GatewaySessionError};
 pub use speaker_audio::{GatewayTurnAudio, MediaTurnAudio, MediaTurnAudioRegistration};
 pub use speaker_identity::{attach_speaker_identity, GatewaySpeakerIdentity};
+pub use turn_audio_record::TurnAudioRecord;
 pub use voice_adapters::{GatewayVoiceAdapters, VoicePolicyTemplate};

@@ -15,9 +15,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use conversation_memory::{
-    PeopleStore, PersonMaturity, SignatureKey, SignatureModel, SqliteMemoryStore,
-};
+use conversation_memory::{PeopleStore, PersonMaturity, SignatureModel, SqliteMemoryStore};
 use conversation_protocol::{PersonId, RuntimeError};
 use conversation_runtime::{FileEnrolmentTarget, SpeakerFuture, VoiceEmbedder};
 use conversation_runtime_gateway::{
@@ -726,10 +724,8 @@ async fn a_configuration_without_file_min_kept_share_is_refused_before_the_audio
 #[tokio::test]
 async fn a_wrong_signature_key_is_refused_before_the_audio_is_opened() {
     let fixture = Fixture::new("WRONG_KEY");
-    fixture
-        .store
-        .verify_signature_key(&SignatureKey::from_hex(KEY).unwrap())
-        .unwrap();
+    // Chris's samples bind the store to the key; a store with none would take the other.
+    fixture.chris().await;
     std::env::set_var(&fixture.key_env, OTHER_KEY);
 
     let (output, result) = fixture

@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use conversation_memory::{
-    MemoryStoreErrorKind, PeopleStore, SignatureKey, SignatureModel, SqliteMemoryStore,
+    PeopleStore, SignatureKey, SignatureModel, SignatureRole, SignatureSource, SqliteMemoryStore,
+    VoiceSignatureDraft,
 };
-use conversation_protocol::RuntimeError;
+use conversation_protocol::{PersonId, RuntimeError, SessionId, UnixTimestampMillis};
 use conversation_runtime::{IdentityPolicy, SpeakerFuture, VoiceEmbedder};
 use tokio_util::sync::CancellationToken;
 
@@ -27,6 +28,27 @@ fn initialized_store(directory: &Path) -> (PathBuf, SqliteMemoryStore) {
     SqliteMemoryStore::initialize(&database).unwrap();
     let store = SqliteMemoryStore::open(&database).unwrap();
     (database, store)
+}
+
+/// Stores one voice signature for the owner under `key_hex`, which binds the store to it.
+fn store_a_signature(database: &Path, key_hex: &str) {
+    let store = SqliteMemoryStore::open(database).unwrap();
+    let draft = VoiceSignatureDraft::new(
+        SignatureModel::new("ecapa", "1").unwrap(),
+        SignatureRole::Enrolment,
+        vec![1.0, 0.5],
+        1_800,
+        UnixTimestampMillis::new(1_000).unwrap(),
+        SignatureSource::Conversation(SessionId::new(7)),
+    )
+    .unwrap();
+    store
+        .add_signature(
+            &SignatureKey::from_hex(key_hex).unwrap(),
+            PersonId::OWNER,
+            draft,
+        )
+        .unwrap();
 }
 
 /// Schema 3, offline, with `[memory]` on `database` and a complete `[speaker_identity]`.
@@ -132,13 +154,10 @@ fn settings_carry_the_key_the_policy_and_the_wait() {
     store
         .verify_signature_key(&SignatureKey::from_hex(SPEAKER_KEY).unwrap())
         .unwrap();
-    assert_eq!(
-        store
-            .verify_signature_key(&SignatureKey::from_hex(OTHER_SPEAKER_KEY).unwrap())
-            .unwrap_err()
-            .kind(),
-        MemoryStoreErrorKind::KeyMismatch
-    );
+    // Another key is accepted while the store holds no signature.
+    store
+        .verify_signature_key(&SignatureKey::from_hex(OTHER_SPEAKER_KEY).unwrap())
+        .unwrap();
 }
 
 #[test]
@@ -162,7 +181,9 @@ fn a_test_voice_embedder_lets_the_section_load() {
         GatewayConfig::load_with_test_voice_embedder(&path, stand_in_embedder()).unwrap();
     assert!(adapters.memory_store.is_some());
 
-    // The stand-in removes only the last check; every earlier one still applies.
+    // The stand-in removes only the last check; every earlier one still applies. A store
+    // that holds a signature keeps its key.
+    store_a_signature(&database, SPEAKER_KEY);
     let other = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_EMBEDDER_OTHER";
     std::env::set_var(other, OTHER_SPEAKER_KEY);
     std::fs::write(&path, config(&database, other)).unwrap();

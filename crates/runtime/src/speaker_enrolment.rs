@@ -633,6 +633,7 @@ impl FileEnrolment {
             subject,
             samples,
             mark_mature,
+            mark_for_review: false,
         };
         match self.store.apply_enrolment(&self.key, batch) {
             Ok(stored) => {

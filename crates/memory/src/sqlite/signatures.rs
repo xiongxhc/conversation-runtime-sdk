@@ -42,7 +42,9 @@ impl SqliteMemoryStore {
         if !exists {
             return Err(not_found_error());
         }
-        if signature_count(&transaction, person_id)? >= MAX_SIGNATURES_PER_PERSON {
+        if model_signature_count(&transaction, person_id, draft.model())?
+            >= MAX_SIGNATURES_PER_PERSON
+        {
             return Err(signature_limit_error());
         }
         let id = insert_signature_row(&transaction, key, person_id, &draft)?;
@@ -242,12 +244,31 @@ fn immediate(connection: &mut Connection) -> MemoryStoreResult<Transaction<'_>> 
         .map_err(map_sqlite_error)
 }
 
-/// The person's samples of every model, which `MAX_SIGNATURES_PER_PERSON` bounds.
+/// The person's samples of every model, which an enrolment's expected count is compared with.
 pub(super) fn signature_count(connection: &Connection, person_id: i64) -> MemoryStoreResult<usize> {
     let held: i64 = connection
         .query_row(
             "SELECT count(*) FROM voice_signatures WHERE person_id = ?1",
             [person_id],
+            |row| row.get(0),
+        )
+        .map_err(map_sqlite_error)?;
+    usize::try_from(held).map_err(|_| invalid_database_error())
+}
+
+/// The person's samples of one model and version, which `MAX_SIGNATURES_PER_PERSON` bounds.
+pub(super) fn model_signature_count(
+    connection: &Connection,
+    person_id: i64,
+    model: &SignatureModel,
+) -> MemoryStoreResult<usize> {
+    let held: i64 = connection
+        .query_row(
+            concat!(
+                "SELECT count(*) FROM voice_signatures ",
+                "WHERE person_id = ?1 AND model_id = ?2 AND model_version = ?3"
+            ),
+            params![person_id, model.id(), model.version()],
             |row| row.get(0),
         )
         .map_err(map_sqlite_error)?;
@@ -310,8 +331,12 @@ pub(super) fn insert_signature_row(
     )?))
 }
 
-/// The first key used is recorded by encrypting a fixed value; every later use must
-/// decrypt it. A different key therefore fails instead of reading as an empty store.
+/// The key is recorded by encrypting a fixed value; every later use must decrypt it. A
+/// different key therefore fails instead of reading as an empty store, once the store
+/// holds a signature. A store that holds none is bound again to the key supplied, so a
+/// mistyped key on a new store can be corrected; nothing is then stored under two keys.
+/// Every caller holds an immediate transaction, so the check, any rebinding and the
+/// caller's writes are not interleaved with another writer's.
 pub(super) fn check_key(connection: &Connection, key: &SignatureKey) -> MemoryStoreResult<()> {
     let stored = connection
         .query_row(
@@ -336,7 +361,23 @@ pub(super) fn check_key(connection: &Connection, key: &SignatureKey) -> MemorySt
         .try_into()
         .map_err(|_| invalid_database_error())?;
     match key.open(nonce, KEY_CHECK_AAD, &ciphertext) {
-        Some(plaintext) if plaintext == KEY_CHECK_PLAINTEXT => Ok(()),
-        _ => Err(key_mismatch_error()),
+        Some(plaintext) if plaintext == KEY_CHECK_PLAINTEXT => return Ok(()),
+        _ => {}
     }
+    let holds_signature = connection
+        .query_row("SELECT 1 FROM voice_signatures LIMIT 1", [], |_| Ok(()))
+        .optional()
+        .map_err(map_sqlite_error)?
+        .is_some();
+    if holds_signature {
+        return Err(key_mismatch_error());
+    }
+    let (nonce, ciphertext) = key.seal(KEY_CHECK_AAD, KEY_CHECK_PLAINTEXT)?;
+    connection
+        .execute(
+            "UPDATE signature_key_check SET nonce = ?1, ciphertext = ?2 WHERE id = 1",
+            params![nonce.as_slice(), ciphertext],
+        )
+        .map_err(map_sqlite_error)?;
+    Ok(())
 }

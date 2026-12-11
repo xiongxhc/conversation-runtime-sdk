@@ -187,6 +187,9 @@ pub struct EnrolmentBatch {
     pub samples: Vec<VoiceSignatureDraft>,
     /// Sets the person mature; false leaves their maturity as it is.
     pub mark_mature: bool,
+    /// Marks the person for the owner's review; false leaves the flag as it is.
+    /// `Conflict` for the owner, who is never reviewed.
+    pub mark_for_review: bool,
 }
 
 /// People known to the runtime. Only the deployment's owner manages them, through the
@@ -220,8 +223,9 @@ pub trait PeopleStore: Send + Sync {
     /// holds more names or signatures than a person can otherwise gain.
     fn merge_people(&self, from: PersonId, into: PersonId) -> MemoryStoreResult<Person>;
 
-    /// Checks the voice signature key, recording it on first use. A different key later
-    /// is `KeyMismatch`.
+    /// Checks the voice signature key, recording it on first use. While the store holds
+    /// no voice signature a different key is recorded in its place; once it holds one, a
+    /// different key is `KeyMismatch`.
     fn verify_signature_key(&self, key: &SignatureKey) -> MemoryStoreResult<()>;
 
     fn add_signature(
@@ -246,14 +250,16 @@ pub trait PeopleStore: Send + Sync {
     /// start over under a new key. People and their memories stay.
     fn reset_voice_signatures(&self) -> MemoryStoreResult<()>;
 
-    /// Creates the person when the subject is new, stores every sample in order and sets
-    /// maturity, in one transaction. Any refusal stores nothing.
+    /// Creates the person when the subject is new, stores every sample in order, and sets
+    /// maturity and the review flag, in one transaction. Any refusal stores nothing.
     ///
     /// Refused with `Conflict` for an empty batch, a new person whose name key anyone
-    /// holds as a name or an alias, or an existing person whose sample count or maturity
-    /// differs from the expected values; `LimitExceeded` when the store holds
-    /// `MAX_PEOPLE` or the person would hold more than `MAX_SIGNATURES_PER_PERSON`;
-    /// `NotFound` for an unknown existing person; `KeyMismatch` for a different key.
+    /// holds as a name or an alias, an existing person whose sample count or maturity
+    /// differs from the expected values, or a review mark on the owner; `LimitExceeded`
+    /// when the store holds `MAX_PEOPLE` or the person would hold more than
+    /// `MAX_SIGNATURES_PER_PERSON` samples of any one model in the batch; `NotFound` for
+    /// an unknown existing person; `KeyMismatch` for a different key once the store
+    /// holds a voice signature.
     fn apply_enrolment(
         &self,
         key: &SignatureKey,
@@ -261,5 +267,6 @@ pub trait PeopleStore: Send + Sync {
     ) -> MemoryStoreResult<Person>;
 
     /// Samples per person across every model, for people who hold at least one, by person.
+    /// The limit counts one model; these counts are every model.
     fn signature_source_counts(&self) -> MemoryStoreResult<Vec<(PersonId, SignatureSourceCounts)>>;
 }

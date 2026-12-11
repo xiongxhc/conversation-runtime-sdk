@@ -2,12 +2,15 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use conversation_memory::{MemoryStore, NeverCancelled, SqliteMemoryStore};
+use conversation_memory::{
+    MemoryStore, NeverCancelled, PeopleStore, SignatureKey, SignatureModel, SignatureRole,
+    SignatureSource, SqliteMemoryStore, VoiceSignatureDraft,
+};
 use conversation_model_adapters::{GenerationLanguageModel, GenerationLanguageRequest};
 use conversation_protocol::{
     encode_gateway_message_for_version, GatewayMessage, GenerationId, MemoryConfidence,
     MemoryDraft, MemoryKind, MemoryProvenance, MemoryProvenanceKind, MemoryRetention,
-    MemoryRetrievalRequest, SessionId, TurnId, UnixTimestampMillis,
+    MemoryRetrievalRequest, PersonId, SessionId, TurnId, UnixTimestampMillis,
     DEFAULT_CLIENT_PROTOCOL_VERSION as CLIENT_PROTOCOL_VERSION,
 };
 use conversation_runtime_gateway::{
@@ -2551,6 +2554,31 @@ fn initialized_database(directory: &Path) -> PathBuf {
     database
 }
 
+fn ecapa() -> SignatureModel {
+    SignatureModel::new("ecapa", "1").unwrap()
+}
+
+/// Stores one voice signature for the owner under `key_hex`, which binds the store to it.
+fn store_a_signature(database: &Path, key_hex: &str) {
+    let draft = VoiceSignatureDraft::new(
+        ecapa(),
+        SignatureRole::Enrolment,
+        vec![1.0, 0.5],
+        1_800,
+        UnixTimestampMillis::new(1_000).unwrap(),
+        SignatureSource::Conversation(SessionId::new(7)),
+    )
+    .unwrap();
+    SqliteMemoryStore::open(database)
+        .unwrap()
+        .add_signature(
+            &SignatureKey::from_hex(key_hex).unwrap(),
+            PersonId::OWNER,
+            draft,
+        )
+        .unwrap();
+}
+
 /// Schema 3, offline, with `[memory]` on `database` and a complete `[speaker_identity]`.
 fn speaker_identity_config(database: &Path, key_env: &str) -> String {
     format!(
@@ -2729,9 +2757,10 @@ fn a_different_speaker_identity_key_is_refused_for_a_store_already_bound() {
     let database = initialized_database(fixture.path());
     let path = write_config(fixture.path(), &speaker_identity_config(&database, key_env));
 
-    // The first use binds the fresh store to this key.
+    // A signature stored under this key binds the store to it for good.
     std::env::set_var(key_env, SPEAKER_KEY);
     assert_eq!(validate_error(&path), MISSING_VOICE_MODEL);
+    store_a_signature(&database, SPEAKER_KEY);
 
     let mismatch =
         "speaker identity key does not match the key this memory store was first used with";
@@ -2749,6 +2778,30 @@ fn a_different_speaker_identity_key_is_refused_for_a_store_already_bound() {
     let path = write_config(fixture.path(), &speaker_identity_config(&database, key_env));
     assert_eq!(validate_error(&path), MISSING_VOICE_MODEL);
     assert_eq!(load_error(&path), MISSING_VOICE_MODEL);
+}
+
+#[test]
+fn a_mistyped_key_on_a_new_store_is_corrected_by_supplying_the_right_key() {
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_CORRECTED";
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let path = write_config(fixture.path(), &speaker_identity_config(&database, key_env));
+
+    // Both keys pass the key check and stop at the next one, the missing voice model.
+    std::env::set_var(key_env, OTHER_SPEAKER_KEY);
+    assert_eq!(validate_error(&path), MISSING_VOICE_MODEL);
+    std::env::set_var(key_env, SPEAKER_KEY);
+    assert_eq!(validate_error(&path), MISSING_VOICE_MODEL);
+    assert_eq!(load_error(&path), MISSING_VOICE_MODEL);
+
+    store_a_signature(&database, SPEAKER_KEY);
+    let store = SqliteMemoryStore::open(&database).unwrap();
+    let signatures = store
+        .signatures(&SignatureKey::from_hex(SPEAKER_KEY).unwrap(), &ecapa())
+        .unwrap();
+    assert_eq!(signatures.len(), 1);
+    assert_eq!(signatures[0].person(), PersonId::OWNER);
+    assert_eq!(signatures[0].embedding(), &[1.0, 0.5]);
 }
 
 #[test]

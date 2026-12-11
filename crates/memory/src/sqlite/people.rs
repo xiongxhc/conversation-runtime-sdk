@@ -1,7 +1,9 @@
 use conversation_protocol::PersonId;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use super::signatures::{check_key, insert_signature_row, signature_count, signature_limit_error};
+use super::signatures::{
+    check_key, insert_signature_row, model_signature_count, signature_count, signature_limit_error,
+};
 use super::{
     checked_timestamp, checked_unsigned, conflict_error, invalid_database_error, map_sqlite_error,
     not_found_error, sqlite_integer, store_error, SqliteMemoryStore,
@@ -246,12 +248,12 @@ impl PeopleStore for SqliteMemoryStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_error)?;
         check_key(&transaction, key)?;
-        let (id, held) = match &batch.subject {
+        let id = match &batch.subject {
             EnrolmentSubject::New(person) => {
                 if !people_with_name_key(&transaction, person.name().key())?.is_empty() {
                     return Err(conflict_error());
                 }
-                (insert_person(&transaction, person)?, 0)
+                insert_person(&transaction, person)?
             }
             EnrolmentSubject::Existing {
                 person,
@@ -264,17 +266,41 @@ impl PeopleStore for SqliteMemoryStore {
                 if held != *expected_signatures || current.maturity() != *expected_maturity {
                     return Err(conflict_error());
                 }
-                (id, held)
+                if batch.mark_for_review && current.is_owner() {
+                    return Err(conflict_error());
+                }
+                id
             }
         };
-        if held + batch.samples.len() > MAX_SIGNATURES_PER_PERSON {
-            return Err(signature_limit_error());
+        // The limit bounds a person's samples of one model, so a change of model leaves
+        // room to be enrolled again.
+        let mut models: Vec<&SignatureModel> = Vec::new();
+        for sample in &batch.samples {
+            if !models.contains(&sample.model()) {
+                models.push(sample.model());
+            }
+        }
+        for model in models {
+            let adding = batch
+                .samples
+                .iter()
+                .filter(|sample| sample.model() == model)
+                .count();
+            if model_signature_count(&transaction, id, model)? + adding > MAX_SIGNATURES_PER_PERSON
+            {
+                return Err(signature_limit_error());
+            }
         }
         for sample in &batch.samples {
             insert_signature_row(&transaction, key, id, sample)?;
         }
         if batch.mark_mature {
             set_mature(&transaction, id)?;
+        }
+        if batch.mark_for_review {
+            transaction
+                .execute("UPDATE people SET needs_review = 1 WHERE id = ?1", [id])
+                .map_err(map_sqlite_error)?;
         }
         let person = read_person(&transaction, id)?;
         transaction.commit().map_err(map_sqlite_error)?;

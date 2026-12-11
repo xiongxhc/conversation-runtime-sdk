@@ -21,11 +21,13 @@ mod openai_diarization;
 mod openai_language;
 mod openai_speech_recognition;
 mod recognition;
+mod speaker_embedding;
 mod speaker_fbank;
 mod speech;
 #[cfg(unix)]
 mod speechbrain_diarization;
 mod streaming_speech;
+mod synthetic_voice;
 mod turn_audio;
 mod voice_capture_control;
 mod voice_input;
@@ -96,6 +98,11 @@ pub use recognition::{
     FinalizedUtterance, RecognitionEvent, RecognitionHypothesis, RecognitionStream,
     SpeechRecognizer,
 };
+pub use speaker_embedding::{
+    speaker_model_digest, SpeakerEmbeddingEngine, SpeakerEmbeddingError, SpeakerEmbeddingKind,
+    SpeakerEmbeddingLoadError, MAX_EMBEDDING_SAMPLES, MAX_SPEAKER_MODEL_BYTES,
+    MIN_EMBEDDING_SAMPLES,
+};
 pub use speaker_fbank::{
     Fbank, FbankOptions, FbankWindow, FBANK_BINS, FBANK_FRAME_SAMPLES, FBANK_SHIFT_SAMPLES,
 };
@@ -103,6 +110,7 @@ pub use speech::{AudioFormat, SpeechRequest, SpeechSynthesizer, SynthesizedAudio
 #[cfg(unix)]
 pub use speechbrain_diarization::{SpeechbrainDiarizationConfig, SpeechbrainTranscriptionDiarizer};
 pub use streaming_speech::{StreamingSpeechRequest, StreamingSpeechSynthesizer};
+pub use synthetic_voice::synthetic_voice;
 pub use turn_audio::{CapturedTurnAudio, SidecarTurnAudio};
 pub use voice_capture_control::VoiceCaptureControl;
 pub use voice_input::{AudioDeviceStatus, CaptureFinish, VoiceInput, VoiceInputEvent};

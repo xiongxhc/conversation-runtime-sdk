@@ -172,13 +172,7 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
     private let audioProcessor: VoiceProcessingAudioProcessor
     private let turnAudioProcessor: TurnAudioProcessor
     private let language: String?
-    // Same capture-window VAD calibration as WhisperKitRecognition; see the
-    // threshold rationale there.
-    private let vad = EnergyVAD(
-        sampleRate: 16_000,
-        frameLength: 0.1,
-        energyThreshold: 0.04
-    )
+    private var windowSpeech = VoiceWindowSpeech()
     private let eventRelay = RecognitionEventRelay()
 
     private var preparedConfiguration: SidecarConfiguration?
@@ -299,6 +293,7 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
         speechGate = RecognitionSpeechGate(
             thresholdMilliseconds: configuration.speechStartMilliseconds
         )
+        windowSpeech = VoiceWindowSpeech()
         finalSilenceWait = FinalSilenceWait()
         tracker = SenseVoiceSegmentTracker()
         lastPartialRequestMilliseconds = 0
@@ -588,6 +583,7 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
             // emit took the pre-gap buffer and must carry the older count.
             discontinuityCount += 1
             speechGate.resetForDiscontinuity()
+            windowSpeech.reset()
             finalSilenceWait.discontinuity()
             turnEpoch += 1
             tracker.resetForNewTurn()
@@ -618,7 +614,8 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
         _ window: [Float],
         endingAt capturePosition: UInt64
     ) async throws {
-        let isSpeech = vad.voiceActivity(in: window).last == true
+        let decision = windowSpeech.decide(window)
+        let isSpeech = decision.isSpeech
         if isSpeech {
             recognitionResetTask?.cancel()
             recognitionResetTask = nil
@@ -633,6 +630,12 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
         )
 
         let transition = speechGate.observe(isSpeech: isSpeech)
+        windowSpeech.gateObserved(segmentOpen: speechGate.isSpeaking)
+        VoiceWindowDiagnostic.log(
+            atMilliseconds: atMilliseconds,
+            decision: decision,
+            transition: transition
+        )
         if preparedConfiguration?.collectsTurnAudio == true {
             turnAudioProcessor.observe(
                 transition,

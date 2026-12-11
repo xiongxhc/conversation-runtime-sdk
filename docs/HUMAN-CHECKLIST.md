@@ -371,3 +371,46 @@ never spoken to the companion, and with Chris already enrolled:
 2. Start a new conversation. Jack speaks without introducing himself. The person must observe that
    the companion greets him by name.
 3. Jack says that he is Chris. The person must observe that the companion denies the claim.
+
+## 11. Speech detection on real microphones
+
+Not yet performed. A 100 ms window of microphone audio is speech when its RMS is above a speech
+level that follows the microphone's own floor: `0.01 + 15 × floor`, held between 0.01 and 0.04,
+where the floor is the median level of the last 30 seconds of windows in which no segment was
+open. Until 20 such windows have been seen in a session, and after a capture discontinuity, the
+level is 0.04.
+
+The automated tests drive the rule with generated level traces and generated windows. They show
+that on a gated microphone (a floor of zeros) levels from 0.012 to 0.09 count as speech; that on
+an open microphone (noise of 0.004 to 0.028) the level stays 0.04, so 0.05 is speech and 0.028 is
+not; that levels well above the floor never push the level above 0.04; that a reset clears the
+history; that warm-up holds 0.04; that after 20 s of zeros followed by noise of 0.004 to 0.028 the
+level returns to 0.04 on the 150th tenth of noise; that windows inside an open segment, empty
+windows and windows with samples that are not finite are not recorded; and that with the level at
+0.04 the sidecar flags exactly the windows the earlier fixed detector flagged. None uses a
+microphone, a speaker or a person.
+
+The person reads the result from the diagnostic. To switch it on, create an empty file and set
+`VOICE_VAD_DIAG_PATH` to its absolute path in the environment the gateway starts from; the voice
+sidecar inherits it, and writes nothing when the variable is unset or the file does not exist.
+Each 100 ms window appends one line, `win,<ms>,<level>,<speechLevel>,<isSpeech>,<transition>`:
+
+- `<ms>`: the window's time in milliseconds since recognition started.
+- `<level>`: the window's RMS, four decimals.
+- `<speechLevel>`: the speech level in use for that window, four decimals.
+- `<isSpeech>`: `true` when the level is above the speech level, else `false`.
+- `<transition>`: what the speech gate did with the window, `none`, `started`, `continued` or
+  `ended`.
+
+The lines hold numbers and flags only, no audio and no words.
+
+1. On the MacBook's own microphone and speakers, run one session with the diagnostic on. It holds
+   a minute of quiet, which must produce no turn, and a reply from the companion longer than
+   15 s, which must not be cut off by its own sound. The speech level in use must read `0.0400`
+   on every line, from the first line, through that reply, and for 30 s after it. Any lower value
+   fails the step.
+2. On a wireless headset, run one session with the diagnostic on and `speech_start_ms` set to 300
+   or less in the private configuration. Each spoken sentence must become a turn.
+
+Write down the device, the backend and the `speech_start_ms` used for each session, and whether
+each condition held.

@@ -342,8 +342,10 @@ flowchart LR
 The sidecar owns capture and playback in the same Apple audio engine so built-in
 echo cancellation can distinguish user speech from speaker output. Automatic
 gain control is disabled on that engine because it lifts the quiet-room noise
-floor into the same energy range as speech; the `100 ms` energy-VAD windows use
-a fixed `0.04` RMS threshold calibrated against AGC-free capture. It also owns
+floor into the same energy range as speech; a `100 ms` energy-VAD window is
+speech when its RMS is above a speech level that follows the microphone's own
+floor between `0.01` and `0.04`, and stays `0.04` on a microphone with a floor
+of `0.002` or more. It also owns
 the first local WhisperKit adapter. The Apple capture graph and VAD remain active
 for the full voice session; a capture discontinuity schedules the transcriber
 replacement without blocking voice-window delivery, so listening continues while

@@ -48,6 +48,7 @@ tests; see `docs/HUMAN-CHECKLIST.md` for the virtual-environment setup.
 | Controlled local memory | `crates/memory/src/`, `docs/r5-controlled-memory-evaluation.md` |
 | Memory candidate extraction | `apps/runtime-gateway/src/memory_extraction.rs` |
 | People command (list, delete, enrol a voice from a recording) | `apps/runtime-gateway/src/people_command.rs`, `crates/runtime/src/speaker_enrolment.rs`, `docs/people-command.md` |
+| Speech level that follows the microphone's floor | `platform/macos/voice-sidecar/Sources/VoiceSidecarCore/AdaptiveSpeechLevel.swift` |
 | Desktop guided setup commands | `apps/desktop/src-tauri/src/runtime_setup.rs` |
 | Public SDK | `packages/typescript/src/` |
 

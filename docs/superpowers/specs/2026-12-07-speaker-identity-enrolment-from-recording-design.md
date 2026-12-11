@@ -333,7 +333,8 @@ override any of them.
    default. The gateway does not need it. `enrol` refuses without it.
 5. **Windows.** The repository has no speech detector outside the macOS
    sidecar, so the command has its own: an energy gate over 20 ms frames, the
-   speech it finds joined and cut into windows of 5 s. The gate's constants are
+   speech it finds cut into windows of 5 s within each stretch between removed
+   pauses (plan 3's change; see decision 12). The gate's constants are
    unmeasured; plan 3's measurement may change them. A clip longer than 10
    minutes is refused.
 6. **The owner is never marked mature.** The identity engine trusts the owner
@@ -376,7 +377,9 @@ override any of them.
     answer it before `file_min_kept_share` is set. With that data the owner
     chooses between the cutter as built, windows that never span a removed
     pause, and a minimum number of windows before one clip can make a person
-    mature.
+    mature. Plan 3 chose windows that never span a removed pause: each stretch
+    of speech between removed pauses is cut on its own, and a stretch too short
+    for a window is dropped and counted in `dropped-ms`.
 13. **A name given on the command line is cleaned as a spoken name is.** It is
     trimmed, and a name holding a control character is refused.
 

@@ -67,8 +67,11 @@ maturity          <provisional|mature>
   match.
 - `person` is the target. It is left out for a new person who was not created
   and for `unknown-person`.
-- `windows` counts the windows of speech cut from the clip, each 5 seconds
-  except the last, which can be shorter. `kept` counts those stored, or that
+- `windows` counts the windows of speech cut from the clip. A pause of 300 ms or
+  more is removed and separates stretches of speech; a shorter pause stays in
+  the speech. Each stretch is cut into windows of 5 seconds on its own, so no
+  window holds speech from both sides of a removed pause, and a stretch's last
+  window can be shorter. `kept` counts those stored, or that
   would be stored. `not-matching` counts those judged and not passed.
   `over-limit` counts passing windows beyond the room the person has left.
 - In a refused report `kept` and `stored-speech-ms` are 0, so the counts need
@@ -76,7 +79,10 @@ maturity          <provisional|mature>
   windows that did pass nowhere. In any other refusal, passing windows beyond
   the room are still counted as `over-limit`, and the ones that had room are
   counted nowhere.
-- `dropped-ms` is the speech at the end of the clip too short to make a window.
+- `dropped-ms` is the speech left out because it was too short to make a
+  window: the end of each stretch shorter than `min_sample_ms` in
+  `[speaker_identity]`, summed, including a whole stretch that short. Removed
+  pauses are not counted.
   `stored-speech-ms` is the speech in the kept windows.
 - `maturity` is what the person is, or would be, after the run.
 

@@ -381,7 +381,7 @@ pub struct FileEnrolmentReport {
     pub kept: usize,
     pub not_matching: usize,
     pub over_limit: usize,
-    /// Speech at the end of the clip too short to make a window.
+    /// Speech at the end of each stretch too short to make a window, summed.
     pub dropped_ms: u32,
     /// Speech of the kept windows; zero for a refused run.
     pub stored_speech_ms: u32,

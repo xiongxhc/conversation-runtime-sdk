@@ -127,8 +127,9 @@ clip-kept index=<n> anchor_score=<v> kept=<n> not_matching=<n>
 ```
 
 `windows` is what the cutter made of the clip at `--min-sample-ms`; `speech_ms` is the
-windows' speech and `dropped_ms` the speech at the end too short for a window; `kept` and
-`not_matching` are what the enrolment rule keeps for a new person at that anchor score.
+windows' speech and `dropped_ms` the speech at the end of each stretch between removed
+pauses too short for a window, summed; `kept` and `not_matching` are what the enrolment
+rule keeps for a new person at that anchor score.
 
 `score`, in this order:
 

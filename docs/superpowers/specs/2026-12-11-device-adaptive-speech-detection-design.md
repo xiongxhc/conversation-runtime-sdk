@@ -14,7 +14,7 @@ level was measured then at 0.004 to 0.028.
 
 On 2026-12-11 the product owner used a Bluetooth clip-on headset. The app
 showed "Listening" and nothing happened. A per-window diagnostic of one
-84-second session showed why:
+session, 109 seconds long, showed why:
 
 - between words the headset delivers exact silence, level 0;
 - in ten seconds of continuous speech 63 tenths carried sound, and only 21
@@ -23,8 +23,8 @@ showed "Listening" and nothing happened. A per-window diagnostic of one
 - a turn starts only after `speech_start_ms` of unbroken speech tenths, 700 ms
   in the owner's configuration, and ends at the first tenth that is not
   speech (`RecognitionSpeechGate`). The longest unbroken run in the session
-  was exactly seven tenths, so a turn started twice in 84 seconds and each
-  ended in the same instant;
+  was exactly seven tenths, so a turn started twice in the first 84 seconds
+  and each ended in the same instant;
 - what was said in between waited in the turn buffer. The second decode
   covered 71.9 seconds of audio.
 
@@ -59,6 +59,7 @@ English clips pass.
 - Interrupting the companion's own speech more often than today when it plays
   through the MacBook's speakers.
 - A detector whose behaviour cannot be checked from numbers alone.
+- A sound that holds one turn open without end.
 
 ## Decisions on the how
 
@@ -78,17 +79,28 @@ English clips pass.
 - **Why the median, and why only closed tenths.** A headset that gates to
   silence has a median of 0 even when a fair share of recent tenths held
   speech the detector missed. Tenths inside an open segment are left out so
-  that a long turn does not raise the floor.
+  that a sentence does not raise the floor.
+- **A segment open for more than 5 seconds is recorded from then on.** Sound
+  that holds a segment open for 50 tenths without one quiet tenth is treated
+  as the room: its later tenths are recorded, the floor rises, the level
+  returns to 0.04 and the segment ends. Without this, a steady sound between
+  0.01 and 0.04 on a silent-floor microphone would hold one turn open for
+  good, because nothing it did could raise the level. The longest segment in
+  the recorded session was 31 tenths. (Added on 2026-12-11 after the
+  whole-branch review, by the controller's ruling.)
 - **It is never less sensitive than today.** The level never exceeds 0.04, so
   no tenth that counts as speech today stops counting. If missed speech
   pollutes the floor, the level drifts up to 0.04 and behaviour is today's.
 - **It can be more sensitive than intended.** When more than half the
   history, or more than half of the first 20 tenths, is silence on a
   microphone that is not silent afterwards, the level stays under 0.04 until
-  the history refills, and room noise can open segments meanwhile.
+  enough of that sound has been recorded, and room noise can open segments
+  meanwhile. Because sound inside a short segment is not recorded, this takes
+  longer than the history's length alone suggests; the tests pin how long.
 - **Warm-up.** Until 20 closed tenths have been seen in a session, the level
-  is 0.04. A capture discontinuity, which is what a device change produces,
-  clears the history.
+  is 0.04. A capture discontinuity, which the capture ring or the voice
+  mailbox overflowing produces, clears the history. A device change ends the
+  session, and the next session starts with an empty history.
 - **The level is measured as it is today.** With the level held at 0.04 the
   new code must flag exactly the tenths the present detector flags; a test
   pins that.
@@ -105,7 +117,8 @@ English clips pass.
 
 ## Evidence
 
-The recorded headset session, replayed through each rule. It has nine
+The whole recorded headset session, 1,092 tenths, replayed through each
+rule. It has nine
 stretches of speech, counting a tenth as sound at a level of 0.005 or more
 and a stretch as sound with gaps of at most a second. The decider reproduced
 these counts independently.
@@ -144,6 +157,14 @@ calibration recorded in the code.
   pushes the level above 0.04; a discontinuity resets the history; warm-up
   holds 0.04; and after 20 s of zeros followed by noise of 0.004 to 0.028 the
   level returns to 0.04, with the number of tenths that takes asserted.
+- Unit tests that run the level and the speech gate together as the backends
+  do: after silence, a steady sound of 0.015 ends its own segment and the
+  level is 0.04 from then on; after silence, noise of 0.004 to 0.028 brings
+  the level back to 0.04 within an asserted number of tenths; and an unbroken
+  12 s sentence at 0.02 leaves the level at 0.01.
+- A test on the SenseVoice backend, run when its model is installed: after
+  2 s of silence a clip scaled to sit between 0.01 and 0.04 starts speech, and
+  the same clip straight after a capture discontinuity does not.
 - Every existing sidecar test passes. `RecognitionSpeechGate` and its tests
   are unchanged.
 - The human checklist gains a step, stated as not yet performed: one session
@@ -153,7 +174,9 @@ calibration recorded in the code.
   tenth, through a reply longer than 15 s, and for 30 s after it; any lower
   value fails the step. And one session on a wireless headset, run with a
   `speech_start_ms` of 300 or less, in which each spoken sentence becomes a
-  turn. The person reads the result from the diagnostic.
+  turn and a reply longer than 15 s is not cut off by its own sound, with the
+  output device written down. The person reads the result from the
+  diagnostic.
 
 ## Open risks
 
@@ -163,9 +186,11 @@ calibration recorded in the code.
   speech. The human check is what catches this.
 - **Loud non-speech on a silent-floor device.** With the level at 0.01 a
   cough or a door opens a segment after `speech_start_ms`. The recogniser
-  then decides whether there are words.
-- **One recording.** The rule's constants (the 30 seconds, the 20 tenths and
-  the factor) come from one session. They are named constants with their
+  then decides whether there are words. While the companion is replying,
+  such a sound cancels the reply before anything is decoded, as speech
+  would.
+- **One recording.** The rule's constants (the 30 seconds, the 20 tenths, the
+  5 seconds and the factor) come from one session. They are named constants with their
   reason written beside them.
 
 ## Left to the builder

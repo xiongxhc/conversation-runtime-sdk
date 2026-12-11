@@ -185,6 +185,13 @@ impl SidecarTurnAudio {
         });
     }
 
+    /// Whether `run` is the latest `begin`'s, the only run whose arrivals are reported.
+    pub(crate) fn is_current(&self, run: TurnAudioRun) -> bool {
+        self.state()
+            .as_ref()
+            .is_some_and(|current| current.run == run)
+    }
+
     /// The session's reader has stopped: drop its audio and end its requests.
     pub(crate) fn end(&self, run: TurnAudioRun) {
         self.update(run, |current| {

@@ -1629,9 +1629,12 @@ impl TurnAudioCollector {
         Ok(())
     }
 
+    /// Reports `arrival` unless a later reader has begun on the same handle.
     fn report(&self, arrival: TurnAudioArrival) {
         if let Some(observer) = &self.observer {
-            observer.arrived(self.started.elapsed(), arrival);
+            if self.turn_audio.is_current(self.run) {
+                observer.arrived(self.started.elapsed(), arrival);
+            }
         }
     }
 
@@ -3531,6 +3534,41 @@ mod process_tests {
         assert_eq!(observer.arrivals().len(), before);
         reader.stop().await;
         assert_eq!(observer.arrivals().len(), before);
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_is_no_longer_the_current_run_reports_nothing() {
+        let (turn_audio, observer) = observed();
+        let mut earlier = TurnAudioCollector::begin(turn_audio.clone(), READER_SESSION);
+        let mut newer = TurnAudioCollector::begin(turn_audio.clone(), READER_SESSION);
+        assert_eq!(observer.sessions(), 2);
+
+        // The earlier reader outlived its stop and still reads frames.
+        earlier
+            .hypothesis(&RecognitionHypothesis::partial(1, "hel"))
+            .unwrap();
+        earlier
+            .hypothesis(&RecognitionHypothesis::engine_final(1, "hello"))
+            .unwrap();
+        earlier
+            .turn_audio(&SidecarTurnAudioFrame {
+                session_id: READER_SESSION,
+                segment_id: 1,
+                final_segments: 1,
+                playback_overlap: false,
+                samples: vec![1_000; 16_000],
+            })
+            .unwrap();
+        assert_eq!(observer.arrivals(), []);
+
+        // The current reader still reports.
+        newer
+            .hypothesis(&RecognitionHypothesis::engine_final(1, "hello"))
+            .unwrap();
+        assert_eq!(
+            observer.arrivals(),
+            [TurnAudioArrival::Final { segment_id: 1 }]
+        );
     }
 
     #[tokio::test]

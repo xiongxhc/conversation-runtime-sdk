@@ -44,12 +44,12 @@ impl TurnAudioRecord {
 }
 
 /// Opens `path` for appending, creating it owner-only. A symbolic link is never followed, and
-/// anything but a regular file of mode exactly 0600 is refused. Not opening without blocking
+/// anything but a regular file with one link and mode exactly 0600 is refused. Not opening without blocking
 /// means a named pipe with no reader is refused too, rather than holding the session up.
 #[cfg(unix)]
 fn open_owner_only(path: &std::path::Path) -> Option<File> {
     use std::fs::OpenOptions;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
     let file = OpenOptions::new()
         .append(true)
@@ -59,7 +59,8 @@ fn open_owner_only(path: &std::path::Path) -> Option<File> {
         .open(path)
         .ok()?;
     let metadata = file.metadata().ok()?;
-    (metadata.is_file() && metadata.permissions().mode() & 0o7777 == 0o600).then_some(file)
+    (metadata.is_file() && metadata.nlink() == 1 && metadata.permissions().mode() & 0o7777 == 0o600)
+        .then_some(file)
 }
 
 #[cfg(not(unix))]
@@ -233,6 +234,14 @@ mod tests {
             std::fs::metadata(&shared).unwrap().permissions().mode() & 0o7777,
             0o644
         );
+
+        // An owner-only file with a second hard link is left as it was.
+        let linked = directory.path().join("linked.tsv");
+        std::fs::write(&linked, b"kept\n").unwrap();
+        std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::hard_link(&linked, directory.path().join("other-name.tsv")).unwrap();
+        one_session(&TurnAudioRecord::new(linked.clone()));
+        assert_eq!(std::fs::read(&linked).unwrap(), b"kept\n");
 
         // A directory.
         let folder = directory.path().join("folder");

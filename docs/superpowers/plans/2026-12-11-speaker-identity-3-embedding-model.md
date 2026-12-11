@@ -49,9 +49,14 @@ committed fixture scripts, never in a gate.
 - Signatures are computed and matched on the Mac in every privacy mode.
 - Unchanged: the `VoiceEmbedder` trait, the identity engine, the matcher, the
   claim rules, every protocol version, the sidecar protocol and the SDK types.
-  The only rule changes are the two `people enrol` rules for a change of model
-  (Tasks 9 and 10). Where the measurement shows a rule does not hold, stop and
-  bring the figures to the owner; change no rule here.
+- The rules that change, and no others: the limit of 64 samples bounds one
+  model's samples (Task 9); a store that holds no voice signature takes the
+  key supplied (Task 9); `people enrol` on a person with no sample from the
+  current model runs the rules for a person with no voice (Task 10); and the
+  cutter option the owner chooses at Task 8 (Task 15: where windows are cut, a
+  minimum number of windows before one clip matures a person, the cutter's
+  constants). Where the measurement shows any other rule does not hold, stop
+  and bring the figures to the owner; no task changes it.
 - `people enrol` takes 16 kHz mono 16-bit PCM WAV of at most 10 minutes and
   does not resample. The live path delivers at most a turn's last 10 s
   (160,000 samples) and every turn is embedded.
@@ -182,8 +187,8 @@ in the task shown.
 Task order: Tasks 1 to 5 build what the measurement needs. Tasks 6 to 8 need
 the owner's Mac and then the owner. Tasks 9 to 14 need neither and no figure
 depends on them, so they may run while Tasks 6 to 8 wait, in number order.
-Task 15 needs Task 8's answer and follows Tasks 10 and 11. Task 16 needs
-Task 15.
+Task 15 needs Task 8's answer and follows Task 14, because it edits tests
+that Tasks 3, 5, 13 and 14 write. Task 16 needs Task 15.
 
 ---
 
@@ -220,10 +225,10 @@ Task 15.
   5. Power spectrum: squared magnitude of the 512-point real FFT, bins `0..=256`.
   6. Mel weights: `mel(f) = 1127 * ln(1 + f / 700)`; low 20 Hz, high 8000 Hz; `delta = (mel(8000) - mel(20)) / 81`; bin `b` in `0..80` has left `mel(20) + b * delta`, centre one `delta` on, right two `delta` on. FFT bin `k` in `0..256` at `31.25 * k` Hz has weight `max(0, min((m - left) / (centre - left), (right - m) / (right - centre)))` with `m = mel(31.25 * k)`. FFT bin 256 has weight 0.
   7. Each of the 80 values is `ln(max(energy, 1.1920929e-7))`.
-  8. Subtract from every value its bin's mean over all frames.
+  8. Subtract from every value its bin's mean over all frames, the mean summed in `f64`.
 
 - [ ] **Step 1: Write the reference script and produce the fixtures.** `make_fbank_reference.py` takes the fixture directory as its one argument and its header states that invocation (`python3 crates/model-adapters/tests/fixtures/speaker-embedding/make_fbank_reference.py crates/model-adapters/tests/fixtures/speaker-embedding`), that it needs Python with numpy, torch and torchaudio, the versions it was run with, and that it is not part of any gate. It writes:
-  - `signal-sweep.s16le`: 32,000 samples (2 s), a linear sweep from 200 Hz to 4000 Hz at amplitude 0.3 plus uniform noise of amplitude 0.02 from `numpy.random.default_rng(1)`; `signal-gated.s16le`: uniform noise of amplitude 0.02 from `default_rng(2)` plus a 1000 Hz tone of amplitude 0.3 present in every other 100 ms. Both as `round(x * 32767)` in 16-bit little-endian.
+  - `signal-sweep.s16le`: 32,000 samples (2 s), a linear sweep from 200 Hz to 4000 Hz at amplitude 0.3 plus uniform noise of amplitude 0.02 from `numpy.random.default_rng(1)`; `signal-gated.s16le`: 32,000 samples (2 s), uniform noise of amplitude 0.02 from `default_rng(2)` plus a 1000 Hz tone of amplitude 0.3 present in every other 100 ms. Both as `round(x * 32767)` in 16-bit little-endian.
   - the four `fbank-*.f32le` files: for the first 4,000 samples of each signal read back as `int16 / 32768`, shaped `(1, 4000)`, the publisher's call followed by `f = f - f.mean(dim=0, keepdim=True)`, 23 frames × 80 little-endian `float32`:
     ```python
     wespeaker = kaldi.fbank(x * (1 << 15), num_mel_bins=80, frame_length=25, frame_shift=10,
@@ -243,7 +248,7 @@ Task 15.
   // lengths 399 -> 0 values, 400 -> 80, 559 -> 80, 560 -> 160, 16_000 -> 98 * 80
   fn every_bins_mean_over_the_frames_is_zero()          // sweep, both options: |mean| <= 1e-4 per bin
   fn sample_scale_cancels_once_the_mean_is_removed()    // Hamming at 32768.0 and at 1.0 on the gated signal: |difference| <= 1e-3
-  fn digital_silence_gives_zeros()                      // 16_000 zeros: 98 * 80 values, all exactly 0.0
+  fn digital_silence_gives_zeros()                      // 16_000 zeros: 98 * 80 finite values, every |value| <= 1e-6
   ```
 - [ ] **Step 3: Run.** `cargo test -p conversation-model-adapters --test speaker_fbank --locked`. Expected: compile failure, `Fbank` not found.
 - [ ] **Step 4: Implement** `Fbank` as the eight steps, with `rustfft`'s planner built once in `new`. Export the items from `lib.rs`. No other filterbank crate is added.
@@ -461,7 +466,7 @@ Task 15.
   fn a_wrong_digest_stops_the_probe_before_any_audio_is_read()   // the audio path does not exist
   ```
 - [ ] **Step 2: Run.** `cargo test -p conversation-speaker-probe --locked`. Expected: the package does not exist.
-- [ ] **Step 3: Implement.** Move the resampler first and run `cargo test -p conversation-runtime-gateway --lib --locked` to see its tests still pass from their new home; then the WAV helper; then the probe.
+- [ ] **Step 3: Implement.** Move the resampler first, with its two tests (`resampling_keeps_speech_band_tones_and_removes_aliases`, `resampling_keeps_its_edges_quiet_and_in_range`) and their helpers `sine` and `rms`. `assert_all_near` is copied into the new module and also stays in `speaker_audio.rs`, where the `MediaTurnAudio` tests use it. Run `cargo test -p conversation-model-adapters --lib --locked resampling` to see the two tests pass from their new home and `cargo test -p conversation-runtime-gateway --lib --locked speaker_audio` to see the tests that stayed; then the WAV helper; then the probe.
 - [ ] **Step 4: Run** `cargo test -p conversation-speaker-probe -p conversation-model-adapters -p conversation-runtime-gateway --locked`, fmt and clippy. Expected: all pass.
 - [ ] **Step 5: Commit.** `git commit -m "feat(probe): speaker probe with the windows and timing measurements"`
 
@@ -470,7 +475,7 @@ Task 15.
 ### Task 5: The probe: enrolment, scoring and anchors
 
 **Files:**
-- Modify: `tests/speaker/src/main.rs`, `manifest.rs`, `measure.rs`, `tests/speaker/tests/probe_cli.rs`, `crates/runtime/src/speaker_enrolment.rs`, `apps/runtime-gateway/src/people_command.rs` (its `reason` function now calls `code`), `AGENTS.md`
+- Modify: `tests/speaker/src/main.rs`, `manifest.rs`, `measure.rs`, `tests/speaker/tests/probe_cli.rs`, `crates/runtime/src/speaker_enrolment.rs`, `crates/runtime/tests/speaker_enrolment_rules.rs`, `apps/runtime-gateway/src/people_command.rs` (its `reason` function now calls `code`), `AGENTS.md`
 - Create: `docs/speaker-identity-evaluation.md`
 
 **Interfaces:**
@@ -535,7 +540,7 @@ Task 15.
   In `crates/runtime/tests/speaker_enrolment_rules.rs`: `every_refusal_has_its_report_code` (the eleven strings `people_command.rs` prints today).
 - [ ] **Step 2: Run.** `cargo test -p conversation-speaker-probe --locked`. Expected: the new tests fail with `the arguments are invalid`.
 - [ ] **Step 3: Implement** the two subcommands and `code`.
-- [ ] **Step 4: Write `docs/speaker-identity-evaluation.md`:** what the probe is for and that it runs the shipped cutter, enrolment rules and matcher; the manifest and values formats; the four subcommands and every output record; the method of the design's Stage 2 in the order Tasks 7 and 16 run it; the load check's result from "Established before this plan"; and that SpeechBrain ECAPA was not measured, because it has no published ONNX file and its own audio preparation, so measuring it needs an export toolchain and a third preparation with its own parity proof. The note has no row per person, no chosen model and no value. Add one row to the "Already built" table in `AGENTS.md`: `Voice embedding engine and speaker probe`, pointing at `crates/model-adapters/src/speaker_embedding.rs`, `speaker_fbank.rs`, `crates/runtime/src/speaker_embedder.rs`, `tests/speaker`, `docs/speaker-identity-evaluation.md`.
+- [ ] **Step 4: Write `docs/speaker-identity-evaluation.md`:** what the probe is for and that it runs the shipped cutter, enrolment rules and matcher; the manifest and values formats; the four subcommands and every output record; the method of the design's Stage 2 in the order Tasks 7 and 16 run it; the load check's result from "Established before this plan"; and one sentence that SpeechBrain ECAPA was not measured and why: it has no published ONNX file, its audio preparation is not the Kaldi one the engine carries, and two upstream issues on exporting it were open on 2026-12-11, so a faithful export is not little work. No task tries an export. The note has no row per person, no chosen model and no value. Add one row to the "Already built" table in `AGENTS.md`: `Voice embedding engine and speaker probe`, pointing at `crates/model-adapters/src/speaker_embedding.rs`, `speaker_fbank.rs`, `crates/runtime/src/speaker_embedder.rs`, `tests/speaker`, `docs/speaker-identity-evaluation.md`.
 - [ ] **Step 5: Run** `cargo test -p conversation-speaker-probe -p conversation-runtime -p conversation-runtime-gateway --locked`, fmt and clippy. Expected: all pass.
 - [ ] **Step 6: Commit.** `git commit -m "feat(probe): enrol and score a manifest through the shipped rules"`
 
@@ -632,7 +637,8 @@ Work on Tasks 15 and 16 stops here until the owner answers. Tasks 9 to 14 do not
   // verify(a) ok, verify(b) ok, verify(a) ok
   fn once_a_signature_is_stored_under_one_key_the_other_key_is_refused()
   // verify(a), verify(b), add_signature(b): then verify(a), signatures(a), add_signature(a) and apply_enrolment(a)
-  // are each KeyMismatch, and signatures(b) holds 1
+  // with a one-sample batch are each KeyMismatch, and signatures(b) holds 1. (An empty batch is Conflict before
+  // the key is checked, sqlite/people.rs:241.)
   fn deleting_the_last_signature_frees_the_key_again()               // delete the only person holding samples: verify(b) ok
   fn resetting_voice_signatures_lets_a_new_key_start_over()          // rewritten: after the reset and verify(b),
   // add a signature under b; only then is verify(a) KeyMismatch
@@ -701,7 +707,9 @@ Work on Tasks 15 and 16 stops here until the owner answers. Tasks 9 to 14 do not
   // unchanged, and a memory about them added before the run (as crates/memory/tests/subject.rs adds one) is still theirs
   async fn a_clip_short_of_maturity_is_refused_for_a_mature_person_with_no_voice()
   // Refused(ShortOfMaturity); people() and signature_source_counts() unchanged
-  async fn the_owner_with_no_voice_from_this_model_is_enrolled_again()   // any kept clip is Stored; the owner is not marked mature
+  async fn the_owner_with_no_voice_from_this_model_is_enrolled_again()
+  // the owner holds samples of other_model() and a memory stored before the run: any kept clip is Stored, the owner
+  // is not marked mature, and the memory read back after the run is still the owner's
   async fn a_person_enrolled_again_from_a_clip_resembling_someone_is_marked_for_review()   // needs_review true, report.resembles Some
   async fn room_counts_only_samples_of_the_current_model()
   // 64 samples of other_model() held: a two-window clip is Stored with kept 2
@@ -795,7 +803,7 @@ Work on Tasks 15 and 16 stops here until the owner answers. Tasks 9 to 14 do not
 - [ ] **Step 3: Implement** the items above. Reword the comments that say this build has no model: `config.rs` (on `load_with_test_voice_embedder` and `validate`), `main.rs:141`, the scripted binary's line 116, `config_speaker_identity_tests.rs:82`, `tests/speaker_identity.rs:580`, and the module comments of `tests/people_enrol.rs` and of the `[speaker_identity]` block in `tests/config.rs`.
 - [ ] **Step 4: Documents.**
   - `configs/gateway.example.toml`: the comment no longer says the section is refused; the commented block gains `model =`, `model_path =` and `model_sha256 =` with no value, a line listing the two kind names, and a line that the digest is the file's SHA-256 and that a replaced file stops startup.
-  - `docs/people-command.md`: the closing paragraph about a build without a model is replaced by: `enrol` loads the configured model and checks its digest before the audio is opened, and each of the four failures is named; `list` and `delete` never open the model file.
+  - `docs/people-command.md`: in the closing paragraph, the sentence about a build without a model is replaced by: `enrol` loads the configured model and checks its digest before the audio is opened, and each of the four failures is named; `list` and `delete` never open the model file. The paragraph's last sentence, that a store this command has opened is upgraded and an older build refuses it, stays.
   - `docs/HUMAN-CHECKLIST.md`, section 10: the "cannot be performed yet" paragraph goes; "Not yet performed." stays, with one sentence that the steps need a configuration naming a model and values from the deployment's own measurement.
   - `AGENTS.md`: the "Already built" row for the strict gateway configuration also names the model keys.
   - `ROADMAP.md`, "Current State": one item saying that speaker identity is built end to end behind an optional `[speaker_identity]` section, with a voice embedding model the deployer supplies and measures, and that its human checks are in the checklist and not yet performed. No model, value or person is named.
@@ -832,7 +840,7 @@ Work on Tasks 15 and 16 stops here until the owner answers. Tasks 9 to 14 do not
       /// A handle whose reader reports every arrival to `observer`.
       pub fn observed(observer: Arc<dyn TurnAudioArrivalObserver>) -> Self;
   }
-  // gateway turn_audio_record.rs
+  // gateway turn_audio_record.rs, exported from lib.rs (`pub use turn_audio_record::TurnAudioRecord;`)
   pub struct TurnAudioRecord { /* path, the open file and session start, behind a Mutex */ }
   impl TurnAudioRecord { pub fn new(path: PathBuf) -> Self; }
   impl TurnAudioArrivalObserver for TurnAudioRecord { /* … */ }
@@ -862,7 +870,9 @@ Work on Tasks 15 and 16 stops here until the owner answers. Tasks 9 to 14 do not
   // Hypothesis { 4 }, Final { 4 }, TurnAudio { 4, 1, 16_000, 600, false }, with non-decreasing times
   async fn turn_audio_nobody_can_take_is_still_reported()     // audio naming a segment that is not the turn's latest final
   async fn the_second_turns_ids_are_the_session_unique_ones() // two turns, both sidecar segment 1: reported as 1 and 2
-  async fn a_session_without_an_observer_reports_nothing_and_behaves_as_before()
+  async fn an_observed_handle_still_offers_the_turns_audio_and_taking_it_reports_nothing()
+  // with the observer attached, `take` for segment 4 returns the 16_000 samples as it does on a plain handle, and the
+  // observer's count of arrivals is the same before and after the take
   ```
   `turn_audio_record.rs`:
   ```rust
@@ -873,7 +883,7 @@ Work on Tasks 15 and 16 stops here until the owner answers. Tasks 9 to 14 do not
   // session_began: no call panics or blocks, nothing is written to the link's target, and the 0o644 file is unchanged
   fn lines_hold_only_digits_tabs_and_the_three_kind_words()
   ```
-  `tests/config.rs`: `the_turn_audio_record_path_is_optional_absolute_and_in_an_existing_directory`. `tests/speaker_identity.rs`: `a_voice_session_writes_the_turn_audio_record` (the existing `Gateway` fixture with scenario `turn-audio` and an observed handle: after the turn the file holds a `hypothesis`, a `final` and a `turn-audio` line for segment 4, in that order, the last ending `1\t16000\t600\t0`).
+  `tests/config.rs`: `the_turn_audio_record_path_is_optional_absolute_and_in_an_existing_directory`. `tests/speaker_identity.rs`: the `SpeakerIdentitySettings` literal in the `Gateway` fixture gains `turn_audio_record: None`; new `a_voice_session_writes_the_turn_audio_record` (the existing `Gateway` fixture with scenario `turn-audio` and a handle built with `SidecarTurnAudio::observed(Arc::new(TurnAudioRecord::new(path)))`: after the turn the file holds a `hypothesis`, a `final` and a `turn-audio` line for segment 4, in that order, the last ending `1\t16000\t600\t0`).
 - [ ] **Step 2: Run.** `cargo test -p conversation-model-adapters --lib --locked`. Expected: compile failure.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Documents.** `configs/gateway.example.toml`: a commented `turn_audio_record =` line with what the file holds and that it is for checklist section 8. `docs/HUMAN-CHECKLIST.md`, section 8: the "cannot be performed yet" paragraph goes and "Not yet performed." stays; the run-up says to set `turn_audio_record`, gives the three line shapes, and step 3 says which fields show each thing the person must observe.
@@ -885,13 +895,24 @@ Work on Tasks 15 and 16 stops here until the owner answers. Tasks 9 to 14 do not
 ### Task 13: From a configuration file to a reported speaker: sidecar turn audio
 
 **Files:**
-- Modify: `tests/voice/src/bin/conversation-fake-voice-sidecar.rs`, `apps/runtime-gateway/tests/speaker_identity.rs`
+- Modify: `tests/voice/src/bin/conversation-fake-voice-sidecar.rs`, `apps/runtime-gateway/tests/speaker_identity.rs`, `apps/runtime-gateway/tests/support/mod.rs`
 
 **Interfaces:**
-- Consumes: Tasks 11 and 12; `run_people_command`, `PeopleCommand`, `GatewayConfig::load`, `attach_speaker_identity`; `synthetic_voice`.
+- Consumes: Tasks 11 and 12; `run_people_command`, `PeopleCommand`, `GatewayConfig::load`, `attach_speaker_identity`; `synthetic_voice`; `support::fake_sidecar_binary`.
+- Produces, in `apps/runtime-gateway/tests/support/mod.rs`:
+  ```rust
+  /// Schema 3, offline: the language model on a declared external provider host `language-host`, and `[memory]`
+  /// on `database`. The shape of `tests/people_enrol.rs`'s private `config`, without a `[speaker_identity]`.
+  pub fn schema_v3_offline_config_contents(language_endpoint: &str, database: &Path) -> String;
+  /// The schema 3 form of `voice_lane_config_contents`: the same `[voice.*]` sections wired to the fake sidecar,
+  /// with `provider_host = "speech-host"` on `[voice.speech]` and the `[[provider_hosts]]` entry that declares it
+  /// (external, readiness at `speech_endpoint`), which a schema 3 local speech lane must name.
+  #[cfg(unix)]
+  pub fn schema_v3_voice_lane_config_contents(model_path: &Path, speech_endpoint: &str) -> String;
+  ```
 - Produces: two fake sidecar scenarios, each the `turn-audio` scenario with other samples (`round(v * 32767)` as `i16`): `turn-audio-generated` sends `synthetic_voice(300.0, 16_000, 32_000, 5)` and `turn-audio-generated-other` sends `synthetic_voice(3000.0, 16_000, 32_000, 5)`.
 
-- [ ] **Step 1: Write the failing tests** in `apps/runtime-gateway/tests/speaker_identity.rs`, with a second fixture, `ConfiguredGateway`. It writes one schema 3 offline configuration file: `[memory]`, the voice lane of `config_speaker_identity_tests.rs::sidecar_voice` with the fake sidecar as `sidecar_executable`, and `[speaker_identity]` naming `toy-speaker.onnx` with values `wait_ms = 2000`, `0.80, 0.60, 0.10, 0.85, 1500, 5000, 3`, `file_min_kept_share = 0.75`. It then calls `GatewayConfig::load` on that file and builds the session from the returned adapters as `main` does: the voice adapters' `io` and `sidecar_turn_audio` and the returned `speaker_identity` are used as loaded. Only the speech synthesizer and the language model are replaced, with `OneFrameSpeech` and `AnsweringLanguage`. The scenario variable is set under `environment_lock()` until the sidecar has started.
+- [ ] **Step 1: Write the failing tests** in `apps/runtime-gateway/tests/speaker_identity.rs`, with a second fixture, `ConfiguredGateway`. It writes one schema 3 offline configuration file: `support::schema_v3_offline_config_contents`, then `support::schema_v3_voice_lane_config_contents`, then `[speaker_identity]` naming `toy-speaker.onnx` with values `wait_ms = 2000`, `0.80, 0.60, 0.10, 0.85, 1500, 5000, 3`, `file_min_kept_share = 0.75`. It then calls `GatewayConfig::load` on that file and builds the session from the returned adapters as `main` does: the voice adapters' `io` and `sidecar_turn_audio` and the returned `speaker_identity` are used as loaded. Only the speech synthesizer and the language model are replaced, with `OneFrameSpeech` and `AnsweringLanguage`. The scenario variable is set under `environment_lock()` until the sidecar has started.
   ```rust
   async fn a_person_enrolled_from_a_clip_is_reported_as_the_speaker_of_a_sidecar_turn()
   // run_people_command(config, Enrol { NewPerson "Jack", a WAV of synthetic_voice(300.0, 16_000, 177_600, 2) }, None, …):
@@ -944,16 +965,16 @@ This is the online run plan 4b deferred. Read `scripted_entry_runs_an_online_mee
 
 ### Task 15: Build the owner's cutter choice
 
-Skipped when Task 8's answer is "the cutter as built". Build only the variants the owner chose, each with its own commit, before Task 16.
+Skipped when Task 8's answer is "the cutter as built". Build only the variants the owner chose, each with its own commit, after Task 14 and before Task 16.
 
 **Variant A: windows never span a removed pause.**
 - Files: `crates/runtime/src/speaker_windows.rs`, `crates/runtime/tests/speaker_windows.rs`.
 - `speech_windows` keeps its signature. Step 4 of its rule changes: each stretch of speech between two removed pauses is cut into windows on its own. A stretch's last, shorter window is kept when it reaches `min_sample_ms` and otherwise dropped, and `dropped_ms` is the sum over stretches. A bridged pause and a left-out non-finite frame do not end a stretch.
-- Tests: `a_long_silence_is_removed` is rewritten as `a_removed_pause_separates_windows` (`s(0.5, 2) + s(0.0, 1) + s(0.5, 2)`: two windows of 32,000); new `a_stretch_too_short_on_each_side_of_a_pause_is_dropped_and_counted` (`s(0.5, 1) + s(0.0, 1) + s(0.5, 1)`: no window, `dropped_ms` 2000) and `a_bridged_pause_does_not_separate_windows` (`a_short_pause_stays_in_the_speech`'s clip: still one window of 67,200). Every other test in the file passes unchanged.
+- Tests: `a_long_silence_is_removed` is rewritten as `a_removed_pause_separates_windows` (`s(0.5, 2) + s(0.0, 1) + s(0.5, 2)`: two windows of 32,000); `a_pause_of_fifteen_frames_is_removed` now expects `[32_000, 32_000]` where it expected `[64_000]`, and `a_pause_of_fourteen_frames_is_bridged` keeps `[68_480]`; new `a_stretch_too_short_on_each_side_of_a_pause_is_dropped_and_counted` (`s(0.5, 1) + s(0.0, 1) + s(0.5, 1)`: no window, `dropped_ms` 2000) and `a_bridged_pause_does_not_separate_windows` (`a_short_pause_stays_in_the_speech`'s clip: still one window of 67,200). Every other test in the file passes unchanged.
 - Commit: `feat(runtime): cut speech windows within each stretch between pauses`.
 
 **Variant B: a minimum number of windows before one clip can make a person mature.**
-- Files: `crates/runtime/src/speaker_enrolment.rs`, `apps/runtime-gateway/src/config.rs`, `people_command.rs`, `config_speaker_identity_tests.rs`, `tests/people_enrol.rs`, `crates/runtime/tests/speaker_enrolment.rs`, `tests/speaker/src` (the values file gains the key), `configs/gateway.example.toml`, `docs/people-command.md`.
+- Files: `crates/runtime/src/speaker_enrolment.rs`, `apps/runtime-gateway/src/config.rs`, `people_command.rs`, `config_speaker_identity_tests.rs`, `configs/gateway.example.toml`, `docs/people-command.md`, `docs/speaker-identity-evaluation.md`, and every place that builds a `FileEnrolment` or runs `people enrol` from a configuration: `crates/runtime/tests/speaker_enrolment.rs`, `crates/runtime/tests/speaker_embedder.rs` (Task 3), `tests/speaker/src` and `tests/speaker/tests/probe_cli.rs` (the values file gains the key), `apps/runtime-gateway/tests/people_enrol.rs`, `apps/runtime-gateway/tests/speaker_identity.rs` (Task 13's configuration), `apps/runtime-gateway/tests/scripted_provider_entry.rs` (Task 14). The last is compiled only with `--features scripted-providers`.
 - Interfaces: `FileEnrolment` gains `pub min_mature_windows: usize`; `[speaker_identity]` gains optional `file_min_mature_windows` (an integer of at least 1, no default: `speaker identity file_min_mature_windows must be at least 1`), carried as `SpeakerIdentitySettings::file_min_mature_windows: Option<usize>`; `people enrol` refuses without it as it does without the share (`people enrol requires file_min_mature_windows`). In `run`'s step 7, `mark_mature` also needs the run's kept windows to number at least `min_mature_windows`. A mature person enrolled again (Task 10) needs the same number or the run is `ShortOfMaturity`.
 - Tests: `a_clip_with_enough_speech_but_too_few_windows_leaves_the_person_provisional`, `a_second_clip_can_then_mature_them` (the stored speech counts as before), `a_mature_person_enrolled_again_from_too_few_windows_is_refused`, and the configuration tests for the key: absent accepted by the gateway, 0 refused, `people enrol` refused without it.
 - Commit: `feat(runtime): require a minimum number of windows before one clip matures a person`.
@@ -964,7 +985,7 @@ Skipped when Task 8's answer is "the cutter as built". Build only the variants t
 - Commit: `feat(runtime): speech gate constants from the cutter measurement`.
 
 - [ ] **Step 1:** Write the chosen variants' failing tests and run them.
-- [ ] **Step 2:** Implement, then run `cargo test -p conversation-runtime -p conversation-runtime-gateway -p conversation-speaker-probe --locked`, fmt and clippy. The probe's own tests that count windows are restated if a variant changes what the generated clips give.
+- [ ] **Step 2:** Implement, then run `cargo test -p conversation-runtime -p conversation-runtime-gateway -p conversation-speaker-probe --locked`, fmt and clippy; for variant B also `cargo test -p conversation-runtime-gateway --features scripted-providers --test scripted_provider_entry --locked` and `cargo clippy -p conversation-runtime-gateway --all-targets --features scripted-providers --locked -- -D warnings`, since nothing else compiles that test. The probe's own tests that count windows are restated if a variant changes what the generated clips give.
 - [ ] **Step 3:** Commit each variant. Update the cutter's description in `docs/speaker-identity-evaluation.md` if it says how windows are cut.
 
 ---
@@ -1020,7 +1041,7 @@ Task 18 does not start until the owner answers.
 
 - [ ] **Step 1 (controller, owner's Mac): Confirm.** With the chosen model and the owner's values, run `score --enrol-set main --leave-one-out`. Required: `confident_wrong` 0 and `left_out_confident` 0 in both splits. Any other result returns to Task 17.
 - [ ] **Step 2 (controller, owner's Mac): The two-voice clips again.** Run Task 7's two-voice and one-voice clips as `[[enrol]]` entries through `score` at the chosen model and values, and show the owner which were stored and which refused, by clip length, before anyone is enrolled in the owner's deployment.
-- [ ] **Step 3: Add the totals** to `docs/speaker-identity-evaluation.md` as evidence from one deployment: the number of people, recordings and items in each half; per candidate, the held-out shares named wrongly, correctly and left unsure at that candidate's own values, and its 10 s embedding time; how many people the crossed conditions rest on; and the bound a clean result supports. The note has no row per person, no value, no statement of which model was chosen, no path and no name. Commit: `git commit -m "docs: method and totals of the speaker identity measurement"`.
+- [ ] **Step 3: Add the totals** to `docs/speaker-identity-evaluation.md` as evidence from one deployment: the number of people, recordings and items in each half; per candidate, the held-out shares named wrongly, correctly and left unsure at that candidate's own values, and its 10 s embedding time; how many people the crossed conditions rest on; and the bound a clean result supports. The note has no row per person, no value, no statement of which model was chosen, no path and no name. Check that it still says, in one sentence, that SpeechBrain ECAPA was not measured and why. Commit: `git commit -m "docs: method and totals of the speaker identity measurement"`.
 - [ ] **Step 4: Run every gate** in `AGENTS.md` on the branch head, serially, the scripted-provider command of Task 14 included.
 - [ ] **Step 5: Check the branch.** `git log main..HEAD` has no `Co-Authored-By` line. `git diff main..HEAD` adds no absolute home-directory path, no `.onnx` file beyond the three toy files, and no new file over 100 KiB. No file under `packages/`, `crates/protocol/` or `platform/` changed. `grep -rn "build does not include\|has no voice embedding model" apps crates tests configs docs --exclude-dir=superpowers` finds nothing.
 - [ ] **Step 6: Check the design's acceptance** line by line against the tests named in Tasks 6, 9, 10, 11, 13 and 14, and report any line with no passing test.
@@ -1049,7 +1070,7 @@ Not repository work; nothing from it is committed. In order:
 - **Where the record is written.** The design says "where the gateway reads the sidecar's frames"; that reader is in `crates/model-adapters` (`run_stdout_reader`), not in `session.rs`. I resolved it with an observer trait in `model-adapters` and the file writer in the gateway. I also added the session's start time as each line's first field, so sessions and gateway restarts can be told apart in one appended file, and a startup check that the record's directory exists.
 - **Task 14 is riskier than it looks.** The scripted transcription peer declares a 1 ms utterance today, so the peer must change; I did not trace whether the online path gives the final a capture range that `MediaTurnAudio::turn_audio` can cut, nor when an externally gated turn is identified. Step 3 tells the implementer to report rather than widen the change.
 - **Task 13 replaces two adapters after `GatewayConfig::load`:** speech and language, which would otherwise need network peers. The embedder, the sidecar and the turn-audio handle are the loaded ones, which is what the design's sentence is about.
-- **Key rule fallout.** Four existing gateway tests and two memory tests assumed a store with no signature keeps its first key; they are rewritten in Task 9, before Task 11 rewrites the refusal tests, so two tasks touch `a_different_speaker_identity_key_is_refused_for_a_store_already_bound`.
+- **Key rule fallout.** Four existing gateway tests and two memory tests assumed a store with no signature keeps its first key; they are rewritten in Task 9, before Task 11 rewrites the refusal tests, so two tasks touch `a_different_speaker_identity_key_is_refused_for_a_store_already_bound` and `a_test_voice_embedder_lets_the_section_load`.
 - **Design and code, resolved without a design change.** `expected_signatures` and `people list`'s counts still cover every model; only the limit is per model. A person enrolled again and resembling someone is marked for review whether they were mature or provisional. `MatureWithoutCurrentModel` is removed and `ShortOfMaturity` added, so one printed reason changes.
 - **Task 15's variant B needs a number that the design does not place.** I made it an optional private key, `file_min_mature_windows`, required by `people enrol` once it exists, in the manner of `file_min_kept_share`.
 - **"Totals" in the note.** I read it as aggregate shares per candidate with no value and no statement of the choice. The best candidate can be inferred from them; narrow this if that is too much.

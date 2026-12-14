@@ -62,3 +62,39 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 dbg_macro = "deny"
 todo = "deny"
+
+# The voice embedding library is large when built without optimisation: it more than doubled
+# the size of every debug binary that links it, and macOS verifies a freshly built or copied
+# binary on its first launch in time that grows with its size, which the process-deadline
+# tests feel. Building only these dependencies optimised keeps debug binaries small; the
+# workspace's own crates stay unoptimised and debuggable.
+[profile.dev.package.tract-core]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-data]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-extra]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-hir]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-linalg]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-nnef]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-onnx]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-onnx-opl]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-transformers]
+opt-level = "s"
+debug = false
+[profile.dev.package.ndarray]
+opt-level = "s"
+debug = false

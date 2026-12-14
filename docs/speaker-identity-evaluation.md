@@ -264,3 +264,62 @@ ResNet34-LM 196.8 / 201.9 ms, 3D-Speaker CAM++ 92.5 / 93.4 ms, 3D-Speaker ERes2N
 SpeechBrain ECAPA was not measured: it has no published ONNX file, its audio preparation
 is not the Kaldi one the engine carries, and two upstream issues on exporting it were open
 on 2026-12-11, so a faithful export is not little work.
+
+## One deployment's measurement
+
+One deployment ran the method above on its own recordings: 13 labelled voices, 12 of them
+enrolled and one never enrolled, kept as an unknown voice; 10 recordings; 1,792 labelled
+turns, split by turn order into a tuning half of 893 and a held-out half of 899. No turn
+was hand-labelled. One recording's turns are named by the meeting tool, with estimated
+ends; seven recordings' turns are model clusters whose identity the owner confirmed; two
+recordings are single-person channels. Each candidate was scored at its own values, chosen
+from the tuning half for no wrong name first and fewest unsure turns second. The counts
+below are of distinct 16 kHz held-out turns.
+
+| Candidate | Turns | Named correctly | Named wrongly | Left unsure | Turns of 3 s or more | Named correctly | Named wrongly | Left unsure |
+|---|---|---|---|---|---|---|---|---|
+| `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced` | 897 | 214 (24%) | 2 (0.2%) | 681 (76%) | 614 | 172 (28%) | 1 | 441 (72%) |
+| `wespeaker_en_voxceleb_resnet34_LM` | 784 | 66 (8%) | 0 | 718 (92%) | 551 | 66 (12%) | 0 | 485 (88%) |
+| `wespeaker_en_voxceleb_CAM++` | 591 | 38 (6%) | 0 | 553 (94%) | 419 | 36 (9%) | 0 | 383 (91%) |
+| `3dspeaker_speech_eres2net_base_200k_sv_zh-cn_16k-common` | - | - | - | - | - | - | - | - |
+
+For `3dspeaker_speech_eres2net_base_200k_sv_zh-cn_16k-common`, no values the runtime's
+rules allow gave a tuning half without a wrong name. The number of turns differs between
+candidates because a person whose enrolment clip a candidate's values refuse has no
+enrolled voice in that candidate's run.
+
+Embedding 10 s, median and 95th percentile of 20 runs on one Apple Silicon laptop on mains
+power: `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced` 104.6 / 105.8 ms,
+`wespeaker_en_voxceleb_resnet34_LM` 204.0 / 209.9 ms, `wespeaker_en_voxceleb_CAM++` 105.6 /
+111.9 ms, `3dspeaker_speech_eres2net_base_200k_sv_zh-cn_16k-common` 433.3 / 440.0 ms. On the
+media-bridge path the resampler from 24 kHz adds to this; it is not included.
+
+- **Where the enrolment came from.** For
+  `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced`, people enrolled from their own
+  recording's tuning turns were named in 81 to 88% of their held-out turns. Turns from a
+  recording other than the enrolment's were named in 7% (39 of 547) in one direction and
+  31% (115 of 371) in the other. The naming rate did not rise with the amount of
+  enrolment speech between 5 s and about 100 s (24 to 25%).
+- **A call voice against a room voice.** These crossed conditions rest on four people,
+  three of them with call clips under 40 s. For the one person with enough call-side turns
+  to judge (72), none of the four ways tried held both voices: enrolling from the room,
+  from the call, from one clip of both, or a second clip of the other kind.
+- **Length.** With about 1 s of audio, same-person and different-person scores overlapped
+  completely for every candidate. With 3 to 10 s, the 5th percentile of same-person scores
+  was above the 99th percentile of different-person scores for every candidate.
+- **The enrolment cutter.** On 207 generated-pause and whole-turn clips (67 two-voice, 140
+  one-voice), the cutter as first built accepted 52 to 63 of the 67 two-voice clips as one
+  voice at a kept share of 0.75, depending on the candidate. Cutting within each stretch
+  between pauses and requiring at least three windows, two of the four candidates refused
+  all 56 two-voice clips of three or more windows and none of 137 one-voice clips, at
+  settings chosen on the same clips. The share and the window count are the conditions of
+  this measurement, not values for a deployment.
+- **24 kHz copies.** Copies at 24 kHz of 16 kHz turns, the media-bridge condition, gave a
+  different verdict from their originals on 3 to 6 of 1,069 turns for two candidates and
+  on 4 of 547 for a third.
+
+The limits. The result was not clean: 2 wrong names in 897 held-out turns for
+`3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced`. The held-out half was used to
+look for values that cleared both halves, so it is not an independent check. A result with
+no wrong name in N turns would support a rate below about 3 in N; this one does not reach
+that.

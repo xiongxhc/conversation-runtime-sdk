@@ -92,7 +92,10 @@ maturity          <provisional|mature>
   windows can then make them mature, the speech stored before counting as
   usual. Only windows the run stores count, so windows left out because the
   person's samples for this model are at the limit do not count toward the
-  minimum. The owner is never marked mature.
+  minimum. The owner is never marked mature, but the owner's first voice from
+  the current model is stored only from a run that would make a person mature
+  on its own: its kept speech reaches `maturity_speech_ms` and it keeps at least
+  `file_min_mature_windows` windows.
 
 The reasons:
 
@@ -101,8 +104,8 @@ The reasons:
   character, or is too long to store.
 - `name-taken`: a known person already has that name.
 - `unknown-person`: no person has that identifier.
-- `short-of-maturity`: the person is mature, holds no sample from the current
-  embedding model, and the speech the run would keep is under
+- `short-of-maturity`: the person is mature or is the owner, holds no sample
+  from the current embedding model, and the speech the run would keep is under
   `maturity_speech_ms` or the windows it would keep are fewer than
   `file_min_mature_windows`.
 - `matches-another-person`: the clip is confidently another known person, or,
@@ -201,9 +204,9 @@ run each. Each person's id, names, memories and maturity are kept.
 - A person with no sample from the current model is enrolled under the rules
   for a person with no voice: the clip must be one voice and must not
   confidently match anyone else.
-- A mature person stays mature. Their run is refused as `short-of-maturity`
-  unless the speech it keeps reaches `maturity_speech_ms` on its own and it
-  keeps at least `file_min_mature_windows` windows.
+- A mature person stays mature. Their run, and the owner's, is refused as
+  `short-of-maturity` unless the speech it keeps reaches `maturity_speech_ms` on
+  its own and it keeps at least `file_min_mature_windows` windows.
 - The new voice is not compared with the person's voice under the old model, so
   a clip of the wrong person is undone only by deleting the person.
 - The counts `list` prints include samples of every model. The limit of 64

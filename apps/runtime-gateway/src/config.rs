@@ -2656,7 +2656,7 @@ struct SpeakerIdentityConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file_min_kept_share: Option<f32>,
     /// The kept windows one clip needs before `people enrol` can make a person mature from
-    /// it; the gateway does not use it.
+    /// it, or give the owner a first voice; the gateway does not use it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file_min_mature_windows: Option<usize>,
     /// The voice embedding model's kind, one of `SpeakerEmbeddingKind`'s names.
@@ -2685,7 +2685,7 @@ pub struct SpeakerIdentitySettings {
     /// The share of a clip's windows `people enrol` must keep, when configured.
     pub file_min_kept_share: Option<f32>,
     /// The kept windows one clip needs before `people enrol` can make a person mature from
-    /// it, when configured.
+    /// it, or give the owner a first voice, when configured.
     pub file_min_mature_windows: Option<usize>,
     /// The voice embedding model this deployment names; `load_embedder` reads it.
     pub model: VoiceModelSettings,

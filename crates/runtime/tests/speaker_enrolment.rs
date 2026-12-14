@@ -556,10 +556,95 @@ async fn the_owners_first_file_stores_an_anchor_and_never_marks_the_owner_mature
 }
 
 #[tokio::test]
+async fn the_owners_first_clip_too_short_is_refused_and_stores_nothing() {
+    // Three windows of 15 s against a minimum of four windows; two windows of 10 s against
+    // the 15 s of maturity. Either way the clip would not mature an ordinary person.
+    let cases = [(4, [CHRIS; 3].as_slice()), (1, [CHRIS; 2].as_slice())];
+    for (mature_windows, levels) in cases {
+        // The owner's first voice ever, and the owner's first voice after a change of model.
+        for earlier_model in [false, true] {
+            for target in [
+                FileEnrolmentTarget::Owner,
+                FileEnrolmentTarget::Person(PersonId::OWNER),
+            ] {
+                let case = format!("{mature_windows} {levels:?} {earlier_model} {target:?}");
+                let fixture = Fixture::needing(mature_windows);
+                if earlier_model {
+                    fixture.add(PersonId::OWNER, Anchor, CHRIS, other_model());
+                    fixture.add(PersonId::OWNER, Enrolment, CHRIS, other_model());
+                }
+                let before = fixture.snapshot();
+
+                let report = fixture.run(target, clip(levels)).await;
+
+                assert_eq!(
+                    report,
+                    FileEnrolmentReport {
+                        windows: levels.len(),
+                        maturity: Some(PersonMaturity::Provisional),
+                        ..refused_before_audio(
+                            Some(PersonId::OWNER),
+                            EnrolmentRefusal::ShortOfMaturity
+                        )
+                    },
+                    "{case}"
+                );
+                assert_eq!(fixture.snapshot(), before, "{case}");
+                assert!(fixture.samples(PersonId::OWNER).is_empty(), "{case}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_owners_first_clip_meeting_both_minimums_is_stored() {
+    // Exactly three windows and exactly the 15 s of maturity.
+    let fixture = Fixture::needing(3);
+
+    let report = fixture
+        .run(FileEnrolmentTarget::Owner, clip(&[CHRIS; 3]))
+        .await;
+
+    assert_eq!(
+        report,
+        stored(PersonId::OWNER, 3, PersonMaturity::Provisional)
+    );
+    assert_eq!(
+        fixture.roles(PersonId::OWNER),
+        [Anchor, Enrolment, Enrolment]
+    );
+    assert_eq!(
+        fixture.maturity(PersonId::OWNER),
+        PersonMaturity::Provisional
+    );
+}
+
+#[tokio::test]
+async fn an_owner_who_already_has_a_voice_is_unchanged_by_the_minimum() {
+    let fixture = Fixture::needing(4);
+    fixture.add(PersonId::OWNER, Anchor, CHRIS, model());
+    fixture.add(PersonId::OWNER, Enrolment, CHRIS, model());
+
+    // One window of 5 s: short of both minimums, and kept as refinement all the same.
+    let report = fixture
+        .run(FileEnrolmentTarget::Owner, clip(&[CHRIS]))
+        .await;
+
+    assert_eq!(
+        report,
+        stored(PersonId::OWNER, 1, PersonMaturity::Provisional)
+    );
+    assert_eq!(
+        fixture.roles(PersonId::OWNER),
+        [Anchor, Enrolment, Refinement]
+    );
+}
+
+#[tokio::test]
 async fn the_owners_second_file_adds_refinement_only() {
     let fixture = Fixture::new();
     fixture
-        .run(FileEnrolmentTarget::Owner, clip(&[CHRIS; 2]))
+        .run(FileEnrolmentTarget::Owner, clip(&[CHRIS; 3]))
         .await;
 
     let report = fixture
@@ -576,7 +661,7 @@ async fn the_owners_second_file_adds_refinement_only() {
     );
     assert_eq!(
         fixture.roles(PersonId::OWNER),
-        [Anchor, Enrolment, Refinement, Refinement, Refinement]
+        [Anchor, Enrolment, Enrolment, Refinement, Refinement, Refinement]
     );
     assert_eq!(
         fixture.maturity(PersonId::OWNER),
@@ -859,17 +944,17 @@ async fn the_owner_with_no_voice_from_this_model_is_enrolled_again() {
         fixture.add(PersonId::OWNER, Enrolment, CHRIS, other_model());
         let memory = remember(&fixture, PersonId::OWNER);
 
-        // Short of maturity: the owner's rule is not a mature person's.
-        let report = fixture.run(target.clone(), clip(&[CHRIS; 2])).await;
+        // A clip that would mature an ordinary person; the owner is still not marked mature.
+        let report = fixture.run(target.clone(), clip(&[CHRIS; 3])).await;
 
         assert_eq!(
             report,
-            stored(PersonId::OWNER, 2, PersonMaturity::Provisional),
+            stored(PersonId::OWNER, 3, PersonMaturity::Provisional),
             "{target:?}"
         );
         assert_eq!(
             fixture.roles(PersonId::OWNER),
-            [Anchor, Enrolment],
+            [Anchor, Enrolment, Enrolment],
             "{target:?}"
         );
         assert_eq!(

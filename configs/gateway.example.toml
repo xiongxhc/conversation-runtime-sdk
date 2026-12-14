@@ -125,9 +125,10 @@ follow_up_frequency = 25
 # measurement; see docs/people-command.md.
 # file_min_kept_share =
 # The number of windows `people enrol` must keep from one recording before that
-# recording can make a person mature, at least 1. The gateway does not use it
-# and `people enrol` refuses without it. It has no default and comes from this
-# deployment's own measurement; see docs/people-command.md.
+# recording can make a person mature, or give the owner a first voice, at least
+# 1. The gateway does not use it and `people enrol` refuses without it. It has
+# no default and comes from this deployment's own measurement; see
+# docs/people-command.md.
 # file_min_mature_windows =
 # The voice embedding model this deployment supplies and measures. `model` is
 # its kind: "wespeaker-fbank-v1" or "3dspeaker-fbank-v1". `model_path` is the

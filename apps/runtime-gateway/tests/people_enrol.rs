@@ -570,6 +570,42 @@ async fn the_owner_by_person_1_and_by_owner_take_the_same_path() {
 }
 
 #[tokio::test]
+async fn the_owners_first_clip_short_of_maturity_is_refused_and_stores_nothing() {
+    let fixture = Fixture::new("OWNER_SHORT");
+    // Two windows, 10 s: short of the 15 s that would mature an ordinary person.
+    let clip = fixture.clip("owner.wav", &[CHRIS; 2]);
+    let config = fixture.config.to_str().unwrap();
+    let audio = clip.to_str().unwrap();
+    let (_, command) = parse_people_arguments(
+        ["enrol", "--config", config, "--owner", "--audio", audio]
+            .into_iter()
+            .map(std::ffi::OsString::from),
+    )
+    .unwrap();
+
+    let (output, result) = fixture.run(command).await;
+
+    assert_eq!(result.unwrap_err(), REFUSED);
+    assert_eq!(
+        output,
+        report(&[
+            "outcome\trefused",
+            "reason\tshort-of-maturity",
+            "person\t1\t-",
+            "windows\t2",
+            "kept\t0",
+            "not-matching\t0",
+            "over-limit\t0",
+            "dropped-ms\t0",
+            "stored-speech-ms\t0",
+            "maturity\tprovisional",
+        ])
+    );
+    assert!(fixture.store.signature_source_counts().unwrap().is_empty());
+    assert_eq!(fixture.list().await, fixture.owner_line(0));
+}
+
+#[tokio::test]
 async fn a_name_that_normalises_to_nothing_is_refused() {
     let fixture = Fixture::new("EMPTY_NAME");
     let too_long = "a".repeat(129);

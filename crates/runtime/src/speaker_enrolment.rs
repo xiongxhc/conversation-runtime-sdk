@@ -60,9 +60,9 @@ pub enum EnrolmentRefusal {
     InvalidName,
     NameTaken,
     UnknownPerson,
-    /// A mature person with no voice from the current model, and a clip whose kept speech is
-    /// under `maturity_speech_ms` or whose kept windows are fewer than the run's minimum for
-    /// maturity.
+    /// A mature person or the owner with no voice from the current model, and a clip whose
+    /// kept speech is under `maturity_speech_ms` or whose kept windows are fewer than the
+    /// run's minimum for maturity.
     ShortOfMaturity,
     MatchesAnotherPerson(PersonId),
     NotOneVoice,
@@ -353,7 +353,8 @@ pub struct FileEnrolment {
     pub policy: IdentityPolicy,
     /// The share of a clip's windows that must be kept for the run to store anything.
     pub min_kept_share: f32,
-    /// The kept windows one clip needs before it can make a person mature.
+    /// The kept windows one clip needs before it can make a person mature, or give the
+    /// owner a first voice from the current model.
     pub min_mature_windows: usize,
 }
 
@@ -586,7 +587,8 @@ impl FileEnrolment {
         // 7. Maturity. One clip makes a person mature only from enough kept windows. The
         // owner is never marked mature, and a mature person is never made provisional: one
         // with no voice from the current model is enrolled again only from a clip whose kept
-        // speech and windows reach maturity on their own.
+        // speech and windows reach maturity on their own. The owner, trusted without
+        // maturity, gets a first voice from the current model only from such a clip too.
         let kept_speech_ms: u64 = decision
             .kept
             .iter()
@@ -594,8 +596,8 @@ impl FileEnrolment {
             .sum();
         let enough_windows = decision.kept.len() >= self.min_mature_windows;
         let enrolled_again = person.is_some() && !owner && voice == TargetVoice::None;
-        if enrolled_again
-            && maturity == PersonMaturity::Mature
+        let owners_first_voice = owner && voice == TargetVoice::None;
+        if ((enrolled_again && maturity == PersonMaturity::Mature) || owners_first_voice)
             && (kept_speech_ms < u64::from(self.policy.maturity_speech_ms) || !enough_windows)
         {
             return Ok(refused(EnrolmentRefusal::ShortOfMaturity));

@@ -341,9 +341,9 @@ override any of them.
    without it (`crates/runtime/src/speaker_identity.rs`, `is_trusted`). The
    owner's first file stores an anchor and enrolment samples; a later file adds
    refinement samples.
-   (2026-12-14) Plan 3 holds the owner's first file to the same minimum as
-   everyone's: one that keeps too few windows or too little speech is refused
-   as short of maturity and stores nothing.
+   (2026-12-14) Plan 3 holds the owner's first file to the minimum a clip
+   needs to make a person mature on its own: one that keeps too few windows or
+   too little speech is refused as short of maturity and stores nothing.
 7. **"No voice yet" means no sample from the current model.** A provisional
    person who holds only another model's samples is enrolled as a person with
    no voice. Those older samples still count toward the per-person limit.

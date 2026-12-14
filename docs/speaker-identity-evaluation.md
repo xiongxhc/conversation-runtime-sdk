@@ -293,8 +293,8 @@ Embedding 10 s, median and 95th percentile of 20 runs on one Apple Silicon lapto
 power: `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced` 104.6 / 105.8 ms,
 `3dspeaker_speech_eres2net_base_200k_sv_zh-cn_16k-common` 433.3 / 440.0 ms,
 `wespeaker_en_voxceleb_CAM++` 105.6 / 111.9 ms, `wespeaker_en_voxceleb_resnet34_LM` 204.0 /
-209.9 ms. On the
-media-bridge path the resampler from 24 kHz adds to this; it is not included.
+209.9 ms. On the media-bridge path the resampler from 24 kHz adds to this; it is not
+included.
 
 - **Where the enrolment came from.** These figures were computed for one candidate only,
   `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced`: people enrolled from their own
@@ -320,10 +320,12 @@ media-bridge path the resampler from 24 kHz adds to this; it is not included.
   different verdict from their originals on 3 to 6 of 1,069 turns for two candidates and
   on 4 of 547 for a third.
 
-The limits. One candidate's result was not clean: 2 wrong names in 897 held-out turns. The
-other two candidates with values named no held-out turn of an enrolled person wrongly, and
-named far fewer turns. For two of the three candidates with values the held-out half was
-consulted while looking for values that cleared both halves, so for them it is not an
-independent check. A result with no wrong name in N turns supports a rate of wrong names
-below about 3 in N and nothing stronger; with N between 591 and 897 that is between about
-0.3% and 0.5%.
+The limits. One candidate's result was not clean: 2 wrong names in 897 held-out turns. For
+that candidate the held-out half was then searched for values that cleared both halves,
+and none the runtime's rules allow did, so for it that half is not an independent check.
+The other two candidates with values named no held-out turn of an enrolled person wrongly,
+and named far fewer turns. A result with no wrong name in N turns supports a rate of wrong
+names below about 3 in N and nothing stronger; with N of 591 and 784 that is about 0.5% and
+0.4%. Of 1,279 lines in which the voice was not in the store (a person left out of that
+pass, or the voice never enrolled), the three candidates with values named 2, 1 and 0, in
+the table's order.

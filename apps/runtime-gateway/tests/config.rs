@@ -3039,7 +3039,7 @@ fn a_different_speaker_identity_key_is_refused_for_a_store_already_bound() {
     store_a_signature(&database, SPEAKER_KEY);
 
     let mismatch =
-        "speaker identity key does not match the key this memory store was first used with";
+        "speaker identity key does not match the key this memory store's voice signatures were stored with";
     std::env::set_var(key_env, OTHER_SPEAKER_KEY);
     assert_eq!(validate_error(&path), mismatch);
     assert_eq!(load_error(&path), mismatch);

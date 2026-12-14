@@ -295,7 +295,8 @@ The lines hold numbers and those three words only, never samples or the words sp
 ids are the gateway's session-unique ones, the ids the session's finals carry. The gateway
 creates the file owner-only (mode 0600). When the path is a symbolic link, or an existing file
 other than a regular file of mode 0600, that session has no record and the file is left as it
-was.
+was. The file grows for as long as the key is set; remove `turn_audio_record` from the
+configuration after the check.
 
 1. After more than ten seconds of silence, one person speaks a short turn (about two seconds).
    Then, after the companion's reply has finished playing, the person speaks a long turn (more

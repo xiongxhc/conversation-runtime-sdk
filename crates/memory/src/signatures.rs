@@ -339,7 +339,7 @@ pub(crate) fn signature_aad(
 pub(crate) const fn key_mismatch_error() -> MemoryStoreError {
     MemoryStoreError::new(
         MemoryStoreErrorKind::KeyMismatch,
-        "voice signature key does not match the key this store was first used with",
+        "voice signature key does not match the key this store's voice signatures were stored with",
     )
 }
 

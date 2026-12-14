@@ -16,7 +16,8 @@ pub enum MemoryStoreErrorKind {
     Storage,
     /// The voice signature key is missing or malformed.
     KeyUnavailable,
-    /// The voice signature key differs from the one the store was first used with.
+    /// The voice signature key differs from the key the store's voice signatures were
+    /// stored with.
     KeyMismatch,
 }
 

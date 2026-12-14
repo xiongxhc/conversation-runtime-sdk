@@ -344,6 +344,8 @@ override any of them.
 7. **"No voice yet" means no sample from the current model.** A provisional
    person who holds only another model's samples is enrolled as a person with
    no voice. Those older samples still count toward the per-person limit.
+   (2026-12-14) Plan 3 made the limit per model: only samples of the current
+   model count toward it.
 8. **A window is judged against the anchor alone,** not against an average that
    grows as windows are accepted, so the result does not depend on the order of
    the windows. "Matches no other known person better" means no known person
@@ -366,9 +368,9 @@ override any of them.
     The owner is the exception: the store cannot mark the owner for review and
     a wrong owner enrolment has no undo until plan 5, so for the owner such a
     clip is refused and the report names the person it matched.
-12. **A window can hold more than one stretch of speech, and a live sample
-    cannot.** The cutter joins speech across the pauses it removes, so a window
-    may span several separate stretches. The live path takes a sample only from
+12. **A window could hold more than one stretch of speech; a live sample
+    cannot.** The cutter as first built joined speech across the pauses it
+    removes, so a window could span several separate stretches. The live path takes a sample only from
     a single-segment turn, because a joined turn may hold two voices. A clip in
     which two people alternate every few seconds therefore puts both voices in
     every window, the windows agree with each other, and the one-voice check,

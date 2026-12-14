@@ -107,7 +107,9 @@ file_min_mature_windows = 0
 The numbers above only show each key's type (scores are written with a decimal point);
 they are not values to use. The file is checked by the runtime's `IdentityPolicy::validate`
 and the file enrolment's rules that the kept share is above 0 and at most 1 and that the
-windows one clip needs before it can make a person mature number at least 1.
+windows one clip needs before it can make a person mature number at least 1, and, as the
+gateway's configuration checks, at most 64 less `refinement_cap`, the most samples one file
+run can store.
 
 ## Output
 
@@ -215,6 +217,39 @@ The design's Stage 2, in the order it is run on the owner's machine.
    longer an independent check.
 7. **The report and the proposal** per candidate, kept private, go to the owner, who
    chooses the model and the values.
+
+## What the rules constrain
+
+The runtime refuses values whose `confident_score` is above `anchor_score`
+(`IdentityPolicy::validate`, `crates/runtime/src/speaker_matching.rs`). `anchor_score` is
+also the threshold of the one-voice check on an enrolment clip, where each window is
+compared with the clip's most typical window, so the two cannot be chosen independently:
+an anchor score low enough to keep one person's windows is usable only if the wanted
+confident score is no higher. The `windows` subcommand prints kept shares for every anchor
+score it is given, including scores no valid values file could hold together with a wanted
+confident score, so a reader must check each pair against that rule.
+
+As built, a second clip for a mature person or the owner keeps only windows already a
+confident match for them, a clip for a person with no voice is judged as one voice against
+its most typical window at `anchor_score`, and the matcher holds one voice per person. A
+person whose voice differs strongly between two kinds of recording, such as a call and a
+room, may therefore not be held by any way of enrolling, and the measurement must test that.
+
+The model kind and the model file are not checked against each other. A file named under
+the wrong kind loads and gives silently worse figures, in the probe and in the gateway
+alike; the deployer must name the kind the file was published for.
+
+## Not measured
+
+- Live refinement: confirmed turns in conversation add samples that move a person's voice,
+  up to `refinement_cap`. The probe scores against the store as file enrolment left it.
+- In conversation a confident match to a provisional person is asked, not named. The probe
+  counts it in `confident_correct`, so that count overstates naming for people left
+  provisional.
+- The owner's rules: the probe never enrols with the owner target.
+- A turn under half a second carries no voice, so no voice rule applies to it; in
+  particular the guard that ignores a "yes" from a confidently different voice cannot act
+  on it.
 
 ## Established before the measurement
 

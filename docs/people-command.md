@@ -170,8 +170,9 @@ The configuration needs a `[speaker_identity]` section with
 `file_min_kept_share`: the share of the clip's windows that must be kept for the
 run to store anything, above 0 and at most 1, with no default; and
 `file_min_mature_windows`: the number of windows the run must keep before it can
-make a person mature, at least 1, with no default. The section and the keys are
-checked before the audio is opened, and so is a name that cannot be stored.
+make a person mature, at least 1 and at most 64 less `refinement_cap`, with no
+default. The section and the keys are checked before the audio is opened, and so
+is a name that cannot be stored.
 
 The audio must be a 16 kHz mono 16-bit PCM WAV file. Anything else is refused;
 nothing is resampled. A file larger than 20 MiB, or longer than 10 minutes, is
@@ -211,3 +212,33 @@ run each. Each person's id, names, memories and maturity are kept.
   a clip of the wrong person is undone only by deleting the person.
 - The counts `list` prints include samples of every model. The limit of 64
   samples a person can hold applies to the samples of one model.
+- Samples of the earlier model stay in the store, unused. Today only deleting
+  the person removes them.
+
+## The signature key
+
+Voice signatures are stored encrypted under the key the `key_env` variable of
+`[speaker_identity]` holds. A store that holds no signature takes whatever key
+it is next given; once it holds one, every other key is refused with
+`speaker identity key does not match the key this memory store's voice
+signatures were stored with`, at gateway startup and for every `people`
+command while the configuration has a `[speaker_identity]` section.
+
+- A mistyped key that stored the first signature, for example from a name
+  claimed in a conversation, binds the store to the mistyped key. With the
+  intended key the gateway stops at startup, and `list`, `delete` and `enrol`
+  stop with the sentence above, so a person cannot be deleted under the
+  intended key. To recover, set the mistyped key again in the `key_env`
+  variable and keep using it; or, with the mistyped key or with the
+  `[speaker_identity]` section removed, `delete` every person whose `list` line
+  counts a sample, after which the store takes the next key it is given. The
+  owner cannot be deleted, so once the owner holds a sample only the first way
+  is open.
+- Two processes started on a store that holds no signature, each with a
+  different key, each take the store for their own key; the first to store a
+  signature fixes it. A gateway whose key lost that race keeps running, but
+  turns in a voice session already open may proceed with the speaker unsure,
+  and every new voice session fails to start with `speaker identity could not
+  start for this voice session` until the gateway is restarted. Restarted with
+  the losing key it stops at startup with the sentence above; give it the key
+  the signatures were stored with.

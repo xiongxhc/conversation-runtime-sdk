@@ -7,8 +7,13 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use conversation_model_adapters::synthetic_voice;
 use serde_json::json;
+
+// The adapters crate's own generator, compiled in here rather than linked: the fake sidecar
+// needs this one function, and linking that crate would bring in the model library.
+#[path = "../../../../crates/model-adapters/src/synthetic_voice.rs"]
+mod synthetic_voice;
+use synthetic_voice::synthetic_voice;
 
 const PROTOCOL_VERSION: u16 = 1;
 const TURN_AUDIO_PROTOCOL_VERSION: u16 = 2;

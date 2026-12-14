@@ -195,11 +195,11 @@ fn a_test_voice_embedder_stands_in_for_the_model_file() {
         GatewayConfig::load_with_test_voice_embedder(&path, stand_in_embedder())
             .unwrap_err()
             .to_string(),
-        "speaker identity key does not match the key this memory store was first used with"
+        "speaker identity key does not match the key this memory store's voice signatures were stored with"
     );
     assert_eq!(
         GatewayConfig::load(&path).unwrap_err().to_string(),
-        "speaker identity key does not match the key this memory store was first used with"
+        "speaker identity key does not match the key this memory store's voice signatures were stored with"
     );
     std::fs::write(
         &path,
@@ -429,6 +429,21 @@ fn file_min_mature_windows_is_optional_and_checked_when_present() {
         Some("speaker identity file_min_mature_windows must be at least 1".to_owned())
     );
 
+    // With `refinement_cap = 3`, a file run can store at most 64 - 3 = 61 samples.
+    let most: SpeakerIdentityConfig = toml::from_str(&with_windows("61")).unwrap();
+    assert_eq!(
+        most.settings(&store).unwrap().file_min_mature_windows,
+        Some(61)
+    );
+    let beyond: SpeakerIdentityConfig = toml::from_str(&with_windows("62")).unwrap();
+    assert_eq!(
+        beyond.settings(&store).err().map(|error| error.to_string()),
+        Some(
+            "speaker identity file_min_mature_windows must leave room within a person's sample limit"
+                .to_owned()
+        )
+    );
+
     for value in ["-1", "1.5", "\"two\"", "true"] {
         assert!(
             toml::from_str::<SpeakerIdentityConfig>(&with_windows(value)).is_err(),
@@ -457,5 +472,19 @@ fn file_min_mature_windows_is_optional_and_checked_when_present() {
             .err()
             .map(|error| error.to_string()),
         Some("speaker identity file_min_mature_windows must be at least 1".to_owned())
+    );
+    std::fs::write(
+        &path,
+        config(&database, key_env) + "file_min_mature_windows = 62\n",
+    )
+    .unwrap();
+    assert_eq!(
+        GatewayConfig::people_access(&path)
+            .err()
+            .map(|error| error.to_string()),
+        Some(
+            "speaker identity file_min_mature_windows must leave room within a person's sample limit"
+                .to_owned()
+        )
     );
 }

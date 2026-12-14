@@ -628,6 +628,11 @@ fn a_values_file_missing_a_key_or_holding_another_is_refused() {
         VALUES.replace("possible_score = 0.60", "possible_score = 0.90"),
         VALUES.replace("file_min_kept_share = 0.75", "file_min_kept_share = 1.5"),
         VALUES.replace("file_min_mature_windows = 2", "file_min_mature_windows = 0"),
+        // With `refinement_cap = 3`, a file run can store at most 64 - 3 = 61 samples.
+        VALUES.replace(
+            "file_min_mature_windows = 2",
+            "file_min_mature_windows = 62",
+        ),
         VALUES.replace("min_sample_ms = 1500", "min_sample_ms = 1000"),
     ] {
         std::fs::write(&values, &text).unwrap();
@@ -637,6 +642,25 @@ fn a_values_file_missing_a_key_or_holding_another_is_refused() {
             directory.path(),
         );
     }
+
+    // The most windows a file run can store is accepted; two windows then leave a person
+    // provisional.
+    std::fs::write(
+        &values,
+        VALUES.replace(
+            "file_min_mature_windows = 2",
+            "file_min_mature_windows = 61",
+        ),
+    )
+    .unwrap();
+    let lines = stdout_lines(&probe(
+        "score",
+        &score_arguments(directory.path(), &manifest, &[]),
+    ));
+    assert!(
+        line_starting(&lines, "enrol index=0 ").ends_with(" maturity=provisional"),
+        "{lines:?}"
+    );
 }
 
 #[test]

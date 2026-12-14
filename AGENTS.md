@@ -70,8 +70,9 @@ replace it.
 - **`processText` refuses oversized input rather than chunking it.** One call
   answers one schema; merging several answers is the caller's job.
 - **Diarization labels are anonymous.** A provider's own speaker label never
-  reaches a client; clusters are `cluster-N`. Naming a person from a voice is not
-  implemented (see `docs/HUMAN-CHECKLIST.md`).
+  reaches a client; clusters are `cluster-N` and stay anonymous. Naming a person
+  from a voice is done by speaker identity, not by diarization (see
+  `docs/people-command.md`).
 - **Recording is never degraded by an optional consumer.** Recognition,
   provider or playback failures must not stop or corrupt a recording.
 - **No personal settings in the repository.** Personal persona values, model

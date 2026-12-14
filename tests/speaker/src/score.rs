@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use conversation_memory::{
     MemoryClock as _, PeopleStore, SignatureKey, SignatureModel, SqliteMemoryStore,
-    SystemMemoryClock,
+    SystemMemoryClock, MAX_SIGNATURES_PER_PERSON,
 };
 use conversation_protocol::{PersonId, RuntimeError};
 use conversation_runtime::{
@@ -68,7 +68,9 @@ impl Values {
         if !(share > 0.0 && share <= 1.0) {
             return Err(Failure::Values);
         }
-        if file.file_min_mature_windows == 0 {
+        // At least 1, and no more than a file run can store once the refinement room is left.
+        let enrolment_room = MAX_SIGNATURES_PER_PERSON.saturating_sub(file.refinement_cap);
+        if file.file_min_mature_windows == 0 || file.file_min_mature_windows > enrolment_room {
             return Err(Failure::Values);
         }
         Ok(Self {

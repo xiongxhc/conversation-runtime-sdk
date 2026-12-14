@@ -49,8 +49,9 @@ serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 toml = "0.8"
-# Loads and runs the voice embedding models. Pure Rust, so no build or startup fetches a
-# native library; pinned to the version the load check ran, with no added feature.
+# Loads and runs the voice embedding models. No build or startup downloads a model or a
+# native library; tract-linalg builds its bundled kernels with the C compiler at build time.
+# Pinned to the version the load check ran, with no added feature.
 tract-onnx = "=0.23.11"
 
 [workspace.lints.rust]

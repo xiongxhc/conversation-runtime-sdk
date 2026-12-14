@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use conversation_memory::{
     MemoryStoreErrorKind, PeopleStore, SignatureKey, SqliteMemoryContextProvider,
-    SqliteMemoryStore, SystemMemoryClock,
+    SqliteMemoryStore, SystemMemoryClock, MAX_SIGNATURES_PER_PERSON,
 };
 use conversation_model_adapters::{
     BufferedStreamingSpeechSynthesizer, GenerationLanguageModel, MacOsVoiceSidecar,
@@ -2746,7 +2746,7 @@ impl SpeakerIdentityConfig {
             .verify_signature_key(&key)
             .map_err(|error| match error.kind() {
                 MemoryStoreErrorKind::KeyMismatch => config_error(
-                    "speaker identity key does not match the key this memory store was first used with",
+                    "speaker identity key does not match the key this memory store's voice signatures were stored with",
                 ),
                 _ => memory_error(error),
             })?;
@@ -2779,6 +2779,17 @@ impl SpeakerIdentityConfig {
         if self.file_min_mature_windows == Some(0) {
             return Err(config_error(
                 "speaker identity file_min_mature_windows must be at least 1",
+            ));
+        }
+        // A file run stores at most the samples a person can hold less the refinement room,
+        // so a larger minimum could never be met.
+        let enrolment_room = MAX_SIGNATURES_PER_PERSON.saturating_sub(self.refinement_cap);
+        if self
+            .file_min_mature_windows
+            .is_some_and(|windows| windows > enrolment_room)
+        {
+            return Err(config_error(
+                "speaker identity file_min_mature_windows must leave room within a person's sample limit",
             ));
         }
         let model = self.model_settings()?;

@@ -75,8 +75,10 @@ impl VoiceEmbedder for TableEmbedder {
     }
 }
 
-/// Values from the runtime's own test policy, except that maturity takes three windows. The
-/// model file named does not exist: the runs that pass a table embedder never open it.
+/// Values from the runtime's own test policy: maturity takes 15 s of speech, three of the
+/// clips' 5 s windows, and one kept window is enough for a clip to make a person mature, so
+/// that speech alone decides it. The model file named does not exist: the runs that pass a
+/// table embedder never open it.
 fn section(key_env: &str) -> String {
     section_with_model(
         key_env,
@@ -852,7 +854,7 @@ async fn a_wrong_signature_key_is_refused_before_the_audio_is_opened() {
 
     assert_eq!(
         result.unwrap_err(),
-        "speaker identity key does not match the key this memory store was first used with"
+        "speaker identity key does not match the key this memory store's voice signatures were stored with"
     );
     assert_eq!(output, "");
 }

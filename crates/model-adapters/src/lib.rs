@@ -22,8 +22,6 @@ mod openai_language;
 mod openai_speech_recognition;
 mod recognition;
 mod resample;
-mod speaker_embedding;
-mod speaker_fbank;
 mod speech;
 #[cfg(unix)]
 mod speechbrain_diarization;
@@ -100,14 +98,6 @@ pub use recognition::{
     SpeechRecognizer,
 };
 pub use resample::resample_24k_to_16k;
-pub use speaker_embedding::{
-    speaker_model_digest, SpeakerEmbeddingEngine, SpeakerEmbeddingError, SpeakerEmbeddingKind,
-    SpeakerEmbeddingLoadError, MAX_EMBEDDING_SAMPLES, MAX_SPEAKER_MODEL_BYTES,
-    MIN_EMBEDDING_SAMPLES,
-};
-pub use speaker_fbank::{
-    Fbank, FbankOptions, FbankWindow, FBANK_BINS, FBANK_FRAME_SAMPLES, FBANK_SHIFT_SAMPLES,
-};
 pub use speech::{AudioFormat, SpeechRequest, SpeechSynthesizer, SynthesizedAudio};
 #[cfg(unix)]
 pub use speechbrain_diarization::{SpeechbrainDiarizationConfig, SpeechbrainTranscriptionDiarizer};

@@ -19,16 +19,15 @@ use std::time::Duration;
 use conversation_memory::{
     MemoryClock, PersonMaturity, SignatureKey, SqliteMemoryStore, SystemMemoryClock,
 };
-use conversation_model_adapters::{
-    resample_24k_to_16k, speaker_model_digest, synthetic_voice, SpeakerEmbeddingEngine,
-    SpeakerEmbeddingKind,
-};
+use conversation_model_adapters::{resample_24k_to_16k, synthetic_voice};
 use conversation_protocol::PersonId;
 use conversation_runtime::{
     FileEnrolment, FileEnrolmentOutcome, FileEnrolmentRequest, FileEnrolmentTarget, IdentityPolicy,
-    ModelVoiceEmbedder,
 };
 use conversation_runtime_gateway::{FrameReader, GatewayConfig};
+use conversation_speaker_embedding::{
+    speaker_model_digest, ModelVoiceEmbedder, SpeakerEmbeddingEngine, SpeakerEmbeddingKind,
+};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -905,7 +904,7 @@ async fn scripted_entry_runs_an_online_meeting_turn_through_real_engine_paths() 
 /// The voice model file the tests generate; no real model is in the repository.
 fn toy_speaker_model() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../crates/model-adapters/tests/fixtures/speaker-embedding/toy-speaker.onnx")
+        .join("../../crates/speaker-embedding/tests/fixtures/speaker-embedding/toy-speaker.onnx")
         .canonicalize()
         .unwrap()
 }

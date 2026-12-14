@@ -10,7 +10,8 @@ use std::time::Duration;
 use serde_json::json;
 
 // The adapters crate's own generator, compiled in here rather than linked: the fake sidecar
-// needs this one function, and linking that crate would bring in the model library.
+// needs this one function and links no workspace crate, which keeps it small and quick to
+// start.
 #[path = "../../../../crates/model-adapters/src/synthetic_voice.rs"]
 mod synthetic_voice;
 use synthetic_voice::synthetic_voice;

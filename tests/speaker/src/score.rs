@@ -15,9 +15,10 @@ use conversation_memory::{
 use conversation_protocol::{PersonId, RuntimeError};
 use conversation_runtime::{
     classify, cosine, FileEnrolment, FileEnrolmentOutcome, FileEnrolmentRequest,
-    FileEnrolmentTarget, IdentityPolicy, ModelVoiceEmbedder, SpeakerFuture, VoiceDirectory,
-    VoiceEmbedder, VoiceEvidence,
+    FileEnrolmentTarget, IdentityPolicy, SpeakerFuture, VoiceDirectory, VoiceEmbedder,
+    VoiceEvidence,
 };
+use conversation_speaker_embedding::ModelVoiceEmbedder;
 use ring::digest::{Context, SHA256};
 use ring::rand::{SecureRandom as _, SystemRandom};
 use serde::Deserialize;

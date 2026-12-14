@@ -2,7 +2,7 @@
 
 Invocation, from the repository root:
 
-    python3 crates/model-adapters/tests/fixtures/speaker-embedding/make_toy_speaker_models.py crates/model-adapters/tests/fixtures/speaker-embedding
+    python3 crates/speaker-embedding/tests/fixtures/speaker-embedding/make_toy_speaker_models.py crates/speaker-embedding/tests/fixtures/speaker-embedding
 
 Needs Python with onnx and numpy. Last run with onnx 1.23.2 and numpy 2.5.5.
 

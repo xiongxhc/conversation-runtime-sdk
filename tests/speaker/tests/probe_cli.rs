@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use conversation_model_adapters::{speaker_model_digest, synthetic_voice};
+use conversation_model_adapters::synthetic_voice;
+use conversation_speaker_embedding::speaker_model_digest;
 
 const FAILURES: [&str; 12] = [
     "the arguments are invalid",
@@ -20,7 +21,7 @@ const FAILURES: [&str; 12] = [
 
 fn toy_model() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../crates/model-adapters/tests/fixtures/speaker-embedding/toy-speaker.onnx")
+        .join("../../crates/speaker-embedding/tests/fixtures/speaker-embedding/toy-speaker.onnx")
 }
 
 fn toy_digest() -> String {

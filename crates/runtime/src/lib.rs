@@ -24,7 +24,6 @@ mod session_clock;
 mod session_recording;
 mod speaker_claim_detector;
 mod speaker_claims;
-mod speaker_embedder;
 mod speaker_enrolment;
 mod speaker_identity;
 mod speaker_matching;
@@ -68,7 +67,6 @@ pub use session_recording::{
 };
 pub use speaker_claim_detector::LanguageModelNameClaimDetector;
 pub use speaker_claims::{decide_claim, ClaimDecision, ClaimHolder};
-pub use speaker_embedder::ModelVoiceEmbedder;
 pub use speaker_enrolment::{
     decide_file_enrolment, embed_speech_windows, enrolment_name, EnrolmentRefusal, EnrolmentRoom,
     FileEnrolment, FileEnrolmentDecision, FileEnrolmentOutcome, FileEnrolmentReport,

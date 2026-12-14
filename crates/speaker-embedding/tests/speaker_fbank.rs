@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use conversation_model_adapters::{Fbank, FbankOptions, FbankWindow, FBANK_BINS};
+use conversation_speaker_embedding::{Fbank, FbankOptions, FbankWindow, FBANK_BINS};
 
 const REFERENCE_SAMPLES: usize = 4_000;
 const REFERENCE_FRAMES: usize = 23;

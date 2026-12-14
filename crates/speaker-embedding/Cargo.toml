@@ -1,0 +1,24 @@
+[package]
+name = "conversation-speaker-embedding"
+version.workspace = true
+edition.workspace = true
+
+# The voice embedding engine and its `VoiceEmbedder`, apart from the adapters and runtime
+# crates: `tract` registers its operators and kernels with static constructors, which every
+# binary linking it keeps. Only the gateway and the speaker probe depend on this crate.
+[dependencies]
+conversation-memory.workspace = true
+conversation-model-adapters.workspace = true
+conversation-protocol.workspace = true
+conversation-runtime.workspace = true
+rustfft.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tract-onnx.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

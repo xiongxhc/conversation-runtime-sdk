@@ -2,7 +2,7 @@
 
 Invocation, from the repository root:
 
-    python3 crates/model-adapters/tests/fixtures/speaker-embedding/make_embedding_reference.py --kind <kind name> --model <model file> --out crates/model-adapters/tests/fixtures/speaker-embedding
+    python3 crates/speaker-embedding/tests/fixtures/speaker-embedding/make_embedding_reference.py --kind <kind name> --model <model file> --out crates/speaker-embedding/tests/fixtures/speaker-embedding
 
 Needs Python with numpy, torch, torchaudio and onnxruntime.
 

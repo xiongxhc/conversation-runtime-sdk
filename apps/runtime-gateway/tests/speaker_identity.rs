@@ -26,11 +26,10 @@ use conversation_memory::{
     SignatureSource, SqliteMemoryStore, VoiceSignatureDraft,
 };
 use conversation_model_adapters::{
-    speaker_model_digest, synthetic_voice, AdapterError, AdapterFuture, AudioFrame,
-    GenerationLanguageModel, GenerationLanguageRequest, GenerationTextDelta, MacOsVoiceSidecar,
-    MacOsVoiceSidecarConfig, PcmFormat, PcmSampleFormat, SidecarTurnAudio, SpeakerEmbeddingKind,
-    StreamingSpeechRequest, StreamingSpeechSynthesizer, SystemDevice, VoiceIoFactory,
-    VoiceIoSession,
+    synthetic_voice, AdapterError, AdapterFuture, AudioFrame, GenerationLanguageModel,
+    GenerationLanguageRequest, GenerationTextDelta, MacOsVoiceSidecar, MacOsVoiceSidecarConfig,
+    PcmFormat, PcmSampleFormat, SidecarTurnAudio, StreamingSpeechRequest,
+    StreamingSpeechSynthesizer, SystemDevice, VoiceIoFactory, VoiceIoSession,
 };
 use conversation_protocol::{PersonId, SessionId, UnixTimestampMillis, MAX_CLIENT_FRAME_BYTES};
 use conversation_runtime::{
@@ -41,6 +40,7 @@ use conversation_runtime_gateway::{
     GatewaySession, GatewaySpeakerIdentity, PeopleCommand, SpeakerIdentitySettings,
     TurnAudioRecord, VoiceModelSettings,
 };
+use conversation_speaker_embedding::{speaker_model_digest, SpeakerEmbeddingKind};
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::io::{duplex, AsyncWriteExt, DuplexStream};
@@ -664,7 +664,7 @@ impl ConfiguredGateway {
     /// Writes the configuration file, its `[speaker_identity]` naming the toy model `file`.
     fn use_model(&self, file: &str) {
         let model = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../crates/model-adapters/tests/fixtures/speaker-embedding")
+            .join("../../crates/speaker-embedding/tests/fixtures/speaker-embedding")
             .join(file)
             .canonicalize()
             .unwrap();

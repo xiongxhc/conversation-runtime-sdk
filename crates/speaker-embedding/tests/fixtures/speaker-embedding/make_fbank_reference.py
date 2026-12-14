@@ -2,7 +2,7 @@
 
 Invocation, from the repository root:
 
-    python3 crates/model-adapters/tests/fixtures/speaker-embedding/make_fbank_reference.py crates/model-adapters/tests/fixtures/speaker-embedding
+    python3 crates/speaker-embedding/tests/fixtures/speaker-embedding/make_fbank_reference.py crates/speaker-embedding/tests/fixtures/speaker-embedding
 
 Needs Python with numpy, torch and torchaudio. Last run with numpy 2.5.5,
 torch 2.15.0 and torchaudio 2.11.1.

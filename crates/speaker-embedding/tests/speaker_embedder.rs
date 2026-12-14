@@ -1,3 +1,5 @@
+// The runtime's shared speaker fakes; this test moved here with the embedder it tests.
+#[path = "../../runtime/tests/support/mod.rs"]
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -6,14 +8,15 @@ use std::time::{Duration, Instant};
 
 use conversation_memory::SignatureModel;
 use conversation_memory::{PeopleStore, PersonMaturity, SignatureKey, SqliteMemoryStore};
-use conversation_model_adapters::{
-    speaker_model_digest, synthetic_voice, SpeakerEmbeddingEngine, SpeakerEmbeddingKind,
-};
+use conversation_model_adapters::synthetic_voice;
 use conversation_protocol::{PersonId, RuntimeErrorKind, RuntimeStage, SessionId};
 use conversation_runtime::{
-    FileEnrolment, FileEnrolmentOutcome, FileEnrolmentRequest, FileEnrolmentTarget,
-    ModelVoiceEmbedder, Speaker, SpeakerFuture, SpeakerIdentityStage, StageOutcome, TurnAudio,
-    TurnAudioSource, TurnVoiceRequest, VoiceEmbedder,
+    FileEnrolment, FileEnrolmentOutcome, FileEnrolmentRequest, FileEnrolmentTarget, Speaker,
+    SpeakerFuture, SpeakerIdentityStage, StageOutcome, TurnAudio, TurnAudioSource,
+    TurnVoiceRequest, VoiceEmbedder,
+};
+use conversation_speaker_embedding::{
+    speaker_model_digest, ModelVoiceEmbedder, SpeakerEmbeddingEngine, SpeakerEmbeddingKind,
 };
 use support::speaker_fakes::{at, policy, FakeClaims};
 use tempfile::TempDir;
@@ -27,7 +30,7 @@ const MODEL_B: &str = "toy-speaker-b.onnx";
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../model-adapters/tests/fixtures/speaker-embedding")
+        .join("tests/fixtures/speaker-embedding")
         .join(name)
 }
 

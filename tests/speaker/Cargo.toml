@@ -13,6 +13,7 @@ conversation-memory.workspace = true
 conversation-model-adapters.workspace = true
 conversation-protocol.workspace = true
 conversation-runtime.workspace = true
+conversation-speaker-embedding.workspace = true
 ring.workspace = true
 serde.workspace = true
 tempfile.workspace = true

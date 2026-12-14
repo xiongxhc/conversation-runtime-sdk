@@ -18,9 +18,9 @@ use conversation_model_adapters::{
     OpenAiCompatibleStreamingSpeechConfig, OpenAiCompatibleStreamingSpeechSynthesizer,
     OpenAiDiarizationConfig, OpenAiLanguageConfig, OpenAiLanguageModel,
     OpenAiSpeechRecognitionConfig, OpenAiTranscriptionDiarizer, SidecarAsrBackend,
-    SidecarTurnAudio, SpeakerEmbeddingEngine, SpeakerEmbeddingKind, SpeakerEmbeddingLoadError,
-    SpeechSynthesizer, SpeechbrainDiarizationConfig, SpeechbrainTranscriptionDiarizer,
-    StreamingSpeechSynthesizer, SystemDevice, TranscriptionDiarizer, VoiceIoFactory,
+    SidecarTurnAudio, SpeechSynthesizer, SpeechbrainDiarizationConfig,
+    SpeechbrainTranscriptionDiarizer, StreamingSpeechSynthesizer, SystemDevice,
+    TranscriptionDiarizer, VoiceIoFactory,
 };
 use conversation_protocol::{
     ClientComponentDescriptor, ComponentDescriptor, ComponentKind, ConversationMode,
@@ -29,10 +29,12 @@ use conversation_protocol::{
     SilencePolicy, SpeechPace, VoiceResponseMode, MAX_CLIENT_PROVIDER_LABEL_BYTES,
 };
 use conversation_runtime::{
-    ConversationContext, ConversationQualityController, IdentityPolicy, ModelVoiceEmbedder,
-    RecordingLimits, RecordingSettings, SilenceAutoStop, VoiceEmbedder,
-    DEFAULT_MAX_RECORDING_BYTES, DEFAULT_MAX_RECORDING_DURATION_MS, DEFAULT_MIN_FREE_DISK_BYTES,
-    DEFAULT_SILENCE_GRACE_MS,
+    ConversationContext, ConversationQualityController, IdentityPolicy, RecordingLimits,
+    RecordingSettings, SilenceAutoStop, VoiceEmbedder, DEFAULT_MAX_RECORDING_BYTES,
+    DEFAULT_MAX_RECORDING_DURATION_MS, DEFAULT_MIN_FREE_DISK_BYTES, DEFAULT_SILENCE_GRACE_MS,
+};
+use conversation_speaker_embedding::{
+    ModelVoiceEmbedder, SpeakerEmbeddingEngine, SpeakerEmbeddingKind, SpeakerEmbeddingLoadError,
 };
 use serde::{Deserialize, Serialize};
 

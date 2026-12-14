@@ -5,9 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use conversation_model_adapters::{
-    synthetic_voice, SpeakerEmbeddingEngine, SpeakerEmbeddingKind, MAX_EMBEDDING_SAMPLES,
-    MIN_EMBEDDING_SAMPLES,
+use conversation_model_adapters::synthetic_voice;
+use conversation_speaker_embedding::{
+    SpeakerEmbeddingEngine, SpeakerEmbeddingKind, MAX_EMBEDDING_SAMPLES, MIN_EMBEDDING_SAMPLES,
 };
 use sha2::{Digest, Sha256};
 

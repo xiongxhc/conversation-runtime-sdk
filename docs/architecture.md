@@ -5,6 +5,7 @@
 ```text
 protocol <- model-adapters <- runtime
 protocol <- memory         <- runtime
+runtime  <- speaker-embedding
 ```
 
 `protocol` defines client-visible commands, events, identifiers, and failures. It has no dependency on Tokio, model implementations, or runtime internals.
@@ -16,6 +17,12 @@ initialized SQLite reference store. It depends on portable protocol types, not
 on runtime orchestration or model-specific payloads.
 
 `runtime` owns turn state, adapter coordination, event ordering, and cancellation. Clients should not depend on adapter implementation details.
+
+`speaker-embedding` holds the voice embedding engine and its `VoiceEmbedder`
+implementation, `ModelVoiceEmbedder`. It is a crate of its own because `tract`
+registers its operators and kernels with static constructors, which every binary
+that links it keeps whether or not it embeds. Only the gateway and the speaker probe
+depend on it.
 
 ## R6 SDK, Reference Host, and Desktop App
 

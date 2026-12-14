@@ -7,7 +7,6 @@ edition.workspace = true
 conversation-protocol.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
-rustfft.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -15,7 +14,6 @@ tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tokio-tungstenite.workspace = true
-tract-onnx.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 command-fds.workspace = true

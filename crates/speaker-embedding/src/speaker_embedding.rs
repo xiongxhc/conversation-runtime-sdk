@@ -10,12 +10,12 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
+use conversation_model_adapters::synthetic_voice;
 use sha2::{Digest, Sha256};
 use tract_onnx::prelude::*;
 use tract_onnx::tract_core::dims;
 
 use crate::speaker_fbank::{Fbank, FbankOptions, FbankWindow, FBANK_BINS};
-use crate::synthetic_voice::synthetic_voice;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpeakerEmbeddingKind {

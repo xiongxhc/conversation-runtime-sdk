@@ -9,8 +9,9 @@ use std::time::Instant;
 use conversation_model_adapters::{resample_24k_to_16k, synthetic_voice, wav_pcm16_mono};
 use conversation_runtime::{
     decide_file_enrolment, embed_speech_windows, speech_windows, EnrolmentRoom, IdentityPolicy,
-    ModelVoiceEmbedder, TargetVoice, VoiceDirectory, VoiceEmbedder,
+    TargetVoice, VoiceDirectory, VoiceEmbedder,
 };
+use conversation_speaker_embedding::ModelVoiceEmbedder;
 use tokio_util::sync::CancellationToken;
 
 use crate::manifest::{Item, Manifest};

@@ -156,6 +156,13 @@ model's identity.
   `VoiceEmbedder`. A thin implementation in `crates/runtime` wraps the engine,
   where the gateway and the probe both reach it. The trait
   (`crates/runtime/src/speaker_stage.rs`) does not change.
+- **Note, 14 December 2026.** The engine, the filterbank and `ModelVoiceEmbedder`
+  now live in their own crate, `crates/speaker-embedding`
+  (`conversation-speaker-embedding`), with their tests and fixtures. `tract`
+  registers operators and kernels with static constructors, so every binary
+  that linked the adapters crate carried the model library even if it never
+  embedded. Only the gateway and the speaker probe depend on the new crate.
+  Names, behaviour and error sentences are unchanged.
 - **Parity with the publisher.** For each kind, the engine's output for fixed
   generated signals must match the publisher's reference code on the same
   model file, by cosine similarity of at least 0.999. The signals and the

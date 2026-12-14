@@ -17,12 +17,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use conversation_memory::{PeopleStore, PersonMaturity, SignatureModel, SqliteMemoryStore};
-use conversation_model_adapters::{speaker_model_digest, synthetic_voice};
+use conversation_model_adapters::synthetic_voice;
 use conversation_protocol::{PersonId, RuntimeError};
 use conversation_runtime::{FileEnrolmentTarget, SpeakerFuture, VoiceEmbedder};
 use conversation_runtime_gateway::{
     parse_people_arguments, run_people_command, PeopleCommand, MAX_ENROLMENT_CLIP_SAMPLES,
 };
+use conversation_speaker_embedding::speaker_model_digest;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
@@ -97,7 +98,7 @@ fn section_with_model(key_env: &str, model_path: &Path, model_sha256: &str) -> S
 /// The engine's toy model file, made for the tests: a real model's shape, no weights.
 fn toy_model() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../crates/model-adapters/tests/fixtures/speaker-embedding/toy-speaker.onnx")
+        .join("../../crates/speaker-embedding/tests/fixtures/speaker-embedding/toy-speaker.onnx")
         .canonicalize()
         .unwrap()
 }

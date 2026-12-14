@@ -5,11 +5,11 @@
 use std::sync::Arc;
 
 use conversation_memory::SignatureModel;
-use conversation_model_adapters::{SpeakerEmbeddingEngine, SpeakerEmbeddingError};
 use conversation_protocol::{RuntimeError, RuntimeErrorKind, RuntimeStage};
+use conversation_runtime::{SpeakerFuture, VoiceEmbedder};
 use tokio_util::sync::CancellationToken;
 
-use crate::{SpeakerFuture, VoiceEmbedder};
+use crate::{SpeakerEmbeddingEngine, SpeakerEmbeddingError};
 
 const UNUSABLE_AUDIO: &str = "the turn's audio cannot give a voice embedding";
 const MODEL_FAILED: &str = "the voice embedding model failed";

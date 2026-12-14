@@ -4,6 +4,7 @@ members = [
     "crates/memory",
     "crates/protocol",
     "crates/runtime",
+    "crates/speaker-embedding",
     "apps/runtime-gateway",
     "apps/desktop/src-tauri",
     "tests/latency",
@@ -24,6 +25,7 @@ conversation-model-adapters = { path = "crates/model-adapters" }
 conversation-memory = { path = "crates/memory" }
 conversation-protocol = { path = "crates/protocol" }
 conversation-runtime = { path = "crates/runtime" }
+conversation-speaker-embedding = { path = "crates/speaker-embedding" }
 command-fds = "0.3.3"
 libc = "0.2"
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time"] }

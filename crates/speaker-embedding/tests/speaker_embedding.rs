@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use conversation_model_adapters::{
-    speaker_model_digest, synthetic_voice, SpeakerEmbeddingEngine, SpeakerEmbeddingError,
-    SpeakerEmbeddingKind, SpeakerEmbeddingLoadError, MAX_SPEAKER_MODEL_BYTES,
+use conversation_model_adapters::synthetic_voice;
+use conversation_speaker_embedding::{
+    speaker_model_digest, SpeakerEmbeddingEngine, SpeakerEmbeddingError, SpeakerEmbeddingKind,
+    SpeakerEmbeddingLoadError, MAX_SPEAKER_MODEL_BYTES,
 };
 use sha2::{Digest, Sha256};
 

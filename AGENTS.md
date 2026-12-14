@@ -49,7 +49,7 @@ tests; see `docs/HUMAN-CHECKLIST.md` for the virtual-environment setup.
 | Controlled local memory | `crates/memory/src/`, `docs/r5-controlled-memory-evaluation.md` |
 | Memory candidate extraction | `apps/runtime-gateway/src/memory_extraction.rs` |
 | People command (list, delete, enrol a voice from a recording) | `apps/runtime-gateway/src/people_command.rs`, `crates/runtime/src/speaker_enrolment.rs`, `docs/people-command.md` |
-| Voice embedding engine and speaker probe | `crates/model-adapters/src/speaker_embedding.rs`, `speaker_fbank.rs`, `crates/runtime/src/speaker_embedder.rs`, `tests/speaker`, `docs/speaker-identity-evaluation.md` |
+| Voice embedding engine and speaker probe | `crates/speaker-embedding/src/speaker_embedding.rs`, `speaker_fbank.rs`, `speaker_embedder.rs`, `tests/speaker`, `docs/speaker-identity-evaluation.md` |
 | Desktop guided setup commands | `apps/desktop/src-tauri/src/runtime_setup.rs` |
 | Public SDK | `packages/typescript/src/` |
 

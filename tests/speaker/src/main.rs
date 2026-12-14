@@ -15,10 +15,9 @@ use std::process;
 use std::sync::Arc;
 use std::time::Instant;
 
-use conversation_model_adapters::{
-    SpeakerEmbeddingEngine, SpeakerEmbeddingKind, SpeakerEmbeddingLoadError,
+use conversation_speaker_embedding::{
+    ModelVoiceEmbedder, SpeakerEmbeddingEngine, SpeakerEmbeddingKind, SpeakerEmbeddingLoadError,
 };
-use conversation_runtime::ModelVoiceEmbedder;
 
 use manifest::{valid_tag, Manifest};
 use score::{CachedEmbedder, Grid, ScoreRequest, Values};

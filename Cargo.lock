@@ -515,7 +515,6 @@ dependencies = [
  "conversation-protocol",
  "futures-util",
  "reqwest",
- "rustfft",
  "serde",
  "serde_json",
  "sha2",
@@ -523,7 +522,6 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
- "tract-onnx",
 ]
 
 [[package]]
@@ -570,6 +568,7 @@ dependencies = [
  "conversation-model-adapters",
  "conversation-protocol",
  "conversation-runtime",
+ "conversation-speaker-embedding",
  "futures-util",
  "libc",
  "reqwest",
@@ -587,6 +586,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "conversation-speaker-embedding"
+version = "0.1.0"
+dependencies = [
+ "conversation-memory",
+ "conversation-model-adapters",
+ "conversation-protocol",
+ "conversation-runtime",
+ "rustfft",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tract-onnx",
+]
+
+[[package]]
 name = "conversation-speaker-probe"
 version = "0.1.0"
 dependencies = [
@@ -594,6 +609,7 @@ dependencies = [
  "conversation-model-adapters",
  "conversation-protocol",
  "conversation-runtime",
+ "conversation-speaker-embedding",
  "ring",
  "serde",
  "tempfile",

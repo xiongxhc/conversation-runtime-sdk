@@ -6,9 +6,7 @@ use conversation_memory::{
     MemoryStore, NeverCancelled, PeopleStore, SignatureKey, SignatureModel, SignatureRole,
     SignatureSource, SqliteMemoryStore, VoiceSignatureDraft,
 };
-use conversation_model_adapters::{
-    speaker_model_digest, GenerationLanguageModel, GenerationLanguageRequest,
-};
+use conversation_model_adapters::{GenerationLanguageModel, GenerationLanguageRequest};
 use conversation_protocol::{
     encode_gateway_message_for_version, GatewayMessage, GenerationId, MemoryConfidence,
     MemoryDraft, MemoryKind, MemoryProvenance, MemoryProvenanceKind, MemoryRetention,
@@ -19,6 +17,7 @@ use conversation_runtime_gateway::{
     GatewayAdapters, GatewayConfig, GatewayDeploymentConfig, LanguageDeployment,
     MemoryExtractionSettings, ProviderEnvironmentPolicy, ProviderHost, ProviderHostOwnership,
 };
+use conversation_speaker_embedding::speaker_model_digest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -2544,7 +2543,7 @@ const TOY_MODEL_KIND: &str = "wespeaker-fbank-v1";
 /// One of the engine's toy model files, made for the tests: a real model's shape, no weights.
 fn toy_model(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../crates/model-adapters/tests/fixtures/speaker-embedding")
+        .join("../../crates/speaker-embedding/tests/fixtures/speaker-embedding")
         .join(name)
         .canonicalize()
         .unwrap()

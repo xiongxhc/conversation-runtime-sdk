@@ -274,14 +274,15 @@ was hand-labelled. One recording's turns are named by the meeting tool, with est
 ends; seven recordings' turns are model clusters whose identity the owner confirmed; two
 recordings are single-person channels. Each candidate was scored at its own values, chosen
 from the tuning half for no wrong name first and fewest unsure turns second. The counts
-below are of distinct 16 kHz held-out turns.
+below are of distinct 16 kHz held-out turns. Candidates are listed in alphabetical
+order.
 
 | Candidate | Turns | Named correctly | Named wrongly | Left unsure | Turns of 3 s or more | Named correctly | Named wrongly | Left unsure |
 |---|---|---|---|---|---|---|---|---|
 | `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced` | 897 | 214 (24%) | 2 (0.2%) | 681 (76%) | 614 | 172 (28%) | 1 | 441 (72%) |
-| `wespeaker_en_voxceleb_resnet34_LM` | 784 | 66 (8%) | 0 | 718 (92%) | 551 | 66 (12%) | 0 | 485 (88%) |
-| `wespeaker_en_voxceleb_CAM++` | 591 | 38 (6%) | 0 | 553 (94%) | 419 | 36 (9%) | 0 | 383 (91%) |
 | `3dspeaker_speech_eres2net_base_200k_sv_zh-cn_16k-common` | - | - | - | - | - | - | - | - |
+| `wespeaker_en_voxceleb_CAM++` | 591 | 38 (6%) | 0 | 553 (94%) | 419 | 36 (9%) | 0 | 383 (91%) |
+| `wespeaker_en_voxceleb_resnet34_LM` | 784 | 66 (8%) | 0 | 718 (92%) | 551 | 66 (12%) | 0 | 485 (88%) |
 
 For `3dspeaker_speech_eres2net_base_200k_sv_zh-cn_16k-common`, no values the runtime's
 rules allow gave a tuning half without a wrong name. The number of turns differs between
@@ -290,12 +291,13 @@ enrolled voice in that candidate's run.
 
 Embedding 10 s, median and 95th percentile of 20 runs on one Apple Silicon laptop on mains
 power: `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced` 104.6 / 105.8 ms,
-`wespeaker_en_voxceleb_resnet34_LM` 204.0 / 209.9 ms, `wespeaker_en_voxceleb_CAM++` 105.6 /
-111.9 ms, `3dspeaker_speech_eres2net_base_200k_sv_zh-cn_16k-common` 433.3 / 440.0 ms. On the
+`3dspeaker_speech_eres2net_base_200k_sv_zh-cn_16k-common` 433.3 / 440.0 ms,
+`wespeaker_en_voxceleb_CAM++` 105.6 / 111.9 ms, `wespeaker_en_voxceleb_resnet34_LM` 204.0 /
+209.9 ms. On the
 media-bridge path the resampler from 24 kHz adds to this; it is not included.
 
-- **Where the enrolment came from.** For
-  `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced`, people enrolled from their own
+- **Where the enrolment came from.** These figures were computed for one candidate only,
+  `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced`: people enrolled from their own
   recording's tuning turns were named in 81 to 88% of their held-out turns. Turns from a
   recording other than the enrolment's were named in 7% (39 of 547) in one direction and
   31% (115 of 371) in the other. The naming rate did not rise with the amount of
@@ -318,8 +320,10 @@ media-bridge path the resampler from 24 kHz adds to this; it is not included.
   different verdict from their originals on 3 to 6 of 1,069 turns for two candidates and
   on 4 of 547 for a third.
 
-The limits. The result was not clean: 2 wrong names in 897 held-out turns for
-`3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced`. The held-out half was used to
-look for values that cleared both halves, so it is not an independent check. A result with
-no wrong name in N turns would support a rate below about 3 in N; this one does not reach
-that.
+The limits. One candidate's result was not clean: 2 wrong names in 897 held-out turns. The
+other two candidates with values named no held-out turn of an enrolled person wrongly, and
+named far fewer turns. For two of the three candidates with values the held-out half was
+consulted while looking for values that cleared both halves, so for them it is not an
+independent check. A result with no wrong name in N turns supports a rate of wrong names
+below about 3 in N and nothing stronger; with N between 591 and 897 that is between about
+0.3% and 0.5%.

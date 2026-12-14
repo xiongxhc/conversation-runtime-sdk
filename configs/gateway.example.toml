@@ -143,6 +143,6 @@ follow_up_frequency = 25
 # session's start, the milliseconds since it, the kind, the segment id and, for
 # turn audio, its final-segment count, sample count, speech milliseconds and
 # playback flag. Numbers and kind words only, never audio or words. The file is
-# created owner-only. It grows for as long as the key is set; remove the key
-# after the check.
+# created owner-only. It grows for as long as `turn_audio_record` is set;
+# remove `turn_audio_record` after the check.
 # turn_audio_record =

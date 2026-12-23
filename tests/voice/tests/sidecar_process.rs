@@ -23,6 +23,11 @@ use tokio_util::sync::CancellationToken;
 const SESSION_ID: SessionId = SessionId::new(7);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const GRACEFUL_TIMEOUT: Duration = Duration::from_secs(2);
+/// Outer limit only: every wait ends on its event. It stays below the fake sidecar's 60 s sleeps,
+/// so a child that had to be killed cannot pass by ending on its own.
+const EVENT_DEADLINE: Duration = Duration::from_secs(45);
+/// Set only for the run that gets a fixture past the check macOS makes on a new executable.
+const FIRST_RUN_ENV: &str = "CONVERSATION_FIXTURE_FIRST_RUN";
 
 const SCENARIO_ENV: &str = "CONVERSATION_FAKE_VOICE_SIDECAR_SCENARIO";
 const SPAWN_MARKER_ENV: &str = "CONVERSATION_FAKE_VOICE_SIDECAR_SPAWN_MARKER";
@@ -266,6 +271,7 @@ async fn capture_start_and_pause_resolve_only_after_exact_acknowledgements() {
             .await
             .is_err()
     );
+    std::fs::write(harness.order_marker(), "release-start\n").unwrap();
     let _input = starting.await.unwrap();
 
     let pausing = session.capture.pause(SESSION_ID, CancellationToken::new());
@@ -275,6 +281,7 @@ async fn capture_start_and_pause_resolve_only_after_exact_acknowledgements() {
             .await
             .is_err()
     );
+    std::fs::write(harness.order_marker(), "release-pause\n").unwrap();
     pausing.await.unwrap();
 
     session
@@ -422,7 +429,7 @@ async fn recognition_failure_keeps_real_factory_completion_alive() {
         .await
         .unwrap();
 
-    let error = tokio::time::timeout(Duration::from_secs(1), input.recv())
+    let error = tokio::time::timeout(EVENT_DEADLINE, input.recv())
         .await
         .expect("recognition failure timeout")
         .expect("voice input closed")
@@ -498,7 +505,7 @@ async fn startup_timeout_kills_and_reaps_child() {
         fixture.path(),
         "silent-sidecar",
         &format!(
-            "printf '%s' \"$$\" > \"{}\"\nexec /bin/sleep 30",
+            "printf '%s' \"$$\" > \"{}\"\nexec /bin/sleep 600",
             pid_marker.display()
         ),
     );
@@ -542,10 +549,16 @@ async fn child_eof_before_readiness_is_reaped() {
     )
     .unwrap();
 
-    assert!(MacOsVoiceSidecar::new(config)
+    let Err(error) = MacOsVoiceSidecar::new(config)
         .start(SESSION_ID, CancellationToken::new())
         .await
-        .is_err());
+    else {
+        panic!("a sidecar that exited before readiness started a session");
+    };
+    assert_eq!(
+        error.message(),
+        "voice sidecar event stream ended before readiness"
+    );
     assert_pid_gone(&pid_marker).await;
 }
 
@@ -576,10 +589,12 @@ async fn non_zero_exit_is_reaped_without_restart() {
 #[tokio::test]
 async fn descendant_held_stderr_does_not_block_child_cleanup() {
     let harness = FakeSidecarHarness::new("crash").with_stderr_descendant();
-    let started = Instant::now();
 
     assert!(harness.start(CancellationToken::new()).await.is_err());
-    assert!(started.elapsed() < GRACEFUL_TIMEOUT);
+    assert!(
+        process_exists(harness.descendant_pid().await),
+        "cleanup must finish while the descendant still holds stderr"
+    );
     harness.assert_process_gone().await;
     harness.terminate_descendant().await;
 }
@@ -657,7 +672,7 @@ async fn blocked_media_does_not_block_flush_and_cancellation_drains_full_queue()
     assert!(enqueues.iter().filter(|task| !task.is_finished()).count() >= 100);
 
     let flushed = tokio::time::timeout(
-        Duration::from_secs(1),
+        EVENT_DEADLINE,
         session.output.flush(SESSION_ID, GenerationId::new(9)),
     )
     .await
@@ -669,7 +684,7 @@ async fn blocked_media_does_not_block_flush_and_cancellation_drains_full_queue()
     cancellation.cancel();
     assert!(await_completion(session.completion).await.is_ok());
     for enqueue in enqueues {
-        assert!(tokio::time::timeout(Duration::from_secs(1), enqueue)
+        assert!(tokio::time::timeout(EVENT_DEADLINE, enqueue)
             .await
             .expect("queued enqueue finishes during cleanup")
             .unwrap()
@@ -701,13 +716,13 @@ async fn concurrent_same_generation_enqueues_resolve_the_exact_reversed_acknowle
     }
     drop(finished_sender);
 
-    let first = tokio::time::timeout(Duration::from_secs(1), finished_receiver.recv())
+    let first = tokio::time::timeout(EVENT_DEADLINE, finished_receiver.recv())
         .await
         .expect("first reversed acknowledgement timed out")
         .expect("enqueue completion channel closed");
     assert_eq!(first.0, 1);
     assert_eq!(first.1.unwrap().state(), PlaybackState::Accepted);
-    let second = tokio::time::timeout(Duration::from_secs(1), finished_receiver.recv())
+    let second = tokio::time::timeout(EVENT_DEADLINE, finished_receiver.recv())
         .await
         .expect("second reversed acknowledgement timed out")
         .expect("enqueue completion channel closed");
@@ -762,7 +777,7 @@ async fn dropped_enqueue_retains_its_two_second_reservation_until_exact_ack() {
         .start(SESSION_ID, CancellationToken::new())
         .await
         .unwrap();
-    let retried = tokio::time::timeout(Duration::from_secs(1), retried)
+    let retried = tokio::time::timeout(EVENT_DEADLINE, retried)
         .await
         .expect("retry remained blocked after exact old acknowledgement")
         .unwrap()
@@ -844,7 +859,7 @@ async fn cancelled_enqueue_removes_only_its_operation_and_allows_retry() {
     operation_cancellation.cancel();
     assert!(cancelled.await.unwrap().is_err());
     let retried = tokio::time::timeout(
-        Duration::from_secs(1),
+        EVENT_DEADLINE,
         session
             .output
             .enqueue(frame(GenerationId::new(14), 1), CancellationToken::new()),
@@ -919,7 +934,7 @@ async fn dropped_flush_removes_its_exact_operation_and_allows_retry() {
     dropped.abort();
     assert!(dropped.await.unwrap_err().is_cancelled());
     let retried = tokio::time::timeout(
-        Duration::from_secs(1),
+        EVENT_DEADLINE,
         session.output.flush(SESSION_ID, GenerationId::new(15)),
     )
     .await
@@ -1074,7 +1089,7 @@ async fn full_input_consumer_does_not_block_playback_flush_or_shutdown_acknowled
     harness.wait_for_marker(harness.input_flood_marker()).await;
 
     let accepted = tokio::time::timeout(
-        Duration::from_secs(1),
+        EVENT_DEADLINE,
         session
             .output
             .enqueue(frame(GenerationId::new(18), 0), CancellationToken::new()),
@@ -1084,7 +1099,7 @@ async fn full_input_consumer_does_not_block_playback_flush_or_shutdown_acknowled
     .unwrap();
     assert_eq!(accepted.state(), PlaybackState::Accepted);
     let flushed = tokio::time::timeout(
-        Duration::from_secs(1),
+        EVENT_DEADLINE,
         session.output.flush(SESSION_ID, GenerationId::new(18)),
     )
     .await
@@ -1260,7 +1275,7 @@ async fn turn_audio_reaches_the_handle_at_protocol_version_two() {
     assert!(saw_partial && saw_final && saw_ended);
 
     let audio = tokio::time::timeout(
-        Duration::from_secs(1),
+        EVENT_DEADLINE,
         turn_audio.take(SESSION_ID, 4, CancellationToken::new()),
     )
     .await
@@ -1327,13 +1342,13 @@ async fn turn_audio_does_not_outlive_its_session() {
     assert!(await_completion(session.completion).await.is_ok());
     harness.assert_process_gone().await;
 
-    let waited = tokio::time::timeout(Duration::from_secs(1), waiting)
+    let waited = tokio::time::timeout(EVENT_DEADLINE, waiting)
         .await
         .expect("a take outlived its session")
         .unwrap();
     assert_eq!(waited, None);
     let after = tokio::time::timeout(
-        Duration::from_secs(1),
+        EVENT_DEADLINE,
         turn_audio.take(SESSION_ID, 4, CancellationToken::new()),
     )
     .await
@@ -1361,7 +1376,7 @@ async fn segment_ids_are_unique_across_turns_in_a_version_two_session() {
     );
 
     let first = tokio::time::timeout(
-        Duration::from_secs(1),
+        EVENT_DEADLINE,
         turn_audio.take(SESSION_ID, 1, CancellationToken::new()),
     )
     .await
@@ -1512,13 +1527,41 @@ fn valid_config(model_path: &Path) -> MacOsVoiceSidecarConfig {
 }
 
 fn fake_sidecar_executable() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_conversation-fake-voice-sidecar"))
+    static COPY: OnceLock<PathBuf> = OnceLock::new();
+    COPY.get_or_init(|| {
+        // Every cargo command replaces the built file, and with it macOS's record of the check.
+        let copy = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(concat!(env!("CARGO_CRATE_NAME"), "-fake-voice-sidecar"));
+        let _ = std::fs::remove_file(&copy);
+        std::fs::copy(env!("CARGO_BIN_EXE_conversation-fake-voice-sidecar"), &copy).unwrap();
+        run_once_before_test(&copy);
+        copy
+    })
+    .clone()
+}
+
+/// macOS checks a newly written executable on its first run. Under load that outlasts the
+/// sidecar's own ten-second startup limit, so it happens here instead.
+fn run_once_before_test(executable: &Path) {
+    let _ = Command::new(executable)
+        .env_clear()
+        .env(FIRST_RUN_ENV, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
 }
 
 fn write_test_sidecar(directory: &Path, name: &str, body: &str) -> PathBuf {
     let executable = directory.join(name);
-    std::fs::write(&executable, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::write(
+        &executable,
+        format!("#!/bin/sh\n[ -z \"${FIRST_RUN_ENV}\" ] || exit 0\n{body}\n"),
+    )
+    .unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    run_once_before_test(&executable);
     executable
 }
 
@@ -1563,7 +1606,7 @@ async fn recv_with_timeout(
         Result<VoiceInputEvent, conversation_model_adapters::AdapterError>,
     >,
 ) -> VoiceInputEvent {
-    tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+    tokio::time::timeout(EVENT_DEADLINE, receiver.recv())
         .await
         .expect("voice input event timeout")
         .expect("voice input closed")
@@ -1573,7 +1616,7 @@ async fn recv_with_timeout(
 async fn await_completion(
     completion: JoinHandle<Result<(), conversation_model_adapters::AdapterError>>,
 ) -> Result<(), conversation_model_adapters::AdapterError> {
-    tokio::time::timeout(GRACEFUL_TIMEOUT + Duration::from_secs(2), completion)
+    tokio::time::timeout(EVENT_DEADLINE, completion)
         .await
         .expect("sidecar completion timeout")
         .expect("sidecar completion task panicked")
@@ -1701,17 +1744,15 @@ impl FakeSidecarHarness {
     }
 
     async fn wait_for_marker(&self, marker: &Path) {
-        wait_until(Duration::from_secs(1), || marker.exists())
+        wait_until(EVENT_DEADLINE, || marker.exists())
             .await
             .expect("fake-sidecar marker timeout");
     }
 
     async fn wait_for_marker_lines(&self, marker: &Path, lines: usize) {
-        wait_until(Duration::from_secs(1), || {
-            self.marker_line_count(marker) >= lines
-        })
-        .await
-        .expect("fake-sidecar marker line timeout");
+        wait_until(EVENT_DEADLINE, || self.marker_line_count(marker) >= lines)
+            .await
+            .expect("fake-sidecar marker line timeout");
     }
 
     async fn assert_process_gone(&self) {
@@ -1721,26 +1762,28 @@ impl FakeSidecarHarness {
             .trim()
             .parse::<u32>()
             .unwrap();
-        wait_until(Duration::from_secs(1), || !process_exists(pid))
+        wait_until(EVENT_DEADLINE, || !process_exists(pid))
             .await
             .expect("fake sidecar was not reaped");
     }
 
-    async fn terminate_descendant(&self) {
-        let Some(marker) = &self.descendant_pid_marker else {
-            return;
-        };
+    async fn descendant_pid(&self) -> u32 {
+        let marker = self.descendant_pid_marker.as_ref().unwrap();
         self.wait_for_marker(marker).await;
-        let pid = std::fs::read_to_string(marker)
+        std::fs::read_to_string(marker)
             .unwrap()
             .trim()
-            .parse::<u32>()
-            .unwrap();
+            .parse()
+            .unwrap()
+    }
+
+    async fn terminate_descendant(&self) {
+        let pid = self.descendant_pid().await;
         let _ = Command::new("/bin/kill")
             .arg("-TERM")
             .arg(pid.to_string())
             .status();
-        wait_until(Duration::from_secs(1), || !process_exists(pid))
+        wait_until(EVENT_DEADLINE, || !process_exists(pid))
             .await
             .expect("stderr descendant did not exit");
     }
@@ -1803,7 +1846,7 @@ fn process_exists(pid: u32) -> bool {
 }
 
 async fn assert_pid_gone(marker: &Path) {
-    wait_until(Duration::from_secs(1), || marker.exists())
+    wait_until(EVENT_DEADLINE, || marker.exists())
         .await
         .expect("PID marker timeout");
     let pid = std::fs::read_to_string(marker)
@@ -1811,7 +1854,7 @@ async fn assert_pid_gone(marker: &Path) {
         .trim()
         .parse::<u32>()
         .unwrap();
-    wait_until(Duration::from_secs(1), || !process_exists(pid))
+    wait_until(EVENT_DEADLINE, || !process_exists(pid))
         .await
         .expect("test sidecar was not reaped");
 }

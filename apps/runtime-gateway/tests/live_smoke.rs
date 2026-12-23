@@ -34,8 +34,8 @@ use support::{gateway_command, is_accepted, is_voice_terminal, WireMessage};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::time::timeout;
 
-/// The fixture-driven deterministic tests reuse `support::PROCESS_TIMEOUT` (5s), tuned for a
-/// fake sidecar responding instantly. The live path waits on real hardware and a real
+/// The fixture-driven deterministic tests reuse `support::PROCESS_TIMEOUT`, which only has to
+/// outlast a loaded machine. The live path waits on real hardware and a real
 /// human/ambient signal to trigger voice activity detection, so it needs far more room.
 const LIVE_FRAME_TIMEOUT: Duration = Duration::from_secs(120);
 

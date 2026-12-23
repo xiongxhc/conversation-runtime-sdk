@@ -17,6 +17,11 @@ use tokio_util::sync::CancellationToken;
 
 const PRIVATE_OUTPUT: &str = "private-provider-output";
 
+/// Outer limit only: a loaded machine can take seconds to start the Python fixture.
+const STARTUP_LIMIT_MS: u64 = 60_000;
+/// Longer than any test runs.
+const NEVER_READY_MS: u64 = 600_000;
+
 const PROVIDER_FIXTURE: &str = r#"
 import os, signal, socket, sys, time
 mode, port_text, marker_dir, literal, delay_text, flood_text = sys.argv[1:]
@@ -208,10 +213,10 @@ async fn startup_timeout_reaps_the_owned_child() {
         port,
         temporary.path(),
         "literal",
-        120_000,
+        NEVER_READY_MS,
         0,
         ProviderEnvironmentPolicy::Clear,
-        // Long enough for the child to start on a busy machine, since it must exist to be reaped.
+        // Long enough for the child to record its pid, which proves there was one to reap.
         8_000,
     );
     let error = ProviderSupervisor::start(vec![host], CancellationToken::new())
@@ -338,7 +343,7 @@ async fn shutdown_terminates_providers_launched_through_a_wrapper() {
     let host = ProviderHost::gateway_owned(
         "wrapped",
         readiness_url(port),
-        2_000,
+        STARTUP_LIMIT_MS,
         ProviderEnvironmentPolicy::Clear,
         PathBuf::from("/bin/sh"),
         argv,
@@ -375,7 +380,7 @@ fn wrapped_host(
     ProviderHost::gateway_owned(
         id,
         readiness_url(port),
-        10_000,
+        STARTUP_LIMIT_MS,
         ProviderEnvironmentPolicy::Clear,
         PathBuf::from("/bin/sh"),
         argv,
@@ -397,8 +402,8 @@ async fn a_wrapper_that_exits_before_readiness_leaves_no_server_behind() {
             &script,
             mode,
             temporary.path(),
-            // The server would become ready long after its wrapper has gone.
-            5_000,
+            // The server never becomes ready, so only its wrapper's exit can end the startup.
+            NEVER_READY_MS,
         );
         let error = ProviderSupervisor::start(vec![host], CancellationToken::new())
             .await
@@ -445,7 +450,7 @@ async fn shutdown_escalates_to_bounded_kill_and_wait() {
     let pid = read_pid(temporary.path()).await;
     let started = Instant::now();
     supervisor.shutdown().await.unwrap();
-    assert!(started.elapsed() < support::PROCESS_TIMEOUT);
+    assert!(started.elapsed() < Duration::from_secs(5));
     assert!(!temporary.path().join("term").exists());
     support::assert_process_reaped(pid).await;
 }
@@ -458,7 +463,7 @@ async fn external_hosts_are_observed_but_never_terminated() {
     let host = ProviderHost::external(
         "external",
         readiness_url(port),
-        1_000,
+        STARTUP_LIMIT_MS,
         ProviderEnvironmentPolicy::Clear,
     )
     .unwrap();
@@ -603,10 +608,10 @@ async fn compiled_gateway_exits_cleanly_when_the_client_leaves_during_provider_s
         port,
         &provider_dir,
         "literal",
-        // Far longer than the gateway may take to leave.
-        110_000,
+        NEVER_READY_MS,
         0,
         ProviderEnvironmentPolicy::Clear,
+        // Past `PROCESS_TIMEOUT`, so a gateway that waited for readiness cannot exit in time.
         120_000,
     );
     let config = GatewayDeploymentConfig::builder(LanguageDeployment::ollama_compatible(
@@ -634,7 +639,6 @@ async fn compiled_gateway_exits_cleanly_when_the_client_leaves_during_provider_s
     let provider_pid = read_pid(&provider_dir).await;
     // The client goes away while the provider is still becoming ready.
     drop(gateway.stdin.take());
-    let left = Instant::now();
 
     let status = match timeout(support::PROCESS_TIMEOUT, gateway.wait()).await {
         Ok(status) => status.unwrap(),
@@ -647,11 +651,6 @@ async fn compiled_gateway_exits_cleanly_when_the_client_leaves_during_provider_s
     };
     // Nothing failed: the provider was abandoned because nobody was left to use it.
     assert!(status.success(), "exit status: {status:?}");
-    assert!(
-        left.elapsed() < Duration::from_secs(30),
-        "the gateway waited for readiness nobody needed: {:?}",
-        left.elapsed()
-    );
     assert_eq!(String::from_utf8(stderr_task.await.unwrap()).unwrap(), "");
     support::assert_process_reaped(provider_pid).await;
 }
@@ -841,7 +840,7 @@ fn fixture_host(
         delay_ms,
         flood_bytes,
         environment,
-        2_000,
+        STARTUP_LIMIT_MS,
     )
 }
 
@@ -958,10 +957,15 @@ async fn write_frame(stdin: &mut tokio::process::ChildStdin, payload: &str) {
 }
 
 async fn read_pid(marker_dir: &Path) -> u32 {
-    support::wait_for_path(&marker_dir.join("pid")).await;
-    tokio::fs::read_to_string(marker_dir.join("pid"))
-        .await
-        .unwrap()
-        .parse()
-        .unwrap()
+    // The file is empty between its creation and its first write.
+    timeout(support::PROCESS_TIMEOUT, async {
+        loop {
+            match tokio::fs::read_to_string(marker_dir.join("pid")).await {
+                Ok(pid) if !pid.is_empty() => return pid.parse().unwrap(),
+                _ => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        }
+    })
+    .await
+    .expect("the provider fixture did not record its pid")
 }

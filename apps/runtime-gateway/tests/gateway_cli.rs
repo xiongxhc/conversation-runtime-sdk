@@ -432,8 +432,12 @@ async fn stdin_eof_cancels_and_reaps_active_generation() {
     gateway.read_until_text_delta("1").await;
 
     gateway.stdin.take();
-    let exit = gateway.finish().await;
+    let (exit, trailing) = gateway.finish_with_messages().await;
     assert!(exit.status.success());
+    // An uncancelled generation would fail by itself once the provider's silence ran out.
+    assert!(trailing
+        .iter()
+        .all(|message| message.event_type() != Some("turn_failed")));
     server.wait_for_connection_reaped().await;
     exit.assert_content_free_stderr(&["fixture-eof-transcript", "fixture-partial"]);
 }

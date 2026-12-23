@@ -84,6 +84,10 @@ async fn run() -> Result<(), ()> {
         None => None,
     };
     let cancellation = CancellationToken::new();
+    #[cfg(unix)]
+    stop_on_signal(cancellation.clone()).map_err(|_| {
+        eprintln!("gateway signal handling failed");
+    })?;
     let relay = input_relay(std::io::stdin(), cancellation.clone());
     let mut providers = match ProviderSupervisor::start(provider_hosts, relay.ended.clone()).await {
         Ok(providers) => providers,
@@ -199,6 +203,30 @@ async fn run() -> Result<(), ()> {
         eprintln!("{failure}");
         return Err(());
     }
+    Ok(())
+}
+
+/// Ends the client input on a termination signal, so it takes the same path as end of input:
+/// the recording is closed and owned providers, which run in their own process groups, stop.
+#[cfg(unix)]
+fn stop_on_signal(stop: CancellationToken) -> std::io::Result<()> {
+    use std::io::IsTerminal;
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    // Ctrl-C reaches the whole foreground group. A client that owns the input decides what it
+    // means and ends the gateway itself, so the gateway only acts on it when run by hand.
+    let interactive = std::io::stdin().is_terminal();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = hangup.recv() => {}
+            _ = interrupt.recv(), if interactive => {}
+        }
+        stop.cancel();
+    });
     Ok(())
 }
 

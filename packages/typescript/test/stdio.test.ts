@@ -475,12 +475,28 @@ test("closes an EOF-ignoring child with bounded termination and reaping", { time
   await withGateway(
     "process.stdin.resume(); process.on('SIGTERM', () => {}); setTimeout(() => process.exit(0), 700); emit({ type: 'ready', protocol_version: 1, status });",
     async ({ gatewayPath, configPath }) => {
-      const transport = await StdioGatewayTransport.start({ gatewayPath, configPath });
+      const transport = await StdioGatewayTransport.start({
+        gatewayPath,
+        configPath,
+        cleanupTimeouts: { eofGraceMs: 100, termGraceMs: 100, killGraceMs: 1_000 },
+      });
       await transport.messages[Symbol.asyncIterator]().next();
       await Promise.race([
         transport.close(),
         setTimeout(500).then(() => Promise.reject(new Error("close did not finish within deadline"))),
       ]);
+    },
+  );
+});
+
+test("the default cleanup lets a gateway stop its owned providers after input end", { timeout: 30_000 }, async () => {
+  await withGateway(
+    "process.stdin.resume(); process.stdin.once('end', () => setTimeout(() => process.exit(0), 1_500)); emit({ type: 'ready', protocol_version: 1, status });",
+    async ({ gatewayPath, configPath }) => {
+      const transport = await StdioGatewayTransport.start({ gatewayPath, configPath });
+      await transport.messages[Symbol.asyncIterator]().next();
+      await transport.close();
+      assert.deepEqual(transport.cleanupOutcome, { status: "graceful" });
     },
   );
 });
@@ -558,7 +574,7 @@ ${body}
 
 function startWithChild(
   child: FakeChild,
-  cleanupTimeouts?: { eofGraceMs: number; termGraceMs: number; killGraceMs: number },
+  cleanupTimeouts: { eofGraceMs: number; termGraceMs: number; killGraceMs: number } = { eofGraceMs: 100, termGraceMs: 100, killGraceMs: 1_000 },
 ): StdioGatewayTransport {
   const testable = StdioGatewayTransport as unknown as {
     startWithChildForTest(child: unknown, cleanupTimeouts?: { eofGraceMs: number; termGraceMs: number; killGraceMs: number }): StdioGatewayTransport;

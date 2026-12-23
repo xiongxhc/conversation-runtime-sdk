@@ -60,13 +60,22 @@ export class TauriGatewayTransport implements RuntimeTransport {
     const channel = native.createChannel();
     const transport = new TauriGatewayTransport(native, channel);
     channel.onmessage = (event) => transport.receiveNativeEvent(event);
+    const open = async (): Promise<void> => {
+      try {
+        await native.invoke("open_runtime", { ...paths, messages: channel });
+      } catch (nativeError) {
+        throw mapRuntimeOpenError(nativeError);
+      }
+    };
     try {
-      await native.invoke("open_runtime", { ...paths, messages: channel });
-      return transport;
-    } catch (nativeError) {
-      const error = mapRuntimeOpenError(nativeError);
-      throw error;
+      await open();
+    } catch (error) {
+      if (!(error instanceof RuntimeOpenError) || error.category !== "busy") throw error;
+      // A page reload loses its transport while the native bridge keeps the gateway running.
+      await native.invoke("close_runtime", {}).catch(() => undefined);
+      await open();
     }
+    return transport;
   }
 
   async send(message: ClientCommand, version: ClientProtocolVersion): Promise<void> {

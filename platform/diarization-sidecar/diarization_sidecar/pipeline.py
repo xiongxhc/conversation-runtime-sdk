@@ -352,12 +352,6 @@ def _kmeans(points: numpy.ndarray, count: int) -> numpy.ndarray:
     return labels
 
 
-def _contains_speech(frame: bytes) -> bool:
-    """A deterministic PCM energy VAD for the bounded frames sent to the encoder."""
-    samples = numpy.frombuffer(frame, dtype="<i2").astype(numpy.int32)
-    return float(numpy.abs(samples).mean()) >= SPEECH_ACTIVITY_THRESHOLD
-
-
 def _farthest_first(points: numpy.ndarray, count: int) -> list[int]:
     """Deterministic seeding: the point farthest from the mean, then farthest from the chosen."""
     chosen = [int(numpy.argmax(numpy.linalg.norm(points - points.mean(axis=0), axis=1)))]

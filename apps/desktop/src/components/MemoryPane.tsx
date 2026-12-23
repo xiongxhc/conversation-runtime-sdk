@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Ref } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
 
 import {
   CommandRejectedError,
@@ -109,7 +109,8 @@ export function MemoryPane({ session, status, onBack, refreshSignal = 0 }: Memor
     const target = origin === undefined ? undefined : rowRefs.current.get(origin);
     (target ?? listBackRef.current)?.focus();
   }, [loadingList, records, selectedId]);
-  useEffect(() => {
+  // Before paint, so it cannot undo a Delete pressed on the memory just shown.
+  useLayoutEffect(() => {
     setDeleteConfirmationPending(false);
   }, [inspection?.record.id, inspection?.record.revision]);
 

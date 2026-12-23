@@ -28,6 +28,7 @@ only fixes defects.
 - Desktop: the Voice Focus orb is no longer cut to a square, and the last question stays visible until
   its reply has been spoken.
 - Desktop: a long conversation follows the newest reply, and `Delete` in Sessions is no longer cut off.
+- Desktop: pressing `Delete` the moment a memory opens no longer loses the confirmation.
 
 ## 0.2.0 — 2026-12-23
 

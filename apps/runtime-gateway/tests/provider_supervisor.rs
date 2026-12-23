@@ -357,6 +357,74 @@ async fn shutdown_terminates_providers_launched_through_a_wrapper() {
     );
 }
 
+fn wrapped_host(
+    id: &str,
+    script: &str,
+    mode: &str,
+    marker_dir: &Path,
+    delay_ms: u64,
+) -> ProviderHost {
+    let port = unused_port();
+    let mut argv = vec![
+        "-c".to_owned(),
+        script.to_owned(),
+        python_executable().display().to_string(),
+    ];
+    argv.extend(fixture_argv(mode, port, marker_dir, "literal", delay_ms, 0));
+    ProviderHost::gateway_owned(
+        id,
+        readiness_url(port),
+        10_000,
+        ProviderEnvironmentPolicy::Clear,
+        PathBuf::from("/bin/sh"),
+        argv,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_wrapper_that_exits_before_readiness_leaves_no_server_behind() {
+    for mode in ["persistent", "ignore-term"] {
+        let temporary = tempfile::tempdir().unwrap();
+        // The wrapper leaves only once the server it started has recorded its pid.
+        let script = format!(
+            "\"$0\" \"$@\" & while [ ! -s '{}' ]; do /bin/sleep 0.02; done; exit 1",
+            temporary.path().join("observation").display()
+        );
+        let host = wrapped_host(
+            "wrapper-exits",
+            &script,
+            mode,
+            temporary.path(),
+            // The server would become ready long after its wrapper has gone.
+            5_000,
+        );
+        let error = ProviderSupervisor::start(vec![host], CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(error.diagnostic_code(), "provider_exited_before_ready");
+        support::assert_process_reaped(read_pid(temporary.path()).await).await;
+    }
+}
+
+#[tokio::test]
+async fn shutdown_kills_a_descendant_that_ignores_term_after_its_wrapper_exits() {
+    let temporary = tempfile::tempdir().unwrap();
+    let host = wrapped_host(
+        "stubborn-descendant",
+        "\"$0\" \"$@\" & wait",
+        "ignore-term",
+        temporary.path(),
+        0,
+    );
+    let supervisor = ProviderSupervisor::start(vec![host], CancellationToken::new())
+        .await
+        .unwrap();
+    let server_pid = read_pid(temporary.path()).await;
+    supervisor.shutdown().await.unwrap();
+    support::assert_process_reaped(server_pid).await;
+}
+
 #[tokio::test]
 async fn shutdown_escalates_to_bounded_kill_and_wait() {
     let temporary = tempfile::tempdir().unwrap();

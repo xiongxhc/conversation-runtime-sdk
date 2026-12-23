@@ -1275,6 +1275,9 @@ impl VoiceConfig {
             self.turn.final_silence_ms,
             components.to_vec(),
         )
+        .map(|policy| {
+            policy.with_response_mode(self.response_mode.unwrap_or(VoiceResponseMode::Automatic))
+        })
         .map_err(runtime_error)
     }
 

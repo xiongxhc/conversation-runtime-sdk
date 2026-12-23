@@ -1421,7 +1421,7 @@ impl GatewaySession {
                 let mut event_stream = match runtime
                     .start_with_response_mode(
                         policy,
-                        response_mode.unwrap_or(VoiceResponseMode::Automatic),
+                        response_mode.unwrap_or(lane.adapters.policy.response_mode()),
                     )
                     .await
                 {

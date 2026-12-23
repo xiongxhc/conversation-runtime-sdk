@@ -11,7 +11,7 @@ use conversation_model_adapters::{
 };
 use conversation_protocol::{
     ComponentDescriptor, PrivacyMode, RuntimeError, RuntimeStage, SessionId, VoiceActivity,
-    VoiceSessionPolicy,
+    VoiceResponseMode, VoiceSessionPolicy,
 };
 use conversation_runtime::validate_voice_policy;
 use tokio::sync::{mpsc, oneshot};
@@ -678,6 +678,7 @@ pub struct VoicePolicyTemplate {
     speech_start_ms: u64,
     final_silence_ms: u64,
     components: Vec<ComponentDescriptor>,
+    response_mode: VoiceResponseMode,
 }
 
 impl VoicePolicyTemplate {
@@ -699,7 +700,18 @@ impl VoicePolicyTemplate {
             speech_start_ms,
             final_silence_ms,
             components,
+            response_mode: VoiceResponseMode::Automatic,
         })
+    }
+
+    pub(crate) fn with_response_mode(mut self, response_mode: VoiceResponseMode) -> Self {
+        self.response_mode = response_mode;
+        self
+    }
+
+    /// The response mode of a session whose client names none.
+    pub const fn response_mode(&self) -> VoiceResponseMode {
+        self.response_mode
     }
 
     pub fn for_session(&self, session_id: SessionId) -> Result<VoiceSessionPolicy, RuntimeError> {

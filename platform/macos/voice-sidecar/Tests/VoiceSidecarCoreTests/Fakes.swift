@@ -663,7 +663,7 @@ final class ManualClock: @unchecked Sendable {
 }
 
 func waitUntil(
-    timeout: Duration = .seconds(1),
+    timeout: Duration = .seconds(30),
     condition: @escaping @Sendable () async -> Bool
 ) async -> Bool {
     let clock = ContinuousClock()

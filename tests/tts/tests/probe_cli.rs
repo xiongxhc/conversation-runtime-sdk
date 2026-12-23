@@ -31,6 +31,8 @@ fn spawn_speech_server() -> (u16, thread::JoinHandle<Vec<u8>>) {
                 Err(error) => panic!("failed to accept speech request: {error}"),
             }
         };
+        // On macOS an accepted socket is non-blocking when its listener is.
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(60)))
             .unwrap();

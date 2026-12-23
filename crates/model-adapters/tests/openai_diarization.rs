@@ -775,6 +775,18 @@ async fn cancellation_during_incomplete_response_body_closes_owned_request_and_w
 #[tokio::test]
 async fn cancellation_during_backpressured_upload_stops_before_the_full_wav_reaches_peer() {
     set_credential();
+    // Now and then the kernel buffers the whole body before the cancellation, which shows
+    // nothing either way. An upload that ignored the cancellation would be whole every time.
+    for _ in 0..5 {
+        let (received, declared) = bytes_uploaded_when_cancelled().await;
+        if received < declared {
+            return;
+        }
+    }
+    panic!("a cancelled upload must stop while it is still incomplete");
+}
+
+async fn bytes_uploaded_when_cancelled() -> (usize, usize) {
     let listener = tokio::net::TcpSocket::new_v4().unwrap();
     listener.set_recv_buffer_size(1024).unwrap();
     listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -831,18 +843,14 @@ async fn cancellation_during_backpressured_upload_stops_before_the_full_wav_reac
         .unwrap()
         .unwrap();
     release.send(()).unwrap();
-    let (received, declared) = timeout(Duration::from_secs(5), peer)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        received < declared,
-        "upload must be cancelled while still incomplete: {received}/{declared}"
-    );
     assert_eq!(
         result.unwrap_err().message(),
         "online diarization was cancelled"
     );
+    timeout(Duration::from_secs(5), peer)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 #[tokio::test]

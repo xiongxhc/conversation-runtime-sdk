@@ -77,6 +77,16 @@ test("streams UTF-8 deltas for two prompts through one persistent client", async
   assert.equal(fixture.diagnostics.text, "");
 });
 
+test("keeps piped input that ends before the gateway answers its status", { timeout: 10_000 }, async () => {
+  const transport = new ScriptedTransport("complete", 50);
+  const fixture = chatFixture(transport);
+  fixture.input.end("piped prompt\n");
+
+  assert.equal(await runChat(validArguments, fixture.io, fixture.dependencies), 0);
+  assert.deepEqual(transport.commands("start_turn").map((command) => command.transcript), ["piped prompt"]);
+  assert.equal(transport.closeCount, 1);
+});
+
 test("maps the first active SIGINT to exactly one interruption", async () => {
   const transport = new ScriptedTransport("cancel-on-interrupt");
   const fixture = chatFixture(transport);
@@ -545,7 +555,7 @@ class ScriptedTransport implements RuntimeTransport {
   readonly sentVersions: ClientProtocolVersion[] = [];
   closeCount = 0;
 
-  constructor(private readonly script: Script) {
+  constructor(private readonly script: Script, private readonly statusDelayMs = 0) {
     this.inbox.push({ type: "ready", protocol_version: 1, status: wireStatus() });
   }
 
@@ -554,6 +564,10 @@ class ScriptedTransport implements RuntimeTransport {
     this.sentVersions.push(version);
     for (const resolve of this.waiters.get(command.type)?.splice(0) ?? []) {
       resolve();
+    }
+    if (command.type === "status" && this.statusDelayMs > 0) {
+      setTimeout(() => this.respond(command), this.statusDelayMs);
+      return;
     }
     queueMicrotask(() => this.respond(command));
   }

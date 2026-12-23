@@ -17,9 +17,9 @@ use conversation_protocol::{
     ClientRecordingReconciliation, ClientRecordingSummary, ClientRuntimeError, ClientRuntimeEvent,
     ClientVoiceSessionEvent, GatewayMessage, MemoryApproval, PersonId, RecordingLimitState,
     RecoveryDisposition, RuntimeError, RuntimeErrorKind, RuntimeEvent, RuntimeProfile,
-    RuntimeStage, RuntimeStatus, SessionId, TurnId, VoiceResponseMode, VoiceSessionEvent,
-    CLIENT_PROTOCOL_VERSION, CONTEXT_SEED_PROTOCOL_VERSION, DEFAULT_CLIENT_PROTOCOL_VERSION,
-    LEGACY_CLIENT_PROTOCOL_VERSION, MEDIA_PROTOCOL_VERSION, RUNTIME_PROFILE_PROTOCOL_VERSION,
+    RuntimeStage, RuntimeStatus, SessionId, TurnId, VoiceSessionEvent, CLIENT_PROTOCOL_VERSION,
+    CONTEXT_SEED_PROTOCOL_VERSION, DEFAULT_CLIENT_PROTOCOL_VERSION, LEGACY_CLIENT_PROTOCOL_VERSION,
+    MEDIA_PROTOCOL_VERSION, RUNTIME_PROFILE_PROTOCOL_VERSION,
 };
 use conversation_runtime::{
     adopt_closed_recording, process_text, read_recording_alignment, reconcile_finalized_recording,

@@ -3241,6 +3241,9 @@ fn an_online_language_model_refuses_memory_without_speaker_identity() {
     let expected = "memory requires a local language model: stored memories never leave this machine, so with a remote one [memory] may only hold people and voices for [speaker_identity]";
     assert_eq!(validate_error(&path), expected);
     assert_eq!(load_error(&path), expected);
+    // The people command sends nothing to a model, and deleting people without the section is
+    // how a store bound to a mistyped key is recovered.
+    assert!(GatewayConfig::people_access(&path).is_ok());
 }
 
 /// The store then holds people and voices only. The wire ties `memory_enabled` to the memory

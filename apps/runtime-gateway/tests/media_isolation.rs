@@ -2319,7 +2319,7 @@ async fn disconnected_output_waits_only_for_reconnect_and_keeps_capture_and_sess
 async fn disconnected_playback_queue_expires_and_refuses_byte_overflow() {
     let expiry_server = MediaServer::bind(
         MediaServerConfig::loopback()
-            .with_lifetimes(Duration::from_secs(1), Duration::from_millis(20))
+            .with_lifetimes(Duration::from_secs(1), Duration::from_millis(500))
             .with_max_playback_queue_bytes(64),
     )
     .await
@@ -2379,7 +2379,7 @@ async fn disconnected_playback_queue_expires_and_refuses_byte_overflow() {
 
     let overflow_server = MediaServer::bind(
         MediaServerConfig::loopback()
-            .with_lifetimes(Duration::from_secs(1), Duration::from_millis(100))
+            .with_lifetimes(Duration::from_secs(1), Duration::from_millis(500))
             .with_max_playback_queue_bytes(4),
     )
     .await

@@ -589,6 +589,9 @@ struct VoiceLoop {
     reliable_events: VecDeque<VoiceSessionEvent>,
     partials: BTreeMap<u64, String>,
     playback: Option<PlaybackLifecycle>,
+    /// The last ended turn whose accepted audio may still be playing. Rendered receipts are per
+    /// frame, so only a flush or a newer turn's audio settles it.
+    unplayed_tail: Option<GenerationId>,
     capture_recorder: Option<CaptureRecorder>,
     response_mode: VoiceResponseMode,
     first_audio_received: bool,
@@ -671,6 +674,7 @@ impl VoiceLoop {
             reliable_events: VecDeque::new(),
             partials: BTreeMap::new(),
             playback: None,
+            unplayed_tail: None,
             capture_recorder,
             response_mode,
             first_audio_received: false,
@@ -1439,6 +1443,7 @@ impl VoiceLoop {
             VoiceActivity::SpeechStarted { .. } | VoiceActivity::SpeechContinued { .. } => {
                 self.deadline.disarm();
                 self.finalization_due = false;
+                self.flush_unplayed_tail().await;
                 if let VoiceLoopState::Responding {
                     turn_id,
                     generation_id,
@@ -1720,7 +1725,12 @@ impl VoiceLoop {
             self.turn_events.take();
             self.partials.clear();
             self.state = VoiceLoopState::Listening;
-            self.playback = None;
+            if matches!(
+                self.playback.take(),
+                Some(PlaybackLifecycle::Accepted { .. } | PlaybackLifecycle::Rendered { .. })
+            ) {
+                self.unplayed_tail = Some(generation_id);
+            }
             if let Some(error) = failure {
                 if !self
                     .publish_reliable(VoiceSessionEvent::SessionFailed {
@@ -1753,6 +1763,9 @@ impl VoiceLoop {
                 generation_id,
             })
         {
+            if self.unplayed_tail == Some(generation_id) {
+                self.flush_unplayed_tail().await;
+            }
             return None;
         }
         self.barge_in_pending = true;
@@ -1768,6 +1781,19 @@ impl VoiceLoop {
         }
 
         self.interrupt_or_stop_speaking().await
+    }
+
+    /// Silences what is left of a turn the client already saw end, so no event names it. A
+    /// failed flush is not reported either: no response is lost, and it is the usual answer when
+    /// the transport is gone or has nothing left to play.
+    async fn flush_unplayed_tail(&mut self) {
+        if let Some(generation_id) = self.unplayed_tail.take() {
+            let _ = cleanup_with_timeout(
+                "playback tail flush",
+                self.turn_runtime.flush(self.session_id, generation_id),
+            )
+            .await;
+        }
     }
 
     /// Interrupts the response being spoken. A failed interruption — typically a playback
@@ -1814,7 +1840,8 @@ impl VoiceLoop {
 
         let interrupt_result = cleanup_with_timeout(
             "streaming turn interruption",
-            self.turn_runtime.interrupt(turn_id, generation_id),
+            self.turn_runtime
+                .stop_speaking(self.session_id, turn_id, generation_id),
         )
         .await;
         let flush_error = match interrupt_result {
@@ -1896,9 +1923,11 @@ impl VoiceLoop {
                 ));
             };
             let terminal = event.is_terminal();
-            let matching_cancellation = matches!(
+            // The turn may have completed just before the interruption reached it.
+            let matching_end = matches!(
                 event,
-                RuntimeEvent::TurnCancelled { turn_id } if turn_id == expected_turn_id
+                RuntimeEvent::TurnCancelled { turn_id } | RuntimeEvent::TurnCompleted { turn_id }
+                    if turn_id == expected_turn_id
             );
             if terminal {
                 self.partials.clear();
@@ -1918,7 +1947,7 @@ impl VoiceLoop {
             delivery_open &= published;
             if terminal {
                 self.turn_events.take();
-                if !matching_cancellation {
+                if !matching_end {
                     return Err(runtime_error(format!(
                         "interrupted turn {expected_turn_id} ended without its matching cancellation"
                     )));
@@ -2030,6 +2059,9 @@ impl VoiceLoop {
     /// stale and discarded.
     async fn handle_flushed_playback(&mut self, receipt: PlaybackReceipt) -> Option<LoopExit> {
         let generation_id = receipt.generation_id();
+        if self.unplayed_tail == Some(generation_id) {
+            self.unplayed_tail = None;
+        }
         match self.playback {
             Some(
                 PlaybackLifecycle::AwaitingAcceptance {
@@ -2088,6 +2120,7 @@ impl VoiceLoop {
             {
                 return false;
             }
+            self.unplayed_tail = None;
             self.playback = Some(PlaybackLifecycle::Accepted { generation_id });
             if pending_rendered.is_some() {
                 if !self
@@ -2787,8 +2820,8 @@ mod tests {
     use conversation_model_adapters::{
         AdapterError, AdapterFuture, AudioFrame, CaptureEvent, ContinuousAudioOutput,
         GenerationLanguageRequest, GenerationTextDelta, MockContinuousAudioOutput,
-        MockStreamingSpeechSynthesizer, MockVoiceCaptureControl, PcmFormat, PcmSampleFormat,
-        PlaybackReceipt, RecognitionHypothesis,
+        MockGenerationLanguageModel, MockStreamingSpeechSynthesizer, MockVoiceCaptureControl,
+        PcmFormat, PcmSampleFormat, PlaybackReceipt, RecognitionHypothesis,
     };
     use conversation_protocol::{
         ComponentDescriptor, ComponentKind, ConversationMode, ExecutionLocation, PersonaProfile,
@@ -4068,6 +4101,13 @@ mod tests {
     async fn responding_loop_with_playback(
         output: Arc<dyn ContinuousAudioOutput>,
     ) -> (VoiceLoop, mpsc::Receiver<VoiceSessionEvent>, TurnId) {
+        responding_loop(Arc::new(BlockingLanguage::default()), output).await
+    }
+
+    async fn responding_loop(
+        language: Arc<dyn GenerationLanguageModel>,
+        output: Arc<dyn ContinuousAudioOutput>,
+    ) -> (VoiceLoop, mpsc::Receiver<VoiceSessionEvent>, TurnId) {
         let session_id = SessionId::new(1);
         let policy = VoiceSessionPolicy::new(
             session_id,
@@ -4088,7 +4128,7 @@ mod tests {
         ));
         let turn_runtime = StreamingTurnRuntime::new(
             context.clone(),
-            Arc::new(BlockingLanguage::default()),
+            language,
             Arc::new(MockStreamingSpeechSynthesizer::new([])),
             output,
         );
@@ -4219,6 +4259,50 @@ mod tests {
             "the voice session and its recording continue"
         );
         assert_speaking_degraded(&loop_, &mut events, turn_id);
+    }
+
+    #[tokio::test]
+    async fn a_barge_in_before_a_finished_turn_is_reported_still_flushes_it() {
+        let output = Arc::new(MockContinuousAudioOutput::new());
+        let (mut loop_, mut events, turn_id) = responding_loop(
+            Arc::new(MockGenerationLanguageModel::new(["***"])),
+            output.clone(),
+        )
+        .await;
+        while loop_.context.active_turn().await.is_some() {
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+
+        let exit = loop_
+            .handle_input(Some(Ok(VoiceInputEvent::Activity(
+                VoiceActivity::SpeechStarted { at_ms: 0 },
+            ))))
+            .await;
+
+        assert!(exit.is_none());
+        assert_eq!(
+            output.flushed_generations(),
+            [(SessionId::new(1), GenerationId::new(turn_id.get()))]
+        );
+        assert_eq!(loop_.state, VoiceLoopState::Listening);
+        let mut published = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            published.push(event);
+        }
+        assert!(
+            !published
+                .iter()
+                .any(|event| matches!(event, VoiceSessionEvent::SessionFailed { .. })),
+            "a turn that finished first is not a failure: {published:?}"
+        );
+        assert!(published.iter().any(|event| matches!(
+            event,
+            VoiceSessionEvent::Turn { event: RuntimeEvent::TurnCompleted { turn_id: ended }, .. }
+                if *ended == turn_id
+        )));
     }
 
     #[tokio::test]

@@ -301,6 +301,64 @@ async fn finalizes_each_utterance_from_the_silence_timer_with_increasing_identit
 }
 
 #[tokio::test(start_paused = true)]
+async fn speech_after_a_completed_turn_flushes_its_unplayed_tail_once() {
+    let output = Arc::new(MockContinuousAudioOutput::new());
+    let harness = VoiceSessionHarness::with_output(output.clone());
+    let mut events = harness.start().await;
+    assert_session_started(events.recv().await);
+    harness.engine_final(1, "short question").await;
+    harness.speech_ended(0).await;
+    tokio::time::advance(Duration::from_millis(600)).await;
+    drain_until_turn_terminal(&mut events).await;
+    assert!(output.flushed_generations().is_empty());
+
+    for at_ms in [700, 900] {
+        harness.speech_started(at_ms).await;
+        assert_voice_activity(events.recv().await, VoiceActivity::SpeechStarted { at_ms });
+        tokio::task::yield_now().await;
+        assert_eq!(
+            output.flushed_generations(),
+            [(SESSION_ID, GenerationId::new(1))]
+        );
+    }
+
+    harness.runtime.shutdown().await.unwrap();
+    let rest = drain_until_session_terminal(&mut events).await;
+    assert!(
+        !rest
+            .iter()
+            .any(|event| matches!(event, VoiceSessionEvent::BargeIn { .. })),
+        "a turn the client saw complete is not reported as interrupted"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_barge_in_after_completion_flushes_that_turn_only() {
+    let output = Arc::new(MockContinuousAudioOutput::new());
+    let harness = VoiceSessionHarness::with_output(output.clone());
+    let mut events = harness.start().await;
+    assert_session_started(events.recv().await);
+    harness.engine_final(1, "short question").await;
+    harness.speech_ended(0).await;
+    tokio::time::advance(Duration::from_millis(600)).await;
+    drain_until_turn_terminal(&mut events).await;
+
+    let barge_in = |id| {
+        harness
+            .runtime
+            .barge_in(TurnId::new(id), GenerationId::new(id))
+    };
+    barge_in(2).await.unwrap();
+    assert!(output.flushed_generations().is_empty());
+    barge_in(1).await.unwrap();
+    assert_eq!(
+        output.flushed_generations(),
+        [(SESSION_ID, GenerationId::new(1))]
+    );
+    harness.shutdown(&mut events).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_empty_reply_fails_its_turn_with_events_the_wire_accepts() {
     let harness = VoiceSessionHarness::with_context_for_turn(
         conversation_context(),
@@ -1701,8 +1759,11 @@ struct VoiceSessionHarness {
 
 impl VoiceSessionHarness {
     fn new() -> Self {
+        Self::with_output(Arc::new(MockContinuousAudioOutput::new()))
+    }
+
+    fn with_output(output: Arc<MockContinuousAudioOutput>) -> Self {
         let (input, input_receiver) = mpsc::channel(32);
-        let output = Arc::new(MockContinuousAudioOutput::new());
         let factory = Arc::new(TestVoiceIoFactory::new(input_receiver, output));
         let language = Arc::new(MockGenerationLanguageModel::new(["Fixture response."]));
         let speech = Arc::new(PerTurnSpeech);

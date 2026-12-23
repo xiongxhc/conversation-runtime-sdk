@@ -13,7 +13,7 @@ use conversation_model_adapters::{
 };
 use conversation_protocol::{
     GenerationId, PersonId, PlaybackState, RuntimeError, RuntimeErrorKind, RuntimeEvent,
-    RuntimeStage, RuntimeTimingMilestone, SpeakerTag, TurnId, UtteranceId,
+    RuntimeStage, RuntimeTimingMilestone, SessionId, SpeakerTag, TurnId, UtteranceId,
 };
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio::task::{AbortHandle, JoinError, JoinHandle};
@@ -190,7 +190,7 @@ struct ActiveGeneration {
     identity: ConversationTurnIdentity,
     turn_id: TurnId,
     generation_id: GenerationId,
-    session_id: Option<conversation_protocol::SessionId>,
+    session_id: Option<SessionId>,
     external_interruption: CancellationToken,
     work_cancellation: CancellationToken,
 }
@@ -416,14 +416,42 @@ impl StreamingTurnRuntime {
         active.external_interruption.cancel();
         active.work_cancellation.cancel();
         if let Some(session_id) = active.session_id {
-            self.audio_output
-                .flush(session_id, generation_id)
-                .await
-                .map_err(|error| {
-                    adapter_runtime_error(RuntimeStage::ContinuousAudioOutput, error)
-                })?;
+            self.flush(session_id, generation_id).await?;
         }
         Ok(())
+    }
+
+    /// Stops a voice turn's audio whether or not the turn is still running: its task ends once
+    /// the last frame is accepted, which is before that frame has been played.
+    pub(crate) async fn stop_speaking(
+        &self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        generation_id: GenerationId,
+    ) -> Result<(), RuntimeError> {
+        if let Some(active) = self
+            .active
+            .lock()
+            .await
+            .as_ref()
+            .filter(|active| active.turn_id == turn_id && active.generation_id == generation_id)
+        {
+            active.external_interruption.cancel();
+            active.work_cancellation.cancel();
+        }
+        self.flush(session_id, generation_id).await
+    }
+
+    pub(crate) async fn flush(
+        &self,
+        session_id: SessionId,
+        generation_id: GenerationId,
+    ) -> Result<(), RuntimeError> {
+        self.audio_output
+            .flush(session_id, generation_id)
+            .await
+            .map(|_| ())
+            .map_err(|error| adapter_runtime_error(RuntimeStage::ContinuousAudioOutput, error))
     }
 
     pub(crate) async fn abort_turn(

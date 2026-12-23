@@ -218,8 +218,11 @@ public actor SidecarSession {
     private var playbackBuffer = PlaybackBuffer()
     private var bargeInGate: BargeInGate?
     private var voiceActivityActive = false
+    private var lastVoiceActivityMilliseconds: UInt64 = 0
     private var deferredMedia: [ChildFrame] = []
     private var stablePhaseWaiters: [CheckedContinuation<Void, Never>] = []
+    private var isRecoveringRecognition = false
+    private var recoveryWaiters: [CheckedContinuation<Void, Never>] = []
     /// The version of the session's `StartSession`; every frame sent and
     /// received after it carries this version.
     private var protocolVersion: UInt16?
@@ -316,7 +319,7 @@ public actor SidecarSession {
             deferredMedia.append(frame)
             return
         }
-        try requireAvailableOperation()
+        try requireAvailablePlaybackOperation()
         guard let audio = frame.audio else {
             try await fail(
                 SidecarSessionError.expectedAudioFrame,
@@ -325,7 +328,7 @@ public actor SidecarSession {
         }
 
         do {
-            let (configuration, playbackPhase) = try requirePlaybackAvailable()
+            let configuration = try requirePlaybackAvailable()
             guard audio.sessionID == configuration.sessionID else {
                 throw SidecarSessionError.sessionMismatch
             }
@@ -344,7 +347,10 @@ public actor SidecarSession {
                 playbackIntervals.open(atNanoseconds: clock())
             }
             try await playbackService.enqueue(audio.frame)
-            guard phase == playbackPhase,
+            // The phase can change while the player takes the frame. The
+            // gateway waits for this acknowledgement unless the frame was
+            // flushed or the session is ending.
+            guard !isEnding,
                   playbackBuffer.contains(audio.frame.identity)
             else {
                 return
@@ -371,8 +377,8 @@ public actor SidecarSession {
         }
         do {
             await awaitStablePhase()
-        try requireAvailableOperation()
-            let (configuration, _) = try requirePlaybackAvailable()
+            try requireAvailablePlaybackOperation()
+            let configuration = try requirePlaybackAvailable()
             // Rendered acknowledgements cross several actors on their way
             // from the playback engine, so they can arrive out of order or
             // repeat after their frame already left the buffer. Playback is
@@ -414,6 +420,10 @@ public actor SidecarSession {
         _ failure: SidecarServiceFailure,
         fallbackSessionID: UInt64
     ) async throws {
+        await awaitStablePhase()
+        guard !isRecognitionStopped else {
+            return
+        }
         guard failure.stage == .speechRecognizer,
               failure.code == .recognitionFailed,
               phase == .capturing,
@@ -421,20 +431,40 @@ public actor SidecarSession {
         else {
             throw SidecarSessionError.invalidState
         }
+        isRecoveringRecognition = true
+        defer {
+            isRecoveringRecognition = false
+            let waiters = recoveryWaiters
+            recoveryWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume()
+            }
+        }
         recognitionState = .stopped
         await recognitionService.stop()
-        dropTurnForRecognitionRestart()
+        // A flush that lands during the restart gives capture back when it
+        // settles; returning on it would leave recognition stopped.
+        await awaitStablePhase()
+        guard phase == .capturing else {
+            return
+        }
+        try await dropTurnForRecognitionRestart(sessionID: configuration.sessionID)
+        await awaitStablePhase()
         guard phase == .capturing else {
             return
         }
         recognitionState = .prepareAttempted
         try await recognitionService.prepare(configuration: configuration)
+        await awaitStablePhase()
         guard phase == .capturing else {
+            // A backend left prepared refuses the prepare of a resume.
+            await recognitionService.stop()
             return
         }
         recognitionState = .prepared
         recognitionState = .startAttempted
         try await recognitionService.start(configuration: configuration)
+        await awaitStablePhase()
         guard phase == .capturing else {
             await recognitionService.stop()
             return
@@ -656,8 +686,9 @@ public actor SidecarSession {
             )
         )
         switch activity {
-        case .speechStarted, .speechContinued:
+        case .speechStarted(let atMilliseconds), .speechContinued(let atMilliseconds):
             voiceActivityActive = true
+            lastVoiceActivityMilliseconds = atMilliseconds
         case .speechEnded:
             voiceActivityActive = false
         case .captureDiscontinuity:
@@ -803,7 +834,7 @@ public actor SidecarSession {
             phase = .pausing
             recognitionState = .stopped
             await recognitionService.stop()
-            dropTurnForRecognitionRestart()
+            try await dropTurnForRecognitionRestart(sessionID: configuration.sessionID)
             try await audioService.pauseCapture()
             try await send(
                 ChildFrame(
@@ -822,6 +853,12 @@ public actor SidecarSession {
             }
             phase = .resuming
             recognitionState = .prepareAttempted
+            // A recovery that the pause overtook still holds the recognizer.
+            while isRecoveringRecognition {
+                await withCheckedContinuation { continuation in
+                    recoveryWaiters.append(continuation)
+                }
+            }
             try await recognitionService.prepare(configuration: configuration)
             recognitionState = .prepared
             try await audioService.resumeCapture()
@@ -953,9 +990,18 @@ public actor SidecarSession {
         }
     }
 
-    /// Stopping recognition discards the turn in progress.
-    private func dropTurnForRecognitionRestart() {
+    /// Stopping recognition discards the turn in progress. The recognizer
+    /// that would have ended open speech is gone, so the session ends it at
+    /// the last activity it sent. Call once recognition has stopped, when no
+    /// activity of it can still be on its way.
+    private func dropTurnForRecognitionRestart(sessionID: UInt64) async throws {
         turn = VoiceTurn()
+        if voiceActivityActive {
+            try await sendVoiceActivity(
+                .speechEnded(atMilliseconds: lastVoiceActivityMilliseconds),
+                sessionID: sessionID
+            )
+        }
     }
 
     /// Every frame the session sends leaves through here, in the session's
@@ -1066,19 +1112,49 @@ public actor SidecarSession {
         return configuration
     }
 
-    private func requirePlaybackAvailable() throws -> (
-        SidecarConfiguration,
-        Phase
-    ) {
+    /// Pausing and resuming change capture only, so a reply plays through
+    /// both.
+    private func requirePlaybackAvailable() throws -> SidecarConfiguration {
         guard let configuration else {
             throw SidecarSessionError.invalidState
         }
         switch phase {
-        case .capturing, .paused:
-            return (configuration, phase)
+        case .capturing, .pausing, .paused, .resuming:
+            return configuration
         default:
             throw SidecarSessionError.invalidState
         }
+    }
+
+    private func requireAvailablePlaybackOperation() throws {
+        if phase == .pausing || phase == .resuming {
+            return
+        }
+        try requireAvailableOperation()
+    }
+
+    /// Whether the session is stopping recognition, or has stopped it and not
+    /// started it again. A failure reported now is of the stopped recognizer,
+    /// so there is nothing to recover. A failing session is left out: its
+    /// failure must still reach the caller that exits the process.
+    private var isRecognitionStopped: Bool {
+        switch phase {
+        case .pausing, .paused, .terminating, .terminated:
+            return true
+        case .resuming:
+            switch recognitionState {
+            case .prepareAttempted, .prepared:
+                return true
+            default:
+                return false
+            }
+        default:
+            return false
+        }
+    }
+
+    private var isEnding: Bool {
+        phase == .terminating || phase == .failing || phase == .terminated
     }
 
     private func requireAvailableOperation() throws {

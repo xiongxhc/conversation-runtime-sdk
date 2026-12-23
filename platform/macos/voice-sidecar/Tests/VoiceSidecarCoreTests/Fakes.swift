@@ -385,6 +385,79 @@ actor RecordingRecognitionService: SidecarRecognitionService {
     }
 }
 
+/// Suspends at one chosen step until released. As both backends do, it
+/// refuses to prepare again until it has been stopped.
+actor SuspendingRecognitionService: SidecarRecognitionService {
+    enum Step: Sendable {
+        case prepare
+        case stop
+    }
+
+    private(set) var startCount = 0
+    private(set) var stopCount = 0
+    private var isPrepared = false
+    private var suspendedStep: Step?
+    private var isSuspended = false
+    private var suspensionWaiters: [CheckedContinuation<Void, Never>] = []
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+
+    func suspend(at step: Step) {
+        suspendedStep = step
+    }
+
+    func waitUntilSuspended() async {
+        if isSuspended {
+            return
+        }
+        await withCheckedContinuation { continuation in
+            suspensionWaiters.append(continuation)
+        }
+    }
+
+    func release() {
+        suspendedStep = nil
+        isSuspended = false
+        let suspended = continuations
+        continuations.removeAll()
+        for continuation in suspended {
+            continuation.resume()
+        }
+    }
+
+    func prepare(configuration _: SidecarConfiguration) async throws {
+        guard !isPrepared else {
+            throw SidecarServiceFailure(stage: .speechRecognizer, code: .invalidState)
+        }
+        await suspendIfAsked(at: .prepare)
+        isPrepared = true
+    }
+
+    func start(configuration _: SidecarConfiguration) async throws {
+        startCount += 1
+    }
+
+    func stop() async {
+        stopCount += 1
+        await suspendIfAsked(at: .stop)
+        isPrepared = false
+    }
+
+    private func suspendIfAsked(at step: Step) async {
+        guard suspendedStep == step else {
+            return
+        }
+        isSuspended = true
+        let waiters = suspensionWaiters
+        suspensionWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+        await withCheckedContinuation { continuation in
+            continuations.append(continuation)
+        }
+    }
+}
+
 actor RecordingPlaybackService: SidecarPlaybackService {
     private let callLog: CallLog?
     private(set) var frames: [PCMFrame] = []

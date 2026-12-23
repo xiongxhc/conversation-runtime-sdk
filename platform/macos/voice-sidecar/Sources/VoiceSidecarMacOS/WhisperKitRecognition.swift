@@ -1,6 +1,7 @@
 import Foundation
 import NaturalLanguage
 import VoiceSidecarCore
+import os
 @preconcurrency import WhisperKit
 
 struct UnicodeTokenSplitter {
@@ -683,15 +684,19 @@ public struct RecognitionStateSnapshot: Equatable, Sendable {
     public let currentText: String
     public let confirmedSegments: [RecognitionSegmentSnapshot]
     public let unconfirmedSegments: [RecognitionSegmentSnapshot]
+    /// The size of the audio buffer the latest pass started on.
+    public let lastBufferSize: Int
 
     public init(
         currentText: String = "",
         confirmedSegments: [RecognitionSegmentSnapshot] = [],
-        unconfirmedSegments: [RecognitionSegmentSnapshot] = []
+        unconfirmedSegments: [RecognitionSegmentSnapshot] = [],
+        lastBufferSize: Int = 0
     ) {
         self.currentText = currentText
         self.confirmedSegments = confirmedSegments
         self.unconfirmedSegments = unconfirmedSegments
+        self.lastBufferSize = lastBufferSize
     }
 }
 
@@ -778,6 +783,50 @@ public struct RecognitionMapper: Sendable {
                 + max(0, state.unconfirmedSegments.count - 1)
                 + 1
         )
+    }
+}
+
+/// Maps one transcriber's state changes, in order, without the progress that
+/// reaches the state after its pass confirmed a segment. WhisperKit hands
+/// progress on through unordered low-priority tasks; published late, it is a
+/// partial of a next segment nobody spoke, and the turn waits for its final.
+struct RecognitionChangeFilter: Sendable {
+    private let mapper: RecognitionMapper
+    /// The last confirmed segment and the pass that confirmed it, until a
+    /// later pass produced text of its own.
+    private var confirmed: (text: String, bufferSize: Int)?
+
+    init(mapper: RecognitionMapper) {
+        self.mapper = mapper
+    }
+
+    mutating func changes(
+        from oldState: RecognitionStateSnapshot,
+        to newState: RecognitionStateSnapshot
+    ) -> [RecognitionHypothesis] {
+        if newState.confirmedSegments.count > oldState.confirmedSegments.count,
+            let last = newState.confirmedSegments.last
+        {
+            confirmed = (trimmed(last.text), newState.lastBufferSize)
+        }
+        return mapper.changes(from: oldState, to: newState).filter { hypothesis in
+            guard !hypothesis.engineFinal, let confirmed else {
+                return true
+            }
+            // No pass has started since, or the text says nothing the
+            // confirmed segment did not.
+            guard newState.lastBufferSize != confirmed.bufferSize,
+                !confirmed.text.hasPrefix(trimmed(hypothesis.text))
+            else {
+                return false
+            }
+            self.confirmed = nil
+            return true
+        }
+    }
+
+    private func trimmed(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -1079,6 +1128,14 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         let tokenizer: any WhisperTokenizer
     }
 
+    private enum ResetCause {
+        case finalSilence
+        case discontinuity
+        /// The buffer outgrew its idle limit; no speech had started by the
+        /// window that ended at this capture position.
+        case idle(windowEndingAt: UInt64)
+    }
+
     private var preparedConfiguration: SidecarConfiguration?
     private var transcriberComponents: TranscriberComponents?
     private var transcriber: AudioStreamTranscriber?
@@ -1095,6 +1152,8 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         thresholdMilliseconds: 200
     )
     private var finalSilenceWait = FinalSilenceWait()
+    /// Speech started since the turn buffer last restarted.
+    private var turnHoldsSpeech = false
     /// Capture discontinuities published to the session, which counts them
     /// too; a turn end carries the count it was taken at.
     private var discontinuityCount: UInt64 = 0
@@ -1233,6 +1292,7 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         )
         windowSpeech = VoiceWindowSpeech()
         finalSilenceWait = FinalSilenceWait()
+        turnHoldsSpeech = false
         startTimeNanoseconds = DispatchTime.now().uptimeNanoseconds
 
         let eventRelay = eventRelay
@@ -1365,7 +1425,8 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             },
             unconfirmedSegments: state.unconfirmedSegments.map {
                 RecognitionSegmentSnapshot(id: $0.id, text: $0.text)
-            }
+            },
+            lastBufferSize: state.lastBufferSize
         )
     }
 
@@ -1376,7 +1437,10 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         mapper: RecognitionMapper,
         pipeline: OrderedRecognitionBatchPipeline
     ) -> AudioStreamTranscriber {
-        AudioStreamTranscriber(
+        let filter = OSAllocatedUnfairLock(
+            initialState: RecognitionChangeFilter(mapper: mapper)
+        )
+        return AudioStreamTranscriber(
             audioEncoder: components.audioEncoder,
             featureExtractor: components.featureExtractor,
             segmentSeeker: components.segmentSeeker,
@@ -1386,10 +1450,11 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             decodingOptions: transcriptionDecodingOptions(language: language),
             requiredSegmentsForConfirmation: 0,
             stateChangeCallback: { oldState, newState in
-                let hypotheses = mapper.changes(
-                    from: snapshot(oldState),
-                    to: snapshot(newState)
-                )
+                let old = snapshot(oldState)
+                let new = snapshot(newState)
+                let hypotheses = filter.withLock {
+                    $0.changes(from: old, to: new)
+                }
                 guard !hypotheses.isEmpty else {
                     return
                 }
@@ -1437,16 +1502,26 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             }
             await self?.resetRecognition(
                 configuration: configuration,
-                discardingBufferedAudio: false
+                cause: .finalSilence
             )
         }
     }
 
     private func resetRecognition(
         configuration: SidecarConfiguration,
-        discardingBufferedAudio: Bool
+        cause: ResetCause
     ) async {
-        if !discardingBufferedAudio {
+        switch cause {
+        case .discontinuity:
+            break
+        case .idle:
+            guard !Task.isCancelled,
+                !turnHoldsSpeech,
+                turnAudioProcessor.exceedsIdleLimit
+            else {
+                return
+            }
+        case .finalSilence:
             // The final-silence timer ran out. A timer cancelled after it ran
             // out is ignored only when something newer will end the turn; one
             // cancelled by a discontinuity still closes the turn with its
@@ -1468,13 +1543,15 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             return
         }
         recognitionResetTask = nil
+        turnHoldsSpeech = false
         // Stopping the transcriber clears the turn buffer, so a turn ended by
         // final silence is snapshotted first. A discontinuity's reset closes
         // the dropped turn with an end from before the gap and no audio, so
         // the session discards that turn's last finals instead of letting a
-        // later turn claim them.
+        // later turn claim them. An idle reset ends a turn without speech,
+        // which has no audio either.
         let endedTurn: RecognitionTurnEnd?
-        if discardingBufferedAudio {
+        if case .discontinuity = cause {
             turnAudioProcessor.beginDiscontinuityTransition()
             endedTurn = configuration.collectsTurnAudio
                 ? RecognitionTurnEnd(
@@ -1484,7 +1561,14 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
                 )
                 : nil
         } else {
-            turnAudioProcessor.beginTransition()
+            if case .idle(let position) = cause {
+                turnAudioProcessor.beginIdleTransition(
+                    windowEndingAt: position,
+                    configuration: configuration
+                )
+            } else {
+                turnAudioProcessor.beginTransition()
+            }
             endedTurn = configuration.collectsTurnAudio
                 ? turnAudioProcessor.turnEnd(
                     configuration: configuration,
@@ -1546,6 +1630,7 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             speechGate.resetForDiscontinuity()
             windowSpeech.reset()
             finalSilenceWait.discontinuity()
+            turnHoldsSpeech = false
             if let configuration = preparedConfiguration {
                 // Discard the stitched pre-gap audio immediately, but run the
                 // transcriber restart off this worker: stopping a transcriber
@@ -1556,7 +1641,7 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
                 recognitionResetTask = Task { [weak self] in
                     await self?.resetRecognition(
                         configuration: configuration,
-                        discardingBufferedAudio: true
+                        cause: .discontinuity
                     )
                 }
             }
@@ -1590,6 +1675,9 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
 
         let transition = speechGate.observe(isSpeech: isSpeech)
         windowSpeech.gateObserved(segmentOpen: speechGate.isSpeaking)
+        if transition == .started {
+            turnHoldsSpeech = true
+        }
         VoiceWindowDiagnostic.log(
             atMilliseconds: atMilliseconds,
             decision: decision,
@@ -1631,6 +1719,21 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         }
         if finalSilenceWait.observe(isSpeech: isSpeech, transition: transition) {
             scheduleRecognitionReset()
+        }
+        // The transcriber remembers how much of the buffer it has read, so
+        // the buffer can only be cut by replacing it. Off this worker, as
+        // for a discontinuity: stopping it can take as long as its pass.
+        if !isSpeech,
+            !turnHoldsSpeech,
+            turnAudioProcessor.exceedsIdleLimit,
+            let configuration = preparedConfiguration
+        {
+            recognitionResetTask = Task { [weak self] in
+                await self?.resetRecognition(
+                    configuration: configuration,
+                    cause: .idle(windowEndingAt: capturePosition)
+                )
+            }
         }
     }
 

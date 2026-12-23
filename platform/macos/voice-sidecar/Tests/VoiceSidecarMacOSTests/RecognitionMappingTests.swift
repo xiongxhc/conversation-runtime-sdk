@@ -1810,3 +1810,79 @@ private func pcmFrame(
         bytes: withUnsafeBytes(of: sample) { Data($0) }
     )
 }
+
+private let confirmedHello = [RecognitionSegmentSnapshot(id: 0, text: " hello there")]
+
+private func confirmingHello() -> (RecognitionChangeFilter, RecognitionStateSnapshot) {
+    var filter = RecognitionChangeFilter(mapper: RecognitionMapper())
+    let confirmed = RecognitionStateSnapshot(
+        confirmedSegments: confirmedHello,
+        lastBufferSize: 32_000
+    )
+    let changes = filter.changes(
+        from: RecognitionStateSnapshot(lastBufferSize: 32_000),
+        to: confirmed
+    )
+    #expect(changes.map(\.engineFinal) == [true])
+    return (filter, confirmed)
+}
+
+@Test(arguments: [" hello there", " hello", " yellow there"])
+func progressArrivingAfterItsPassEndedPublishesNothing(text: String) {
+    var (filter, confirmed) = confirmingHello()
+
+    // No pass has started since the confirmation, so any text is late.
+    #expect(
+        filter.changes(
+            from: confirmed,
+            to: RecognitionStateSnapshot(
+                currentText: text,
+                confirmedSegments: confirmedHello,
+                lastBufferSize: 32_000
+            )
+        ).isEmpty
+    )
+}
+
+@Test
+func progressOfThePassBeforeIsDroppedUntilTheNextPassSaysMore() {
+    var (filter, state) = confirmingHello()
+    var published: [RecognitionHypothesis] = []
+    // Late progress, then the next pass, which repeats the word at first.
+    for text in [" hello there", " hello", " hello again", " hello"] {
+        let next = RecognitionStateSnapshot(
+            currentText: text,
+            confirmedSegments: confirmedHello,
+            lastBufferSize: 64_000
+        )
+        published += filter.changes(from: state, to: next)
+        state = next
+    }
+
+    #expect(
+        published
+            == [
+                RecognitionHypothesis(segmentID: 2, text: " hello again", engineFinal: false),
+                RecognitionHypothesis(segmentID: 2, text: " hello", engineFinal: false),
+            ]
+    )
+}
+
+@Test
+func aFinalThatRepeatsTheSegmentBeforeIsPublished() {
+    var (filter, state) = confirmingHello()
+    let changes = filter.changes(
+        from: state,
+        to: RecognitionStateSnapshot(
+            confirmedSegments: confirmedHello + [
+                RecognitionSegmentSnapshot(id: 1, text: " hello there")
+            ],
+            lastBufferSize: 64_000
+        )
+    )
+
+    #expect(
+        changes
+            == [RecognitionHypothesis(segmentID: 2, text: " hello there", engineFinal: true)]
+    )
+}

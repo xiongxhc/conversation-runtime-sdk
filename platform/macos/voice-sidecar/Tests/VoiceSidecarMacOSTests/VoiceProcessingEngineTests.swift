@@ -218,3 +218,90 @@ func latencyInSecondsBecomesNanoseconds() {
     #expect(VoiceProcessingEngine.latencyNanoseconds(.nan) == 0)
     #expect(VoiceProcessingEngine.latencyNanoseconds(.infinity) == 0)
 }
+
+private let engineConfiguration = SidecarConfiguration(
+    sessionID: 1,
+    speechStartMilliseconds: 200,
+    finalSilenceMilliseconds: 600
+)
+
+/// An engine whose playback graph runs offline, without an audio device, up
+/// to the point where `start` marks it running.
+private func offlineEngine() throws -> (VoiceProcessingEngine, AVAudioFormat) {
+    let voice = VoiceProcessingEngine(
+        permissionProvider: AuthorizedMicrophonePermissionProvider()
+    )
+    let format = try #require(
+        AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)
+    )
+    try voice.engine.enableManualRenderingMode(
+        .offline,
+        format: format,
+        maximumFrameCount: 4_096
+    )
+    _ = try VoiceProcessingEngine.configurePlaybackGraph(
+        engine: voice.engine,
+        player: voice.player,
+        sampleRate: 48_000
+    )
+    try voice.engine.start()
+    return (voice, format)
+}
+
+private func beginRunning(_ voice: VoiceProcessingEngine, _ format: AVAudioFormat) throws {
+    try voice.beginRunning(
+        configuration: engineConfiguration,
+        inputFormat: format,
+        outputFormat: format,
+        playbackFormat: format
+    )
+}
+
+@Test
+func playbackOnAnEngineThatStoppedUnderneathFails() throws {
+    let (voice, format) = try offlineEngine()
+    try beginRunning(voice, format)
+    let buffer = try #require(
+        AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480)
+    )
+    buffer.frameLength = 480
+    try voice.schedulePlayback(buffer) {}
+    #expect(voice.player.isPlaying)
+    voice.player.stop()
+    voice.engine.stop()
+
+    #expect(
+        throws: SidecarServiceFailure(stage: .audioOutput, code: .playbackFailed)
+    ) {
+        try voice.schedulePlayback(buffer) {}
+    }
+    voice.resetPlayback()
+    #expect(!voice.player.isPlaying)
+}
+
+private let deviceUnavailable = SidecarServiceFailure(
+    stage: .audioCapture,
+    code: .audioDeviceUnavailable
+)
+
+@Test
+func aCaptureFaultDuringStartFailsTheStart() throws {
+    let (voice, format) = try offlineEngine()
+    voice.captureFault()
+
+    #expect(throws: deviceUnavailable) {
+        try beginRunning(voice, format)
+    }
+    #expect(!voice.isRunning)
+}
+
+@Test
+func anEngineThatStoppedDuringStartFailsTheStart() throws {
+    let (voice, format) = try offlineEngine()
+    voice.engine.stop()
+
+    #expect(throws: deviceUnavailable) {
+        try beginRunning(voice, format)
+    }
+    #expect(!voice.isRunning)
+}

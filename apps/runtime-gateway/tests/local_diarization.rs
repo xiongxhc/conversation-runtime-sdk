@@ -169,7 +169,7 @@ async fn the_sidecar_sees_neither_the_recording_key_nor_a_provider_credential() 
 #[tokio::test]
 async fn a_sidecar_that_never_answers_is_stopped_and_reaped_at_the_timeout() {
     let fixture = Fixture::new("CONVERSATION_TEST_LOCAL_DIARIZATION_TIMEOUT");
-    let sidecar = fixture.sidecar(Script::on_finish("sleep 600"));
+    let sidecar = fixture.sidecar(Script::on_finish("exec sleep 600"));
     let summary = fixture.record(1);
 
     let error = fixture
@@ -350,7 +350,7 @@ async fn no_plaintext_audio_reaches_disk_on_success_failure_or_cancellation() {
         .await
         .is_err());
 
-    let cancelling = fixture.sidecar(Script::on_finish("sleep 600"));
+    let cancelling = fixture.sidecar(Script::on_finish("exec sleep 600"));
     let cancellation = CancellationToken::new();
     let token = cancellation.clone();
     let log_path = cancelling.log_path.clone();

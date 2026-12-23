@@ -200,7 +200,7 @@ export function Workspace({
   }), [session, historyStore]);
   useEffect(() => {
     const unsubscribe = session.onMemoryExtracted((summary) => {
-      const message = `${summary.created} memories saved${
+      const message = `${summary.created} ${summary.created === 1 ? "memory" : "memories"} saved${
         summary.pendingApproval > 0 ? ` · ${summary.pendingApproval} awaiting approval` : ""
       }`;
       setMemoryExtractedNotice(message);
@@ -883,7 +883,10 @@ export function Workspace({
           session={sessionState.voice.session}
           state={sessionState.voice.visual}
           suspended={exitChoiceVisible}
-          transcript={sessionState.voice.partialTranscript || sessionState.activeTurn?.transcript || ""}
+          transcript={sessionState.voice.partialTranscript
+            || sessionState.activeTurn?.transcript
+            || (sessionState.voice.visual === "speaking" ? sessionState.turns.at(-1)?.transcript : undefined)
+            || ""}
         />
         {exitChoiceVisible ? (
           <VoiceExitDialog

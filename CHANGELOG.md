@@ -17,6 +17,15 @@ only fixes defects.
 
 1.0.0 waits for the open steps in [the human checklist](docs/HUMAN-CHECKLIST.md) and for a licence.
 
+## Unreleased
+
+### Fixed
+
+- Desktop: `Stop voice` stays reachable in a small window with the transcript open.
+- Desktop: the Voice Focus orb is no longer cut to a square, and the last question stays visible until
+  its reply has been spoken.
+- Desktop: a long conversation follows the newest reply, and `Delete` in Sessions is no longer cut off.
+
 ## 0.2.0 — 2026-12-23
 
 ### Added

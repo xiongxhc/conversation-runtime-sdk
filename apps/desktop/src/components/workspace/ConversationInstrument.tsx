@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef } from "react";
+
 export type ConversationInstrumentState = "ready" | "streaming" | "failed" | "closed";
 
 type ConversationTurnContent = {
@@ -84,6 +86,13 @@ export function ConversationInstrument({
   const canSend = send.enabled && composer.value.trim().length > 0 && !composerDisabled;
   const sendReasonId = !send.enabled && send.reason ? "conversation-send-reason" : undefined;
 
+  const transcript = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
+  useLayoutEffect(() => {
+    const element = transcript.current;
+    if (element && followLatest.current) element.scrollTop = element.scrollHeight;
+  }, [turns]);
+
   return (
     <section aria-labelledby="conversation-instrument-title" className="conversation-instrument">
       <header className="conversation-instrument-header">
@@ -112,6 +121,10 @@ export function ConversationInstrument({
         aria-live="polite"
         aria-relevant="additions"
         className="conversation-transcript"
+        onScroll={({ currentTarget: element }) => {
+          followLatest.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
+        }}
+        ref={transcript}
         role="log"
       >
         {turns.length === 0 ? (

@@ -550,6 +550,30 @@ describe("Voice Focus", () => {
     expect(await screen.findByText("A fixture transcript")).toBeTruthy();
   });
 
+  it("keeps the last question visible while its finished reply is still being spoken", async () => {
+    const turn = {
+      turnId: 1n,
+      transcript: "What is the tide doing?",
+      response: "It is going out.",
+      state: "completed" as const,
+      failure: undefined,
+    };
+    const session = new FakeSession(configuredVoiceState({
+      turns: [turn],
+      voice: { ...activeVoice(), visual: "speaking" },
+    }));
+    renderConnectedApp({ session });
+    fireEvent.click(await enabledVoiceEntry("Voice Focus"));
+    fireEvent.click(screen.getByRole("button", { name: "Show transcript" }));
+    expect(screen.getByText(turn.transcript)).toBeTruthy();
+
+    act(() => session.emit(configuredVoiceState({
+      turns: [turn],
+      voice: { ...activeVoice(), visual: "listening" },
+    })));
+    expect(screen.getByText("Transcript is empty.")).toBeTruthy();
+  });
+
   it("forgets transcript visibility between Focus sessions by default", async () => {
     renderConnectedApp({ session: new FakeSession(configuredVoiceState({
       voice: {

@@ -126,24 +126,26 @@ export function VoiceFocus({
           <p className="focus-preview-label">Visual preview — no live voice session</p>
         ) : null}
         <div className="voice-presence-visual">
-          <div
-            aria-hidden="true"
-            className="voice-locality-trace"
-            data-cadence={visualState}
-            data-motion={orbitalMotion}
-            data-route={visualState === "error" ? "broken" : "continuous"}
-          >
-            <span data-orbit-segment="1" />
-            <span data-orbit-segment="2" />
-            <span data-orbit-segment="3" />
-            <span data-orbit-segment="4" />
-          </div>
           {!scene.integratesVoicePresence ? (
-            <div
-              aria-hidden="true"
-              className="voice-presence-orb"
-              data-voice-presence="separate"
-            />
+            <>
+              <div
+                aria-hidden="true"
+                className="voice-locality-trace"
+                data-cadence={visualState}
+                data-motion={orbitalMotion}
+                data-route={visualState === "error" ? "broken" : "continuous"}
+              >
+                <span data-orbit-segment="1" />
+                <span data-orbit-segment="2" />
+                <span data-orbit-segment="3" />
+                <span data-orbit-segment="4" />
+              </div>
+              <div
+                aria-hidden="true"
+                className="voice-presence-orb"
+                data-voice-presence="separate"
+              />
+            </>
           ) : null}
         </div>
         <p aria-live="polite" className="voice-state-label">

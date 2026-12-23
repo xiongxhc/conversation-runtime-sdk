@@ -805,6 +805,9 @@ textarea {
 
 .history-item {
   align-items: center;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  min-width: 0;
   background: transparent;
   border: 0;
   border-bottom: 0;
@@ -814,7 +817,6 @@ textarea {
   justify-content: space-between;
   padding: 18px 4px;
   text-align: left;
-  width: 100%;
 }
 
 .history-item:disabled,
@@ -845,12 +847,15 @@ textarea {
 
 .history-row-delete {
   align-self: center;
+  flex: 0 0 auto;
   border-color: color-mix(in srgb, var(--attention) 48%, var(--rule));
   color: var(--attention);
   margin-right: var(--space-1);
 }
 
 .history-item span {
+  flex: 1 1 0;
+  min-width: 0;
   font-weight: 620;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -987,7 +992,7 @@ textarea {
 .conversation-stack {
   display: flex;
   flex-direction: column;
-  max-height: 100vh;
+  height: 100vh;
   min-width: 0;
   overflow: auto;
 }
@@ -1281,10 +1286,17 @@ textarea {
   --attention: var(--dark-attention);
   background: var(--canvas);
   color: var(--ink);
+  --presence-size: clamp(120px, min(32vw, 100vh - 410px), 430px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
   inset: 0;
   min-height: 100vh;
   overflow: hidden;
   position: fixed;
+}
+
+.voice-focus:has(.focus-transcript-sheet) {
+  --presence-size: clamp(96px, min(32vw, 100vh - 540px), 430px);
 }
 
 .focus-scene {
@@ -1297,10 +1309,10 @@ textarea {
 .focus-persistent-controls {
   align-items: flex-start;
   display: flex;
-  inset: 0 0 auto;
+  gap: 14px;
+  grid-row: 1;
   justify-content: space-between;
   padding: 22px 24px;
-  position: absolute;
   z-index: 5;
 }
 
@@ -1319,7 +1331,10 @@ textarea {
   background: color-mix(in srgb, var(--canvas) 72%, transparent);
   border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
   border-radius: var(--radius-control);
-  max-width: min(58vw, 540px);
+  column-gap: 8px;
+  font-size: 0.7rem;
+  letter-spacing: 0.05em;
+  max-width: 620px;
   padding: 9px 12px;
 }
 
@@ -1356,9 +1371,11 @@ textarea {
   align-items: center;
   display: flex;
   flex-direction: column;
-  inset: 50% auto auto 50%;
-  position: absolute;
-  transform: translate(-50%, -50%);
+  grid-row: 2;
+  justify-content: safe center;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
   z-index: 2;
 }
 
@@ -1380,10 +1397,9 @@ textarea {
     rgba(23, 27, 36, 0.18) 69%,
     transparent 72%
   );
+  border-radius: 50%;
   filter: saturate(0.86);
-  height: clamp(190px, 32vw, 430px);
   opacity: 0.88;
-  width: clamp(190px, 32vw, 430px);
 }
 
 .voice-focus[data-state="idle"] {
@@ -1531,11 +1547,10 @@ textarea {
 
 .focus-secondary-controls {
   align-items: center;
-  bottom: 22px;
   display: flex;
   gap: 14px;
-  left: 24px;
-  position: absolute;
+  grid-row: 4;
+  padding: 16px 24px 22px;
   z-index: 5;
 }
 
@@ -1547,7 +1562,7 @@ textarea {
 
 .focus-secondary-controls select {
   appearance: none;
-  background: color-mix(in srgb, var(--canvas) 74%, transparent);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23f6f3ec' stroke-width='1.5'%3E%3Cpath d='m1 1 4 4 4-4'/%3E%3C/svg%3E") no-repeat right 11px center color-mix(in srgb, var(--canvas) 74%, transparent);
   border: 1px solid color-mix(in srgb, var(--ink) 24%, transparent);
   border-radius: var(--radius-control);
   color: var(--ink);
@@ -1566,13 +1581,10 @@ textarea {
   backdrop-filter: blur(18px);
   background: rgba(23, 27, 36, 0.76);
   border-top: 1px solid rgba(246, 243, 236, 0.16);
-  bottom: 0;
-  left: 0;
-  max-height: 32vh;
+  grid-row: 3;
+  max-height: 22vh;
   overflow: auto;
-  padding: 42px max(24px, calc((100vw - 760px) / 2)) 92px;
-  position: absolute;
-  right: 0;
+  padding: 18px 24px;
   z-index: 4;
 }
 
@@ -1771,13 +1783,12 @@ textarea {
 
   .focus-secondary-controls {
     align-items: flex-start;
-    bottom: 16px;
     flex-direction: column;
-    left: 16px;
+    padding: 16px;
   }
 
   .focus-transcript-sheet {
-    padding: 38px 20px 180px;
+    padding: 16px 20px;
   }
 }
 

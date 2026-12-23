@@ -412,7 +412,7 @@ describe("desktop app", () => {
     await screen.findByRole("heading", { name: "Sessions" });
     act(() => session.emitMemoryExtracted({ created: 1, activated: 1, pendingApproval: 0 }));
     await waitFor(() => expect(memoryExtractionAnnouncements()).toHaveLength(1));
-    expect(memoryExtractionAnnouncements()[0].textContent).toBe("1 memories saved");
+    expect(memoryExtractionAnnouncements()[0].textContent).toBe("1 memory saved");
 
     fireEvent.click(screen.getByRole("button", { name: "Memory review" }));
     await screen.findByRole("heading", { name: "Memory review" });
@@ -465,7 +465,7 @@ describe("desktop app", () => {
 
     await waitFor(() => expect(memoryExtractionAnnouncements()).toHaveLength(1));
     expect(memoryExtractionAnnouncements()[0].textContent)
-      .toBe("1 memories saved · 1 awaiting approval");
+      .toBe("1 memory saved · 1 awaiting approval");
     expect(screen.getByRole("dialog", { name: "Voice Focus" })).toBeTruthy();
   });
 

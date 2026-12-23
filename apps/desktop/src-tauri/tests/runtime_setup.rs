@@ -8,14 +8,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use conversation_desktop::runtime_setup::{
-    check_local_model_latency_at, check_local_model_latency_request, discover_local_models_at,
-    prepare_runtime_config_at, resolve_runtime_paths, LocalModelLatencyRequest,
-    LocalModelLatencyResponse, ManagedProviderLaunch, RuntimeSetupState,
+    self, check_local_model_latency_at, check_local_model_latency_request,
+    discover_local_models_at, prepare_runtime_config_at, resolve_runtime_paths,
+    LocalModelLatencyRequest, LocalModelLatencyResponse, ManagedProviderLaunch, RuntimeSetupState,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
+
+/// Compiles only while the page can name an endpoint and nothing to launch.
+#[allow(dead_code)]
+fn the_discovery_command_takes_only_an_endpoint(state: tauri::State<'_, RuntimeSetupState>) {
+    drop(runtime_setup::discover_local_models(String::new(), state));
+}
 
 #[tokio::test]
 async fn discovery_rejects_non_loopback_endpoints_without_contacting_them() {

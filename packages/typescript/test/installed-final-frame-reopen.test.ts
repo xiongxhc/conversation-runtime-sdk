@@ -2,24 +2,27 @@
 // must run against the packaged tarball and the packaged gateway, so this file only
 // installs that tarball into a fresh consumer directory outside the repository, runs
 // `scripts/installed-final-frame-reopen.mjs` there, and asserts the recorded wire and
-// reopen evidence. Set RUNTIME14_INSTALLED_ARTIFACTS to the artifacts directory that
-// holds `stage/conversation-runtime-0.1.0.tgz` and
-// `target/debug/conversation-runtime-gateway`.
+// reopen evidence. It packs the package `npm test` has just built and drives the gateway
+// `cargo test --workspace` has built. Set RUNTIME14_INSTALLED_ARTIFACTS to test other
+// artifacts instead; see `scripts/README.md`.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFile, mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
 // This file executes as `dist/test/…`, so the package root is two levels up.
-const DRIVER = fileURLToPath(new URL("../../scripts/installed-final-frame-reopen.mjs", import.meta.url));
+const PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
+const DRIVER = join(PACKAGE_ROOT, "scripts/installed-final-frame-reopen.mjs");
 const ENV_VAR = "RUNTIME14_INSTALLED_ARTIFACTS";
-const TARBALL = "stage/conversation-runtime-0.1.0.tgz";
+const { version } = JSON.parse(readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8")) as { version: string };
+const TARBALL = `conversation-runtime-${version}.tgz`;
 const GATEWAY = "target/debug/conversation-runtime-gateway";
 const SCENARIO_TIMEOUT_MS = 180_000;
 /** The server's own capture-finish budget. This proof never widens it. */
@@ -64,41 +67,55 @@ interface ScenarioResult {
   readonly lastFrameSpan: { readonly hostStartNs: string; readonly hostEndNs: string };
 }
 
-function artifacts(): { tarball: string; gateway: string } {
-  const root = process.env[ENV_VAR];
-  if (root === undefined || root.trim() === "") {
-    throw new Error(
-      `${ENV_VAR} is required: set it to the Runtime14 artifacts directory holding ${TARBALL} and ${GATEWAY}. This proof must run against the packaged tarball and the packaged gateway, so it cannot be skipped.`,
-    );
-  }
-  const tarball = join(root, TARBALL);
-  const gateway = join(root, GATEWAY);
-  for (const path of [tarball, gateway]) {
-    if (!existsSync(path)) throw new Error(`${ENV_VAR} does not contain ${path}`);
-  }
-  return { tarball, gateway };
+const temporaryDirectories: string[] = [];
+let consumer: Promise<{ directory: string; gateway: string }> | undefined;
+
+after(async () => {
+  await consumer?.catch(() => undefined);
+  await Promise.all(temporaryDirectories.map((path) => rm(path, { force: true, recursive: true })));
+});
+
+async function temporaryDirectory(prefix: string): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), prefix));
+  temporaryDirectories.push(directory);
+  return directory;
 }
 
-let consumer: Promise<string> | undefined;
+async function artifacts(): Promise<{ tarball: string; gateway: string }> {
+  const root = process.env[ENV_VAR] || undefined;
+  const gateway = join(root ?? REPO_ROOT, GATEWAY);
+  if (!existsSync(gateway)) {
+    throw new Error(`${gateway} is missing; run: cargo build --locked -p conversation-runtime-gateway`);
+  }
+  if (root !== undefined) {
+    const tarball = join(root, "stage", TARBALL);
+    if (!existsSync(tarball)) throw new Error(`${ENV_VAR} does not contain ${tarball}`);
+    return { tarball, gateway };
+  }
+  const directory = await temporaryDirectory("runtime14-pack-");
+  // Without its scripts, because a rebuild would replace the files the tests are running from.
+  await run("npm", ["pack", "--ignore-scripts", "--pack-destination", directory], { cwd: PACKAGE_ROOT });
+  return { tarball: join(directory, TARBALL), gateway };
+}
 
 /** One consumer directory outside the repository, with the exact tarball installed. */
-function installedConsumer(tarball: string): Promise<string> {
+function installedConsumer(): Promise<{ directory: string; gateway: string }> {
   consumer ??= (async () => {
-    const directory = await mkdtemp(join(tmpdir(), "runtime14-installed-reopen-"));
+    const { tarball, gateway } = await artifacts();
+    const directory = await temporaryDirectory("runtime14-installed-reopen-");
     await writeFile(
       join(directory, "package.json"),
       `${JSON.stringify({ name: "runtime14-installed-reopen-consumer", private: true, version: "0.0.0", type: "module" }, null, 2)}\n`,
     );
     await run("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts", tarball], { cwd: directory });
     await copyFile(DRIVER, join(directory, "driver.mjs"));
-    return directory;
+    return { directory, gateway };
   })();
   return consumer;
 }
 
 async function scenario(name: string): Promise<ScenarioResult> {
-  const { tarball, gateway } = artifacts();
-  const directory = await installedConsumer(tarball);
+  const { directory, gateway } = await installedConsumer();
   const runDir = join(directory, name);
   await mkdir(runDir, { recursive: true });
   const optionsPath = join(runDir, "options.json");
@@ -130,7 +147,8 @@ function assertInstalledShape(result: ScenarioResult): void {
   assert.equal(result.secondCleanup.status, "graceful");
   assert.equal(result.reopen.differsFromCaptureSession, true);
   assert.deepEqual(result.providerTraffic.providerRequests, [], "timed capture must not reach any provider endpoint");
-  assert.equal(result.providerTraffic.healthProbes, 2, "one readiness probe per gateway process");
+  // The gateway asks again when a readiness answer takes over a second.
+  assert.ok(result.providerTraffic.healthProbes >= 2, "each gateway process checks readiness");
 }
 
 /** The four captured frames survive to the reopened recording with exact sample ranges. */

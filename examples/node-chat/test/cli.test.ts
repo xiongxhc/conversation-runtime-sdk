@@ -77,6 +77,16 @@ test("streams UTF-8 deltas for two prompts through one persistent client", async
   assert.equal(fixture.diagnostics.text, "");
 });
 
+test("keeps piped input that ends before the gateway answers its status", { timeout: 60_000 }, async () => {
+  const transport = new ScriptedTransport("complete", 50);
+  const fixture = chatFixture(transport);
+  fixture.input.end("piped prompt\n");
+
+  assert.equal(await runChat(validArguments, fixture.io, fixture.dependencies), 0);
+  assert.deepEqual(transport.commands("start_turn").map((command) => command.transcript), ["piped prompt"]);
+  assert.equal(transport.closeCount, 1);
+});
+
 test("maps the first active SIGINT to exactly one interruption", async () => {
   const transport = new ScriptedTransport("cancel-on-interrupt");
   const fixture = chatFixture(transport);
@@ -173,7 +183,7 @@ test("treats SIGINT at the visible assistant prompt as an active-turn interrupti
 
   await withDeadline(
     transport.waitFor("interrupt_turn"),
-    250,
+    5_000,
     "assistant prompt SIGINT did not interrupt the active turn",
   );
   fixture.input.end();
@@ -195,7 +205,7 @@ test("closes a stalled active turn on EOF without sending an interruption", asyn
   fixture.input.end();
 
   assert.equal(
-    await withDeadline(running, 250, "active-turn EOF did not close the client"),
+    await withDeadline(running, 5_000, "active-turn EOF did not close the client"),
     0,
   );
   assert.equal(transport.closeCount, 1);
@@ -234,7 +244,7 @@ test("returns nonzero on gateway failure without exposing transcript or provider
   assert.doesNotMatch(fixture.diagnostics.text, /diagnostic secret|provider secret|fixture-model/);
 });
 
-test("streams completion through the compiled Rust gateway over framed pipes", { timeout: 10_000 }, async () => {
+test("streams completion through the compiled Rust gateway over framed pipes", { timeout: 60_000 }, async () => {
   await withGatewayFixture("complete", async (fixture) => {
     const transport = await StdioGatewayTransport.start({
       gatewayPath: fixture.gatewayPath,
@@ -270,7 +280,7 @@ test("streams completion through the compiled Rust gateway over framed pipes", {
   });
 });
 
-test("cancels independently through a second compiled Rust gateway process", { timeout: 10_000 }, async () => {
+test("cancels independently through a second compiled Rust gateway process", { timeout: 60_000 }, async () => {
   await withGatewayFixture("stall", async (fixture) => {
     const transport = await StdioGatewayTransport.start({
       gatewayPath: fixture.gatewayPath,
@@ -315,7 +325,7 @@ test("cancels independently through a second compiled Rust gateway process", { t
   });
 });
 
-test("active EOF closes a compiled Rust gateway with a stalled provider", { timeout: 10_000 }, async () => {
+test("active EOF closes a compiled Rust gateway with a stalled provider", { timeout: 60_000 }, async () => {
   await withGatewayFixture("stall", async (fixture) => {
     const input = new PassThrough();
     let resolvePrompt!: () => void;
@@ -333,14 +343,14 @@ test("active EOF closes a compiled Rust gateway with a stalled provider", { time
       ["--gateway", fixture.gatewayPath, "--config", fixture.configPath],
       { input, output, diagnostics, signals },
     );
-    await withDeadline(promptVisible, 2_000, "compiled gateway chat prompt was not ready");
+    await withDeadline(promptVisible, 30_000, "compiled gateway chat prompt was not ready");
     input.write("compiled gateway EOF turn\n");
     await fixture.waitForRequestStart();
 
     input.end();
 
     assert.equal(
-      await withDeadline(running, 2_000, "compiled gateway did not close after active EOF"),
+      await withDeadline(running, 30_000, "compiled gateway did not close after active EOF"),
       0,
     );
     await fixture.waitForConnectionClose();
@@ -414,12 +424,12 @@ async function withGatewayFixture(
       requestCount: () => requests,
       waitForConnectionClose: () => withDeadline(
         connectionClosed,
-        2_000,
+        30_000,
         "provider connection was not cancelled",
       ),
       waitForRequestStart: () => withDeadline(
         requestStarted,
-        2_000,
+        30_000,
         "provider request did not start",
       ),
     });
@@ -472,7 +482,7 @@ async function nextGatewayMessage(
 }
 
 async function nextRawMessage(messages: AsyncIterator<unknown>): Promise<unknown> {
-  const next = await withDeadline(messages.next(), 3_000, "gateway message timed out");
+  const next = await withDeadline(messages.next(), 30_000, "gateway message timed out");
   if (next.done) {
     throw new Error("gateway messages ended before the expected terminal event");
   }
@@ -545,7 +555,7 @@ class ScriptedTransport implements RuntimeTransport {
   readonly sentVersions: ClientProtocolVersion[] = [];
   closeCount = 0;
 
-  constructor(private readonly script: Script) {
+  constructor(private readonly script: Script, private readonly statusDelayMs = 0) {
     this.inbox.push({ type: "ready", protocol_version: 1, status: wireStatus() });
   }
 
@@ -554,6 +564,10 @@ class ScriptedTransport implements RuntimeTransport {
     this.sentVersions.push(version);
     for (const resolve of this.waiters.get(command.type)?.splice(0) ?? []) {
       resolve();
+    }
+    if (command.type === "status" && this.statusDelayMs > 0) {
+      setTimeout(() => this.respond(command), this.statusDelayMs);
+      return;
     }
     queueMicrotask(() => this.respond(command));
   }

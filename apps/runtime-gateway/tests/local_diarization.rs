@@ -43,6 +43,10 @@ const PLAINTEXT_MARKER: &[u8] = b"PLAINTEXT-MEETING-AUDIO-MARKER-32";
 /// A provider credential variable this test process owns, set before a sidecar is spawned.
 const SPAWN_CREDENTIAL_ENV: &str = "CONVERSATION_TEST_DIARIZATION_SPAWN_CREDENTIAL";
 
+/// Long enough for a loaded machine: macOS checks a newly written script on its first run, which
+/// alone can take seconds. The one test about the limit sets its own.
+const SIDECAR_LIMIT: Duration = Duration::from_secs(60);
+
 const THREE_SEGMENTS: &str = r#"{"type":"result","segments":[{"start_ms":0,"end_ms":1000,"speaker":"spk-1"},{"start_ms":1000,"end_ms":2000,"speaker":null},{"start_ms":2000,"end_ms":3000,"speaker":"spk-2"}],"warnings":[]}"#;
 
 #[tokio::test]
@@ -165,11 +169,12 @@ async fn the_sidecar_sees_neither_the_recording_key_nor_a_provider_credential() 
 #[tokio::test]
 async fn a_sidecar_that_never_answers_is_stopped_and_reaped_at_the_timeout() {
     let fixture = Fixture::new("CONVERSATION_TEST_LOCAL_DIARIZATION_TIMEOUT");
-    let sidecar = fixture.sidecar(Script::on_finish("sleep 60"));
+    let sidecar = fixture.sidecar(Script::on_finish("exec sleep 600"));
     let summary = fixture.record(1);
 
     let error = fixture
-        .reconcile(
+        .reconcile_within(
+            Duration::from_millis(600),
             &summary.recording_handle,
             &sidecar,
             CancellationToken::new(),
@@ -345,11 +350,15 @@ async fn no_plaintext_audio_reaches_disk_on_success_failure_or_cancellation() {
         .await
         .is_err());
 
-    let cancelling = fixture.sidecar(Script::on_finish("sleep 60"));
+    let cancelling = fixture.sidecar(Script::on_finish("exec sleep 600"));
     let cancellation = CancellationToken::new();
     let token = cancellation.clone();
+    let log_path = cancelling.log_path.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        // Cancel only once the sidecar holds all of the audio.
+        while !std::fs::read_to_string(&log_path).is_ok_and(|log| log.contains("finish")) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         token.cancel();
     });
     assert!(fixture
@@ -888,6 +897,18 @@ impl Fixture {
         cancellation: CancellationToken,
     ) -> Result<conversation_model_adapters::DiarizationResult, conversation_protocol::RuntimeError>
     {
+        self.reconcile_within(SIDECAR_LIMIT, handle, sidecar, cancellation)
+            .await
+    }
+
+    async fn reconcile_within(
+        &self,
+        request_timeout: Duration,
+        handle: &str,
+        sidecar: &FakeSidecar,
+        cancellation: CancellationToken,
+    ) -> Result<conversation_model_adapters::DiarizationResult, conversation_protocol::RuntimeError>
+    {
         let config = SpeechbrainDiarizationConfig::new(
             &sidecar.executable,
             "speechbrain/spkrec-ecapa-voxceleb",
@@ -895,9 +916,9 @@ impl Fixture {
             12,
         )
         .unwrap()
-        .with_startup_timeout(Duration::from_secs(5))
+        .with_startup_timeout(SIDECAR_LIMIT)
         .unwrap()
-        .with_request_timeout(Duration::from_millis(600))
+        .with_request_timeout(request_timeout)
         .unwrap();
         let diarizer: Arc<dyn TranscriptionDiarizer> =
             Arc::new(SpeechbrainTranscriptionDiarizer::new(config));

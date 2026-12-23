@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CommandRejectedError } from "@conversation/runtime/browser";
+import { CommandRejectedError, MAX_CONVERSATION_MESSAGE_BYTES } from "@conversation/runtime/browser";
 
 import type { DesktopSession } from "../App.js";
 import type {
@@ -64,6 +64,8 @@ type ContinuationSelection =
   | { preview?: never; error: string };
 
 const memoryExtractedNoticeTimeoutMs = 6_000;
+/** The native history store refuses a conversation with more turns than this. */
+const storedTurnLimit = 512;
 const continuationExchangeLimit = 16;
 const continuationByteLimit = 32_768;
 const continuationMessageByteLimit = 16_384;
@@ -77,6 +79,7 @@ export function Workspace({
 }: WorkspaceProps) {
   const [sessionState, setSessionState] = useState<ConversationSessionState>(session.state);
   const [message, setMessage] = useState("");
+  const [sendNotice, setSendNotice] = useState<string>();
   const [preferences, setPreferences] = useState(initialPreferences);
   const preferencesRef = useRef(initialPreferences);
   const personaApplicationGeneration = useRef(0);
@@ -110,6 +113,7 @@ export function Workspace({
   const lastPersistedState = useRef("");
   const latestSessionState = useRef(session.state);
   const historyWrite = useRef(Promise.resolve());
+  const lastSaved = useRef<{ id: string; revision: HistoryRevision } | undefined>(undefined);
   const focusReturn = useRef<HTMLButtonElement>(null);
   const restoreFocusOnWorkspace = useRef(false);
   const voiceControlOperation = useRef(0);
@@ -381,7 +385,11 @@ export function Workspace({
   };
 
   const persistConversation = (state: ConversationSessionState) => {
-    const turns = state.turns.slice(historyTurnOffset.current);
+    const existing = currentConversation.current;
+    const carriedTurns = existing?.turns.filter((turn) => turn.origin === "continued_context") ?? [];
+    const capacity = storedTurnLimit - carriedTurns.length;
+    const unstored = state.turns.slice(historyTurnOffset.current);
+    const turns = unstored.slice(0, capacity);
     const lastTurn = turns.at(-1);
     if (!lastTurn) return;
     const persistenceState = `${historyTurnOffset.current}:${state.turns.length}:${lastTurn.state}:${state.phase}`;
@@ -389,8 +397,6 @@ export function Workspace({
     lastPersistedState.current = persistenceState;
 
     const now = Date.now();
-    const existing = currentConversation.current;
-    const carriedTurns = existing?.turns.filter((turn) => turn.origin === "continued_context") ?? [];
     const conversation: ActiveConversation = {
       id: existing?.id ?? createConversationId(now),
       title: existing?.title ?? conversationTitle(turns[0].transcript),
@@ -417,10 +423,13 @@ export function Workspace({
       const active = currentConversation.current;
       const expectedRevision = active?.id === conversation.id
         ? active.revision
-        : conversation.revision;
+        : lastSaved.current?.id === conversation.id
+          ? lastSaved.current.revision
+          : conversation.revision;
       const { revision: _revision, ...write } = conversation;
       const result = await historyStore.save(write, expectedRevision);
       const saved: ConversationHistory = { ...write, revision: result.revision };
+      lastSaved.current = { id: conversation.id, revision: result.revision };
       if (currentConversation.current?.id === conversation.id) {
         currentConversation.current = {
           ...currentConversation.current,
@@ -434,6 +443,11 @@ export function Workspace({
     }).catch(() => {
       setHistoryError("This conversation could not be saved to local history.");
     });
+    if (unstored.length > capacity) {
+      historyTurnOffset.current += capacity;
+      currentConversation.current = undefined;
+      persistConversation(state);
+    }
   };
 
   const showHistory = async () => {
@@ -743,8 +757,20 @@ export function Workspace({
         turnCount: sessionState.turns.length,
       };
     }
-    void Promise.resolve(session.send(transcript)).catch(() => undefined);
+    setSendNotice(undefined);
+    void Promise.resolve(session.send(transcript)).catch(() => {
+      typedResume.current = undefined;
+      setMessage((current) => current === "" ? message : current);
+      setSendNotice(utf8Bytes(transcript) > MAX_CONVERSATION_MESSAGE_BYTES
+        ? "This message is too long to send. Shorten it and try again."
+        : "The message was not sent. Try again.");
+    });
     setMessage("");
+  };
+
+  const changeMessage = (value: string) => {
+    setSendNotice(undefined);
+    setMessage(value);
   };
 
   const focusComposer = () => {
@@ -793,7 +819,8 @@ export function Workspace({
     setOperationError(undefined);
     try {
       await session.interrupt();
-    } catch {
+    } catch (error) {
+      if (error instanceof CommandRejectedError || !latestSessionState.current.activeTurn) return;
       setOperationError(
         "Could not stop the response. The runtime may be disconnected. Reconnect before sending another message.",
       );
@@ -814,8 +841,9 @@ export function Workspace({
         : "Review the preserved setup paths, then reconnect the local runtime.",
     );
   };
-  const returnToSetup = () => {
+  const returnToSetup = async () => {
     if (historyReconciliationPendingRef.current) return;
+    await session.close().catch(() => undefined);
     onClosed(operationError ?? "Runtime disconnected");
   };
   const memoryExtractionAnnouncement = memoryExtractedNotice ? (
@@ -988,7 +1016,7 @@ export function Workspace({
       }
       : {
         reconnect: { enabled: true, onInvoke: () => void reconnect() },
-        returnToSetup: { enabled: true, onInvoke: returnToSetup },
+        returnToSetup: { enabled: true, onInvoke: () => void returnToSetup() },
       },
   };
   const operationFailure = runtimeNeedsAttention ? failedConversationOperation : undefined;
@@ -1099,8 +1127,9 @@ export function Workspace({
                 && sessionState.voice.capture === "paused"
                 && pausedForComposerSession.current === sessionState.voice.sessionId,
             }}
+            notices={{ status: sendNotice }}
             onComposerBlur={blurComposer}
-            onComposerChange={setMessage}
+            onComposerChange={changeMessage}
             onComposerFocus={focusComposer}
             onSend={submit}
             onStop={() => void stop()}
@@ -1118,8 +1147,9 @@ export function Workspace({
                 && sessionState.voice.capture === "paused"
                 && pausedForComposerSession.current === sessionState.voice.sessionId,
             }}
+            notices={{ status: sendNotice }}
             onComposerBlur={blurComposer}
-            onComposerChange={setMessage}
+            onComposerChange={changeMessage}
             onComposerFocus={focusComposer}
             onSend={submit}
             onStop={() => void stop()}
@@ -1652,7 +1682,9 @@ function continuationReason(
   if (continuationPending || state.continuation.inProgress) {
     return "A Session continuation is already in progress.";
   }
-  if (state.voice.session !== "idle" || state.voice.capture !== "stopped") {
+  const voiceSettled = state.voice.session === "idle"
+    || (state.voice.session === "error" && state.voice.sessionId === undefined);
+  if (!voiceSettled || state.voice.capture !== "stopped") {
     return "End or resolve Voice before continuing a Session.";
   }
   if (state.phase === "streaming") {

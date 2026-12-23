@@ -53,15 +53,25 @@ export interface DesktopSession {
 }
 
 export interface AppProps {
-  connectSession?: (paths: RuntimePaths) => Promise<DesktopSession>;
+  connectSession?: (paths: RuntimePaths, signal: AbortSignal) => Promise<DesktopSession>;
   historyStore?: ConversationHistoryStore;
   setupClient?: RuntimeSetupClient;
   storage?: StorageLike;
 }
 
-const defaultConnectSession = async (paths: RuntimePaths): Promise<DesktopSession> => {
+const defaultConnectSession = async (
+  paths: RuntimePaths,
+  signal: AbortSignal,
+): Promise<DesktopSession> => {
   const transport = await TauriGatewayTransport.start(paths);
-  return ConversationSession.connect(transport);
+  const cancel = () => void transport.close().catch(() => undefined);
+  signal.addEventListener("abort", cancel, { once: true });
+  if (signal.aborted) cancel();
+  try {
+    return await ConversationSession.connect(transport);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
 };
 
 export function App({
@@ -76,9 +86,12 @@ export function App({
   const [preferences] = useState(() => loadPreferences(storage));
   const [setupPaths, setSetupPaths] = useState(() => loadSetupPaths(storage));
   const latestConnectionRequest = useRef(0);
+  const connectionAbort = useRef<AbortController | undefined>(undefined);
 
   const connect = async (paths: RuntimePaths) => {
     const requestId = ++latestConnectionRequest.current;
+    const abort = new AbortController();
+    connectionAbort.current = abort;
     setConnecting(true);
     setSetupError(undefined);
     try {
@@ -86,8 +99,8 @@ export function App({
       if (requestId === latestConnectionRequest.current) {
         setSetupPaths(paths);
       }
-      const connectedSession = await connectSession(paths);
-      if (requestId !== latestConnectionRequest.current) {
+      const connectedSession = await connectSession(paths, abort.signal);
+      if (requestId !== latestConnectionRequest.current || abort.signal.aborted) {
         await connectedSession.close().catch(() => undefined);
         return;
       }
@@ -97,7 +110,7 @@ export function App({
       }
       setSession(connectedSession);
     } catch (error) {
-      if (requestId !== latestConnectionRequest.current) return;
+      if (requestId !== latestConnectionRequest.current || abort.signal.aborted) return;
       setSetupError(setupGuidance(error));
     } finally {
       if (requestId === latestConnectionRequest.current) {
@@ -112,6 +125,7 @@ export function App({
         connecting={connecting}
         error={setupError}
         initialPaths={setupPaths}
+        onCancelConnect={() => connectionAbort.current?.abort()}
         onConnect={connect}
         setupClient={setupClient}
       />

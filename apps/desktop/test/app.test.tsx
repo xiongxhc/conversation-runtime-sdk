@@ -1434,11 +1434,12 @@ describe("desktop app", () => {
       reason: "Wait for the current response before continuing a Session.",
     },
     {
-      label: "Voice enters an error without a session ID",
+      label: "Voice reports an error while its session is live",
       state: continuationReadyState({
         voice: {
           availability: "configured",
           session: "error",
+          sessionId: 4n,
           capture: "stopped",
           visual: "error",
           partialTranscript: "",
@@ -2101,7 +2102,7 @@ describe("desktop app", () => {
 
       fireEvent.click(within(recovery).getByRole("button", { name: resumedAction }));
       expect(await screen.findByRole("button", { name: "Connect local runtime" })).toBeTruthy();
-      expect(session.close).toHaveBeenCalledTimes(resumedAction === "Reconnect local runtime" ? 1 : 0);
+      expect(session.close).toHaveBeenCalledOnce();
     },
   );
 
@@ -2314,6 +2315,136 @@ describe("desktop app", () => {
     expect((await screen.findByRole("alert")).textContent).toContain(
       "Could not stop the response. The runtime may be disconnected. Reconnect before sending another message.",
     );
+  });
+
+  it.each([
+    ["the runtime refuses it", streamingReply(), commandRejection()],
+    ["the turn has just ended", localState(), new Error("no active turn to interrupt")],
+  ])("keeps a healthy runtime usable when Stop is late: %s", async (_name, stateAtRejection, rejection) => {
+    const session = new FakeSession(streamingReply());
+    session.interrupt.mockImplementationOnce(async () => {
+      session.emit(stateAtRejection);
+      throw rejection;
+    });
+    render(<App connectSession={vi.fn(async () => session)} storage={memoryStorage()} />);
+    connectWithAbsolutePaths();
+    await screen.findByText("Working");
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Stop" })));
+
+    expect(session.interrupt).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Needs attention")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("closes the runtime before returning to setup", async () => {
+    const session = new FakeSession(streamingReply());
+    session.interrupt.mockRejectedValueOnce(new Error("native stop detail"));
+    render(<App connectSession={vi.fn(async () => session)} storage={memoryStorage()} />);
+    connectWithAbsolutePaths();
+    await screen.findByText("Working");
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Return to setup" }));
+
+    expect(await screen.findByRole("button", { name: "Connect local runtime" })).toBeTruthy();
+    expect(session.close).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["x".repeat(16_385), "This message is too long to send. Shorten it and try again."],
+    ["short", "The message was not sent. Try again."],
+  ])("keeps an unsent message and says why", async (text, notice) => {
+    const session = new FakeSession(localState());
+    session.send.mockRejectedValueOnce(new Error("refused"));
+    render(<App connectSession={vi.fn(async () => session)} storage={memoryStorage()} />);
+    connectWithAbsolutePaths();
+    const composer = await screen.findByLabelText<HTMLTextAreaElement>("Message");
+    await waitFor(() => expect(screen.queryByText(/Wait for Session recovery/)).toBeNull());
+    fireEvent.change(composer, { target: { value: text } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByText(notice)).toBeTruthy();
+    expect(composer.value).toBe(text);
+    expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", false);
+
+    fireEvent.change(composer, { target: { value: "shorter" } });
+    expect(screen.queryByText(notice)).toBeNull();
+  });
+
+  it("rolls a long session into another stored conversation at the store's turn limit", async () => {
+    const historyStore = new FakeHistoryStore();
+    const session = new FakeSession(localState());
+    render(
+      <App connectSession={vi.fn(async () => session)} historyStore={historyStore} storage={memoryStorage()} />,
+    );
+    connectWithAbsolutePaths();
+    await screen.findByLabelText("Message");
+    const turns = Array.from({ length: 513 }, (_, index) =>
+      conversationTurn(BigInt(index + 1), `Question ${index + 1}`, "Answer", "completed"));
+
+    const pendingSave = historyStore.pauseNextSave();
+    act(() => session.emit(localState({ turns: turns.slice(0, 512) })));
+    act(() => session.emit(localState({ turns })));
+    await act(async () => pendingSave.resolve());
+
+    await waitFor(() => expect(historyStore.saved.at(-1)?.turns.at(-1)?.transcript).toBe("Question 513"));
+    const [first, second] = [historyStore.saved[0]!, historyStore.saved.at(-1)!];
+    expect(second.id).not.toBe(first.id);
+    expect(first.turns).toHaveLength(512);
+    expect(second.turns).toHaveLength(1);
+
+    act(() => session.emit(localState({
+      turns: [...turns, conversationTurn(514n, "Question 514", "Answer", "completed")],
+    })));
+    await waitFor(() => expect(historyStore.saved.at(-1)?.turns).toHaveLength(2));
+    expect(historyStore.saved.at(-1)?.id).toBe(second.id);
+    fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
+    expect(screen.queryByText("This conversation could not be saved to local history.")).toBeNull();
+  });
+
+  it("cancels a connection whose runtime never becomes ready", async () => {
+    const session = new FakeSession(localState());
+    const connect = vi.fn()
+      .mockImplementationOnce((_paths: unknown, signal: AbortSignal) => new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("runtime transport ended")));
+      }))
+      .mockResolvedValueOnce(session);
+    render(<App connectSession={connect} storage={memoryStorage()} />);
+    connectWithAbsolutePaths();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel connection" }));
+
+    expect(await screen.findByRole("button", { name: "Connect local runtime" })).toHaveProperty("disabled", false);
+    expect(screen.queryByRole("alert")).toBeNull();
+    connectWithAbsolutePaths();
+    expect(await screen.findByLabelText("Message")).toBeTruthy();
+  });
+
+  it("offers continuation after voice failed to start", async () => {
+    const session = new FakeSession(continuationReadyState({
+      voice: {
+        availability: "configured",
+        session: "error",
+        capture: "stopped",
+        visual: "error",
+        partialTranscript: "",
+      },
+    }));
+    render(
+      <App
+        connectSession={vi.fn(async () => session)}
+        historyStore={new FakeHistoryStore([storedConversation()])}
+        storage={memoryStorage()}
+      />,
+    );
+    connectWithAbsolutePaths();
+    await screen.findByLabelText("Message");
+    fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Open/ }));
+
+    expect(await screen.findByRole("button", { name: "Continue as new conversation" }))
+      .toHaveProperty("disabled", false);
   });
 
   it("catches Close rejection and allows an explicit return to setup", async () => {
@@ -2587,6 +2718,11 @@ class FakeSession implements DesktopSession {
   }
 }
 
+function streamingReply(): ConversationSessionState {
+  const turn = conversationTurn(1n, "Continue", "Working", "streaming");
+  return localState({ phase: "streaming", turns: [turn], activeTurn: turn });
+}
+
 function memoryState(
   overrides: Partial<ConversationSessionState> = {},
 ): ConversationSessionState {
@@ -2743,6 +2879,7 @@ class FakeHistoryStore implements ConversationHistoryStore {
     const pendingSave = this.nextSave;
     this.nextSave = undefined;
     await pendingSave?.promise;
+    if (write.turns.length > 512) throw new Error("conversation history turn count is invalid");
     const existing = this.conversations.get(write.id);
     if (existing && existing.revision !== expectedRevision) {
       throw new Error("conversation history revision conflict");

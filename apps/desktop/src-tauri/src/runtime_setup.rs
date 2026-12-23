@@ -164,10 +164,9 @@ pub async fn runtime_setup_defaults(app: AppHandle) -> Result<RuntimeSetupDefaul
 #[tauri::command]
 pub async fn discover_local_models(
     endpoint: String,
-    managed_provider: Option<ManagedProviderLaunch>,
     state: State<'_, RuntimeSetupState>,
 ) -> Result<Vec<String>, String> {
-    discover_local_models_at(&endpoint, managed_provider, &state)
+    discover_local_models_at(&endpoint, None, &state)
         .await
         .map_err(|error| error.to_string())
 }

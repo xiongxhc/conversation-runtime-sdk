@@ -2671,3 +2671,66 @@ test("only one early voice_session_started is held for a pending timed start; an
     await client.close();
   }
 });
+
+test("refuses strings the gateway cannot decode and stays connected", async () => {
+  const { client, transport } = await connectedV3Client();
+  const cut = "meeting \ud83d";
+  const processing = {
+    sessionId: 1n,
+    instructions: "Summarise.",
+    input: "Notes.",
+    outputSchema: { type: "object" },
+    maxOutputBytes: 1024,
+  };
+  const refused: Array<[string, () => Promise<unknown>]> = [
+    ["blank input", () => client.processText({ ...processing, input: "  \n" })],
+    ["blank instructions", () => client.processText({ ...processing, instructions: "\u0085\t" })],
+    ["cut input", () => client.processText({ ...processing, input: cut })],
+    ["cut schema value", () => client.processText({ ...processing, outputSchema: { type: "string", enum: [cut] } })],
+    ["cut schema key", () => client.processText({ ...processing, outputSchema: { properties: { [cut]: {} } } })],
+    ["cut transcript", async () => client.startTurn(cut)],
+    ["cut skip reason", () => client.skipVoiceResponse({ sessionId: 1n, segmentId: "1", reason: cut })],
+    ["cut context", () => client.authorizeVoiceResponse({
+      sessionId: 1n,
+      segmentId: "1",
+      contextExchanges: [{ user: "hello", assistant: cut }],
+    })],
+    ["blank context", () => client.authorizeVoiceResponse({
+      sessionId: 1n,
+      segmentId: "1",
+      contextExchanges: [{ user: "\u0085", assistant: "hello" }],
+    })],
+    ["zero turn", () => client.interrupt(0n)],
+    ["unknown profile", () => client.startVoiceSession({ profile: "nearby" as never })],
+  ];
+  for (const [name, call] of refused) {
+    const attempt = call();
+    void attempt.catch(() => undefined);
+    assert.equal(transport.sent.length, 0, name);
+    await assert.rejects(attempt, ProtocolError, name);
+  }
+
+  const pending = client.status();
+  const statusCommand = command(transport, "status");
+  transport.push(acceptedForVersion(statusCommand.requestId, 3));
+  transport.push({ ...(readyV3() as object), type: "status", request_id: statusCommand.requestId });
+  await pending;
+  await client.close();
+
+  const seeded = await connectedV2Client();
+  await assert.rejects(
+    seeded.client.seedConversationContext([{ user: cut, assistant: "hello" }], "continue-1"),
+    ProtocolError,
+  );
+  assert.equal(seeded.transport.sent.length, 0);
+  await seeded.client.close();
+});
+
+test("refuses voice options on a version one runtime without failing the client", async () => {
+  const { client, transport } = await connectedClient();
+  const attempt = client.startVoiceSession({ profile: "offline" });
+  void attempt.catch(() => undefined);
+  assert.equal(transport.sent.length, 0);
+  await assert.rejects(attempt, /protocol version 3/);
+  await client.close();
+});

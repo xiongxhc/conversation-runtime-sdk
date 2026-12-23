@@ -54,7 +54,7 @@ export class TauriRuntimeSetupClient implements RuntimeSetupClient {
   ) {}
 
   discoverModels(endpoint: string): Promise<string[]> {
-    return this.call("discover_local_models", { endpoint, managedProvider: null });
+    return this.call("discover_local_models", { endpoint });
   }
 
   async checkLatency(endpoint: string, model: string): Promise<LocalModelLatency> {

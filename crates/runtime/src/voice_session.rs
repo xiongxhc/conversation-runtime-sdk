@@ -2245,6 +2245,10 @@ impl VoiceLoop {
     }
 
     async fn publish_reliable(&mut self, event: VoiceSessionEvent) -> bool {
+        if let VoiceSessionEvent::TranscriptFinal { segment_id, .. } = &event {
+            // A partial still held back is older wording than this final.
+            self.partials.retain(|held, _| held > segment_id);
+        }
         if !self.reliable_events.is_empty() {
             if self.reliable_events.len() >= MAX_PENDING_RELIABLE_EVENTS {
                 let oldest = self
@@ -4373,6 +4377,41 @@ mod tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_held_back_partial_never_follows_its_final() {
+        let (mut loop_, mut events, _) =
+            responding_loop_with_playback(Arc::new(MockContinuousAudioOutput::new())).await;
+        fill_events_leaving(&loop_, RELIABLE_EVENT_RESERVE);
+        assert!(loop_.publish_partial(1, "book the".to_owned()));
+        assert!(loop_.publish_partial(2, "for".to_owned()));
+        loop_
+            .admit_finalized_utterance(FinalizedUtterance::new(1, "book the table").unwrap())
+            .await
+            .unwrap();
+
+        let mut wording = Vec::new();
+        loop {
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    VoiceSessionEvent::TranscriptPartial { segment_id, .. } => {
+                        wording.push((segment_id, "partial"));
+                    }
+                    VoiceSessionEvent::TranscriptFinal { segment_id, .. } => {
+                        wording.push((segment_id, "final"));
+                    }
+                    _ => {}
+                }
+            }
+            if loop_.reliable_events.is_empty() && loop_.partials.is_empty() {
+                break;
+            }
+            assert!(loop_.flush_pending_events());
+        }
+
+        assert_eq!(wording, [(9, "final"), (1, "final"), (2, "partial")]);
+        loop_.cleanup_active_turn().await.unwrap();
     }
 
     #[tokio::test]

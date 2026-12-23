@@ -1055,3 +1055,34 @@ fn a_claim_to_the_name_of_a_mature_person_with_no_voice_reaches_none_of_their_me
         PersonMaturity::Mature
     );
 }
+
+#[test]
+fn a_claim_whose_voice_cannot_be_stored_leaves_no_person_behind() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session(2);
+    // Another process, holding another key, stores the first voice signature: this session's
+    // key can no longer store one.
+    fixture
+        .store
+        .add_signature(
+            &SignatureKey::from_hex(&"22".repeat(32)).unwrap(),
+            PersonId::OWNER,
+            VoiceSignatureDraft::new(
+                fixture.model.clone(),
+                SignatureRole::Anchor,
+                CHRIS.to_vec(),
+                1_000,
+                at(),
+                SignatureSource::Conversation(SessionId::new(1)),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+    session
+        .observe(turn("I'm Jack", Some("Jack"), Some(&JACK), 2_000))
+        .unwrap_err();
+
+    assert_eq!(fixture.store.people().unwrap().len(), 1);
+    assert!(fixture.named("jack").is_empty());
+}

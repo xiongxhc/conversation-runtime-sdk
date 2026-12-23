@@ -255,6 +255,7 @@ impl PeopleStore for SqliteMemoryStore {
                 }
                 insert_person(&transaction, person)?
             }
+            EnrolmentSubject::NewNamesake(person) => insert_person(&transaction, person)?,
             EnrolmentSubject::Existing {
                 person,
                 expected_signatures,

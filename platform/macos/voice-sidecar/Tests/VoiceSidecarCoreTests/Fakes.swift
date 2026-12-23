@@ -385,7 +385,8 @@ actor RecordingRecognitionService: SidecarRecognitionService {
     }
 }
 
-/// Suspends at one chosen step until released.
+/// Suspends at one chosen step until released. As both backends do, it
+/// refuses to prepare again until it has been stopped.
 actor SuspendingRecognitionService: SidecarRecognitionService {
     enum Step: Sendable {
         case prepare
@@ -394,10 +395,11 @@ actor SuspendingRecognitionService: SidecarRecognitionService {
 
     private(set) var startCount = 0
     private(set) var stopCount = 0
+    private var isPrepared = false
     private var suspendedStep: Step?
     private var isSuspended = false
     private var suspensionWaiters: [CheckedContinuation<Void, Never>] = []
-    private var continuation: CheckedContinuation<Void, Never>?
+    private var continuations: [CheckedContinuation<Void, Never>] = []
 
     func suspend(at step: Step) {
         suspendedStep = step
@@ -415,12 +417,19 @@ actor SuspendingRecognitionService: SidecarRecognitionService {
     func release() {
         suspendedStep = nil
         isSuspended = false
-        continuation?.resume()
-        continuation = nil
+        let suspended = continuations
+        continuations.removeAll()
+        for continuation in suspended {
+            continuation.resume()
+        }
     }
 
     func prepare(configuration _: SidecarConfiguration) async throws {
+        guard !isPrepared else {
+            throw SidecarServiceFailure(stage: .speechRecognizer, code: .invalidState)
+        }
         await suspendIfAsked(at: .prepare)
+        isPrepared = true
     }
 
     func start(configuration _: SidecarConfiguration) async throws {
@@ -430,6 +439,7 @@ actor SuspendingRecognitionService: SidecarRecognitionService {
     func stop() async {
         stopCount += 1
         await suspendIfAsked(at: .stop)
+        isPrepared = false
     }
 
     private func suspendIfAsked(at step: Step) async {
@@ -443,7 +453,7 @@ actor SuspendingRecognitionService: SidecarRecognitionService {
             waiter.resume()
         }
         await withCheckedContinuation { continuation in
-            self.continuation = continuation
+            continuations.append(continuation)
         }
     }
 }

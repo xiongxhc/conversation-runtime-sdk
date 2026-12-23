@@ -221,6 +221,8 @@ public actor SidecarSession {
     private var lastVoiceActivityMilliseconds: UInt64 = 0
     private var deferredMedia: [ChildFrame] = []
     private var stablePhaseWaiters: [CheckedContinuation<Void, Never>] = []
+    private var isRecoveringRecognition = false
+    private var recoveryWaiters: [CheckedContinuation<Void, Never>] = []
     /// The version of the session's `StartSession`; every frame sent and
     /// received after it carries this version.
     private var protocolVersion: UInt16?
@@ -429,6 +431,15 @@ public actor SidecarSession {
         else {
             throw SidecarSessionError.invalidState
         }
+        isRecoveringRecognition = true
+        defer {
+            isRecoveringRecognition = false
+            let waiters = recoveryWaiters
+            recoveryWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume()
+            }
+        }
         recognitionState = .stopped
         await recognitionService.stop()
         // A flush that lands during the restart gives capture back when it
@@ -446,6 +457,8 @@ public actor SidecarSession {
         try await recognitionService.prepare(configuration: configuration)
         await awaitStablePhase()
         guard phase == .capturing else {
+            // A backend left prepared refuses the prepare of a resume.
+            await recognitionService.stop()
             return
         }
         recognitionState = .prepared
@@ -840,6 +853,12 @@ public actor SidecarSession {
             }
             phase = .resuming
             recognitionState = .prepareAttempted
+            // A recovery that the pause overtook still holds the recognizer.
+            while isRecoveringRecognition {
+                await withCheckedContinuation { continuation in
+                    recoveryWaiters.append(continuation)
+                }
+            }
             try await recognitionService.prepare(configuration: configuration)
             recognitionState = .prepared
             try await audioService.resumeCapture()

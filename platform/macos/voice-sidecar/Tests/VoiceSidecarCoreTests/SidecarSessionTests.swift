@@ -2541,3 +2541,52 @@ func aRecognitionFailureAroundAFlushStillRestartsRecognition(
             )
     )
 }
+
+@Test(arguments: [true, false])
+func capturePausedDuringARecognitionReloadCanResume(
+    resumesBeforeTheReloadEnds: Bool
+) async throws {
+    let (session, recognition, events) = try await sessionWithSuspendingRecognition()
+    await recognition.suspend(at: .prepare)
+    let recovery = Task {
+        try await session.recoverFromRecognitionFailure(
+            recognitionFailed,
+            fallbackSessionID: 7
+        )
+    }
+    await recognition.waitUntilSuspended()
+    try await session.handleControl(
+        ChildFrame(control: .pauseCapture(sessionID: 7, operationID: 2))
+    )
+
+    let resume = {
+        Task {
+            try await session.handleControl(
+                ChildFrame(control: .resumeCapture(sessionID: 7, operationID: 3))
+            )
+        }
+    }
+    let resuming: Task<Void, Error>
+    if resumesBeforeTheReloadEnds {
+        resuming = resume()
+        // Long enough for the resume to reach the reload it has to wait out.
+        try await Task.sleep(for: .milliseconds(20))
+        await recognition.release()
+        try await recovery.value
+    } else {
+        await recognition.release()
+        try await recovery.value
+        resuming = resume()
+    }
+    try await resuming.value
+
+    #expect(await !hasFailure(events))
+    #expect(
+        await events.frames.last
+            == ChildFrame(control: .captureResumed(sessionID: 7, operationID: 3))
+    )
+    #expect(await recognition.startCount == 2)
+    // The failed recognizer, the pause, and the reload the pause overtook;
+    // nothing stops the resumed one.
+    #expect(await recognition.stopCount == 3)
+}

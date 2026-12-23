@@ -535,6 +535,29 @@ and [implementation plan](docs/superpowers/plans/2026-09-01-r6-ui-ux-foundation.
 
 Each platform receives its own measured hardware profile and end-to-end exit criteria. Cross-platform support is not declared from successful compilation alone.
 
+## R9 — Browser Call Server
+
+**Outcome:** A person talks to a web product's own agent from its page, on this runtime.
+
+### Source Status
+
+Version 1 is implemented: `conversation-call-server`, the `@conversation/runtime/call` browser
+client, and a runnable example. The product's backend creates each call, the product keeps identity,
+permissions, history and memory, and the server stores nothing. Scripted services cover turns,
+interruption, isolation between calls and every way a call can end; one call has run in a real browser
+with a synthetic microphone and local models. See [the contract](docs/browser-call-server.md) and
+[the design](docs/superpowers/specs/2026-12-23-browser-call-server-design.md).
+
+### Remaining Deliverables
+
+- The human checks in section 12 of [the human checklist](docs/HUMAN-CHECKLIST.md).
+- Measured time to first sound, and measured capacity, with the services of a real deployment.
+
+### Not in this release
+
+Phone apps, telephone numbers, resuming a dropped call, recording, and tools or confirmations by
+voice.
+
 ## Explicitly Deferred
 
 - Cloud synchronization

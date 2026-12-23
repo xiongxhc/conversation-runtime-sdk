@@ -154,6 +154,15 @@ async fn a_failed_recognition_and_a_broken_agent_stream_cost_one_turn_each() {
 }
 
 #[tokio::test]
+async fn a_sentence_that_takes_long_to_make_is_still_spoken() {
+    let world = World::start().await;
+    let mut browser = world.call("ana").await;
+    let answer = browser.ask("this slowly").await;
+    assert_eq!(answer.outcome, "completed");
+    assert!(answer.audio_bytes > 0);
+}
+
+#[tokio::test]
 async fn a_confirmation_request_reaches_the_page_and_is_announced() {
     let world = World::start().await;
     let mut browser = world.call("ana").await;

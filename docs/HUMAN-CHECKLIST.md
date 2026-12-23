@@ -443,3 +443,24 @@ as a `started` line; a turn shows in the app. One turn can hold several segments
 
 Write down the device used for input and the device used for output, the backend and the
 `speech_start_ms` for each session, and whether each condition held.
+
+## 12. A call from a browser
+
+`conversation-call-server` has been tested with scripted services, and once in Chrome with a
+synthetic microphone and local models. Echo, how an interruption feels, and other browsers need a
+person. Set it up with [`examples/browser-call`](../examples/browser-call/README.md).
+
+Run each step in Chrome, Safari and Firefox:
+
+1. On the laptop's own microphone and speakers at normal volume, ask a question with a long answer
+   and stay silent. The answer must play to its end without the page showing `hearing`.
+2. Speak over an answer. The sound must stop, and what you said must be answered.
+3. Speak a sentence with a pause of about half a second in it. It must become one turn.
+4. Mute during an answer and talk. Nothing you say may appear. Unmute and ask again.
+5. Repeat steps 1 and 2 on a wireless headset.
+6. Switch to another tab during an answer. The answer must go on, and the page must hear you.
+7. Refuse the microphone. The page must say so, and a second try must ask again.
+
+Write down the browser and version, the devices, and for each step whether it held. For step 2 also
+write down about how long the sound went on after you began to speak. Measure the time from the end
+of a question to the first sound ten times, with the services you will deploy.

@@ -16,6 +16,9 @@ use serde::Deserialize;
 
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
 const MIN_SERVICE_KEY_BYTES: usize = 32;
+/// Many servers answer at once and then make the whole sentence before sending any sound, so this
+/// is how long one sentence may take and not a gap in a stream.
+const SPEECH_STALL: Duration = Duration::from_secs(30);
 pub(crate) const CONVERSATION_PLACEHOLDER: &str = "{conversation_id}";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -298,8 +301,9 @@ impl CallServerConfig {
                 .map_err(adapter_error)?;
         }
         // The interval belongs to the other dialect and is not sent.
-        let mut voice =
-            OpenAiCompatibleStreamingSpeechConfig::new(voice, 1.0).map_err(adapter_error)?;
+        let mut voice = OpenAiCompatibleStreamingSpeechConfig::new(voice, 1.0)
+            .and_then(|voice| voice.with_stall_timeout(SPEECH_STALL))
+            .map_err(adapter_error)?;
         if let Some(name) = speech.credential_env {
             read_secret(&name, "speech.credential_env")?;
             voice = voice.with_credential_env(name).map_err(adapter_error)?;

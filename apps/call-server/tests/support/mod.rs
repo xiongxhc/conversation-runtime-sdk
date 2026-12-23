@@ -99,7 +99,8 @@ async fn transcribe(State(script): State<Arc<Script>>, _clip: Bytes) -> Response
     }
 }
 
-/// 200 ms of 24 kHz sound for any text.
+/// 200 ms of 24 kHz sound for any text. A text with "slowly" gets its headers at once and its sound
+/// 6 seconds later, as servers do that make a whole sentence before sending any of it.
 async fn speak(Json(request): Json<Value>) -> Response {
     assert_eq!(request["response_format"], "wav");
     let pcm = [0x10u8, 0x10].repeat(4_800);
@@ -112,7 +113,14 @@ async fn speak(Json(request): Json<Value>) -> Response {
     wav.extend_from_slice(b"\x02\0\x10\0data");
     wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
     wav.extend_from_slice(&pcm);
-    wav.into_response()
+    if !request["input"].as_str().unwrap().contains("slowly") {
+        return wav.into_response();
+    }
+    Body::from_stream(futures_util::stream::once(async move {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        Ok::<_, std::convert::Infallible>(wav)
+    }))
+    .into_response()
 }
 
 async fn chat(

@@ -508,6 +508,10 @@ final class RecognitionWorkerStopState: @unchecked Sendable {
         lock.withLock { state == .stopping }
     }
 
+    var isRestarting: Bool {
+        lock.withLock { state == .restarting }
+    }
+
     var isWorkerExitExpected: Bool {
         lock.withLock { state != .running }
     }
@@ -910,6 +914,7 @@ struct RecognitionSpeechGate: Sendable {
 struct FinalSilenceWait: Sendable {
     private var waiting = false
     private var timerRunning = false
+    private var refused = false
 
     /// Call once per voice window, after the speech gate observed it.
     /// Returns true when the final-silence timer must be started now.
@@ -924,6 +929,7 @@ struct FinalSilenceWait: Sendable {
             return true
         case .started:
             waiting = false
+            refused = false
             return false
         case .none where waiting:
             if isSpeech {
@@ -945,9 +951,28 @@ struct FinalSilenceWait: Sendable {
         waiting = false
     }
 
+    /// The timer ran out while another restart was running, so the turn
+    /// still waits for its reset.
+    mutating func resetRefused() {
+        refused = true
+    }
+
+    /// Returns true when that restart refused a reset, and the final-silence
+    /// timer must be started again now. Resetting at once would stop the new
+    /// transcriber before it had read the turn it was given.
+    mutating func restartFinished() -> Bool {
+        guard refused else {
+            return false
+        }
+        refused = false
+        timerRunning = true
+        return true
+    }
+
     /// A capture discontinuity dropped the turn.
     mutating func discontinuity() {
         waiting = false
+        refused = false
     }
 }
 
@@ -1529,6 +1554,10 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             guard !(Task.isCancelled && recognitionResetTask != nil) else {
                 return
             }
+            guard !workerStopState.isRestarting else {
+                finalSilenceWait.resetRefused()
+                return
+            }
             finalSilenceWait.resetRequested()
         }
         guard preparedConfiguration == configuration,
@@ -1610,6 +1639,9 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             stopState: workerStopState,
             sessionID: configuration.sessionID
         )
+        if finalSilenceWait.restartFinished() {
+            scheduleRecognitionReset()
+        }
     }
 
     private func processVoiceInput(

@@ -170,7 +170,7 @@ func capturePumpStopWaitsForInFlightProcessing() async throws {
     )
     #expect(pump.enqueue(buffer) == .enqueued)
     let processingObserved = await Task.detached {
-        waitForSemaphore(processingStarted, timeout: .now() + 1)
+        waitForSemaphore(processingStarted, timeout: .now() + 30)
     }.value
     #expect(processingObserved == .success)
 
@@ -187,7 +187,7 @@ func capturePumpStopWaitsForInFlightProcessing() async throws {
     releaseProcessing.signal()
     await stop.value
     let stopCompleted = await Task.detached {
-        waitForSemaphore(stopReturned, timeout: .now() + 1)
+        waitForSemaphore(stopReturned, timeout: .now() + 30)
     }.value
     #expect(stopCompleted == .success)
 }

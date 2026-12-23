@@ -12,6 +12,9 @@ use serde_json::Value;
 use tauri::ipc::Channel;
 use tokio::time::timeout;
 
+/// macOS checks a newly written executable on its first run, which takes seconds under load.
+const FIXTURE_DEADLINE: Duration = Duration::from_secs(60);
+
 #[test]
 fn rejects_relative_gateway_path() {
     let error = ValidatedPaths::new("target/debug/gateway", "/tmp/runtime.toml")
@@ -111,7 +114,7 @@ async fn close_interrupts_a_send_the_gateway_never_reads() {
         "the pipe must be full before the gateway is closed"
     );
 
-    timeout(Duration::from_secs(30), bridge.close())
+    timeout(FIXTURE_DEADLINE, bridge.close())
         .await
         .expect("close must not wait for the blocked send")
         .expect("close gateway");
@@ -193,7 +196,7 @@ async fn gateway_diagnostics_reject_a_named_pipe() {
     });
 
     receiver
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(FIXTURE_DEADLINE)
         .expect("gateway startup must not block on a named pipe")
         .expect("open gateway without unsafe diagnostic sink");
     assert!(fs::metadata(&log).unwrap().file_type().is_fifo());
@@ -229,7 +232,7 @@ async fn unexpected_gateway_exit_is_forwarded_to_the_desktop() {
         .await
         .expect("open gateway");
 
-    timeout(Duration::from_secs(5), async {
+    timeout(FIXTURE_DEADLINE, async {
         while events.lock().expect("event capture").is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -293,7 +296,7 @@ fn channel() -> Channel<Value> {
 }
 
 async fn wait_for_path(path: &Path) {
-    timeout(Duration::from_secs(5), async {
+    timeout(FIXTURE_DEADLINE, async {
         while !path.exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

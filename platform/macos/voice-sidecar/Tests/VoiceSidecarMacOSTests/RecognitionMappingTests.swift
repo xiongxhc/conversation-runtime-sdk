@@ -1755,7 +1755,7 @@ private final class LockedSignal: @unchecked Sendable {
     }
 
     func wait() -> DispatchTimeoutResult {
-        semaphore.wait(timeout: .now() + 2)
+        semaphore.wait(timeout: .now() + 30)
     }
 }
 

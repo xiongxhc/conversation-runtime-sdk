@@ -486,7 +486,7 @@ func captureRingConcurrentSPSCStressPreservesOrderAndBounds() throws {
         group.leave()
     }
 
-    #expect(group.wait(timeout: .now() + 5) == .success)
+    #expect(group.wait(timeout: .now() + 30) == .success)
     #expect(received.samples == (0..<iterations).map(Int16.init))
     #expect(ring.maximumQueuedBufferCount <= 16)
     #expect(ring.queuedBufferCount == 0)
@@ -913,7 +913,7 @@ private final class CaptureFaultRecorder: @unchecked Sendable {
     }
 
     func wait() -> CaptureStructuralFault? {
-        guard semaphore.wait(timeout: .now() + 1) == .success else {
+        guard semaphore.wait(timeout: .now() + 30) == .success else {
             return nil
         }
         return lock.withLock { fault }

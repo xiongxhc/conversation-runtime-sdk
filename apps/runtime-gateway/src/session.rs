@@ -1,5 +1,6 @@
 use std::fmt;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -117,6 +118,30 @@ struct ActiveRecording {
     session_id: SessionId,
     recorder: Arc<Mutex<SessionRecorder>>,
     finalized: bool,
+}
+
+/// Deletes the file of a recording whose voice session was refused. The file is kept once it
+/// holds anything beyond what creating it wrote, because that may be captured audio.
+struct UnstartedRecording(Option<(PathBuf, u64)>);
+
+impl UnstartedRecording {
+    fn new(path: &Path) -> Self {
+        Self(
+            std::fs::metadata(path)
+                .ok()
+                .map(|created| (path.to_owned(), created.len())),
+        )
+    }
+}
+
+impl Drop for UnstartedRecording {
+    fn drop(&mut self) {
+        if let Some((path, created_bytes)) = self.0.take() {
+            if std::fs::metadata(&path).is_ok_and(|file| file.len() == created_bytes) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
 }
 
 struct MemoryInspectionAdapters {
@@ -1232,6 +1257,16 @@ impl GatewaySession {
                         .map_err(CommandFailure::response);
                     }
                 };
+                if self.media_server.is_some()
+                    && protocol_version < RUNTIME_PROFILE_PROTOCOL_VERSION
+                {
+                    return send_rejection(
+                        normal,
+                        &request_id,
+                        command_error("configured media requires protocol version 3"),
+                    )
+                    .map_err(CommandFailure::response);
+                }
                 // The key is resolved here, before any media flows. A recording that cannot be
                 // protected refuses the session rather than starting an unprotected one.
                 let recorder = match self.recording.as_ref() {
@@ -1252,16 +1287,12 @@ impl GatewaySession {
                     },
                     None => None,
                 };
+                let mut unstarted_recording = match recorder.as_ref() {
+                    Some(recorder) => UnstartedRecording::new(recorder.lock().await.path()),
+                    None => UnstartedRecording(None),
+                };
                 let (media_lease, lease_descriptor, io) = match self.media_server.as_ref() {
                     Some(media_server) => {
-                        if protocol_version < RUNTIME_PROFILE_PROTOCOL_VERSION {
-                            return send_rejection(
-                                normal,
-                                &request_id,
-                                command_error("configured media requires protocol version 3"),
-                            )
-                            .map_err(CommandFailure::response);
-                        }
                         let lease = match if let Some(bridge) = &timed_bridge {
                             if drainable {
                                 media_server
@@ -1516,6 +1547,7 @@ impl GatewaySession {
                     capture: VoiceCaptureState::Active,
                     media_lease,
                 });
+                unstarted_recording.0.take();
                 if let Some(recorder) = recorder {
                     self.active_recording = Some(ActiveRecording {
                         session_id,
@@ -5242,6 +5274,40 @@ mod tests {
         media.revoke(lease.session_id()).await;
         gateway.close().await;
         media.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_media_voice_start_leaves_no_recording_file() {
+        let key_env = "CONVERSATION_SESSION_RECORDING_KEY_REFUSED_START";
+        std::env::set_var(key_env, FAKE_RECORDING_KEY);
+        let directory = TempDir::new().unwrap();
+        let media = Arc::new(
+            MediaServer::bind(MediaServerConfig::loopback())
+                .await
+                .unwrap(),
+        );
+        let session_id = SessionId::new(705);
+        // Version 3 passes the version check and is then refused by the taken reservation.
+        media.reserve(session_id).await.unwrap();
+        let session = media_voice_session(&media, session_id)
+            .with_recording(RecordingSettings::new(directory.path(), key_env).unwrap());
+        let mut gateway = InMemoryGateway::start(session).await;
+        for version in [2, 3] {
+            gateway
+                .write(&format!(
+                    r#"{{"protocol_version":{version},"type":"start_voice_session","request_id":"refused"}}"#
+                ))
+                .await;
+            assert_rejected_message(&gateway.read_message().await, "refused", "invalid_state");
+            assert_eq!(
+                std::fs::read_dir(directory.path()).unwrap().count(),
+                0,
+                "a refused version {version} start left a recording file"
+            );
+        }
+        gateway.close().await;
+        media.shutdown().await;
+        std::env::remove_var(key_env);
     }
 
     /// Catches the production break where a failed reservation produces an

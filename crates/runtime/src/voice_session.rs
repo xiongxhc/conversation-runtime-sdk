@@ -3512,7 +3512,7 @@ mod tests {
                 .begin_turn(ConversationTurnSource::Text, "next")
                 .await
                 .unwrap();
-            context.discard_turn(next.identity(), false).await.unwrap();
+            context.discard_turn(next.identity()).await.unwrap();
         }
     }
 
@@ -3804,7 +3804,7 @@ mod tests {
             .begin_turn(ConversationTurnSource::Text, "next")
             .await
             .expect("aborted finalization must release the shared context");
-        context.discard_turn(next.identity(), false).await.unwrap();
+        context.discard_turn(next.identity()).await.unwrap();
     }
 
     #[tokio::test]

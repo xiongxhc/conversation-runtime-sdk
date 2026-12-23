@@ -162,7 +162,7 @@ impl TextTurnRuntime {
             }
         };
         if let Some(error) = local_active_error {
-            let _ = self.context.discard_turn(identity, false).await;
+            let _ = self.context.discard_turn(identity).await;
             return Err(error);
         }
 
@@ -174,7 +174,7 @@ impl TextTurnRuntime {
         ) {
             Ok(input) => input,
             Err(error) => {
-                let _ = self.context.discard_turn(identity, false).await;
+                let _ = self.context.discard_turn(identity).await;
                 self.release_start(identity).await;
                 return Err(adapter_runtime_error(RuntimeStage::LanguageModel, error));
             }
@@ -224,8 +224,12 @@ impl TextTurnRuntime {
                         .complete_turn(identity, outcome.generated_text.clone())
                         .await
                 }
-                RuntimeEvent::TurnCancelled { .. } => context.discard_turn(identity, true).await,
-                RuntimeEvent::TurnFailed { .. } => context.discard_turn(identity, false).await,
+                RuntimeEvent::TurnCancelled { .. } => {
+                    context
+                        .interrupt_turn(identity, &outcome.generated_text)
+                        .await
+                }
+                RuntimeEvent::TurnFailed { .. } => context.discard_turn(identity).await,
                 _ => Err(runtime_error("text turn produced a nonterminal result")),
             };
             if let Err(error) = context_result {

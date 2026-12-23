@@ -285,7 +285,8 @@ Modes are `direct-answer`, `companionship`, `brainstorming`, and `reflective`.
 Pace values are `measured`, `natural`, and `brisk`. Persona values are finite
 `0.0..=1.0` inputs. `record_content = true` is rejected because quality metrics
 are content-free by contract. Temporary corrections never overwrite the saved
-persona, and only completed exchanges enter the bounded in-session history.
+persona, and failed exchanges never enter the bounded in-session
+history. An interrupted one enters with only the part of the reply that was heard or shown.
 
 Memory is opt-in. The runtime never creates the database during startup and
 never turns transcripts into durable records unless extraction is explicitly

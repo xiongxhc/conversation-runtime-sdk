@@ -32,6 +32,7 @@ mod speaker_stage;
 mod speaker_windows;
 mod speech_text;
 mod speech_worker;
+mod spoken_reply;
 mod streaming_turn;
 mod text_processing;
 mod text_turn;

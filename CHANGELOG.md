@@ -21,6 +21,9 @@ only fixes defects.
 
 ### Fixed
 
+- Interrupting a reply no longer makes the companion forget it. What the person said stays in the
+  conversation, with the reply up to the sentence being spoken, or the text already shown for a
+  typed turn. Before, a question about an interrupted reply was answered as if it had never been said.
 - Desktop: `Stop voice` stays reachable in a small window with the transcript open.
 - Desktop: the Voice Focus orb is no longer cut to a square, and the last question stays visible until
   its reply has been spoken.

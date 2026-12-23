@@ -44,24 +44,21 @@ async fn context_allocates_monotonic_ids_and_rejects_a_second_active_turn() {
 }
 
 #[tokio::test]
-async fn discarded_turns_are_excluded_from_completed_history() {
+async fn failed_turns_are_forgotten_and_interrupted_ones_keep_what_was_heard() {
     let context = ConversationContext::new(quality());
 
     let failed = context
         .begin_turn(ConversationTurnSource::Text, "failed user text")
         .await
         .unwrap();
-    context
-        .discard_turn(failed.identity(), false)
-        .await
-        .unwrap();
+    context.discard_turn(failed.identity()).await.unwrap();
 
     let cancelled = context
         .begin_turn(ConversationTurnSource::Text, "cancelled user text")
         .await
         .unwrap();
     context
-        .discard_turn(cancelled.identity(), true)
+        .interrupt_turn(cancelled.identity(), "heard part")
         .await
         .unwrap();
 
@@ -79,11 +76,19 @@ async fn discarded_turns_are_excluded_from_completed_history() {
         .await
         .unwrap();
     let history = next.resolved().history_messages();
-    assert_eq!(history.len(), 2);
-    assert_eq!(history[0].role(), ConversationRole::User);
-    assert_eq!(history[0].text(), "completed user text");
-    assert_eq!(history[1].role(), ConversationRole::Assistant);
-    assert_eq!(history[1].text(), "completed assistant text");
+    let history = history
+        .iter()
+        .map(|message| (message.role(), message.text()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        history,
+        [
+            (ConversationRole::User, "cancelled user text"),
+            (ConversationRole::Assistant, "heard part…"),
+            (ConversationRole::User, "completed user text"),
+            (ConversationRole::Assistant, "completed assistant text"),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -119,7 +124,7 @@ async fn discard_reclaims_an_interrupted_finalization() {
         "conversation turn outcome is already being finalized"
     );
 
-    context.discard_turn(turn.identity(), true).await.unwrap();
+    context.interrupt_turn(turn.identity(), "").await.unwrap();
     assert_eq!(context.active_turn().await, None);
 
     let next = context
@@ -127,7 +132,7 @@ async fn discard_reclaims_an_interrupted_finalization() {
         .await
         .unwrap();
     assert_eq!(next.identity().turn_id(), TurnId::new(2));
-    context.discard_turn(next.identity(), false).await.unwrap();
+    context.discard_turn(next.identity()).await.unwrap();
 }
 
 #[tokio::test]
@@ -205,7 +210,7 @@ async fn text_and_voice_starts_admit_only_one_context_claimant() {
     );
 
     context
-        .discard_turn(successful_claim.identity(), false)
+        .discard_turn(successful_claim.identity())
         .await
         .unwrap();
     assert_eq!(context.active_turn().await, None);
@@ -216,14 +221,11 @@ async fn text_and_voice_starts_admit_only_one_context_claimant() {
         .unwrap();
     assert_eq!(next_claim.identity().turn_id(), TurnId::new(2));
     assert_eq!(next_claim.identity().generation_id(), GenerationId::new(2));
-    context
-        .discard_turn(next_claim.identity(), false)
-        .await
-        .unwrap();
+    context.discard_turn(next_claim.identity()).await.unwrap();
 }
 
 #[tokio::test]
-async fn cancelled_voice_output_is_excluded_from_later_text_history() {
+async fn words_spoken_before_a_cancelled_reply_reach_a_later_typed_turn() {
     let context = ConversationContext::new(quality());
     let language = Arc::new(BlockingLanguage::default());
     let runtime = StreamingTurnRuntime::new(
@@ -257,8 +259,10 @@ async fn cancelled_voice_output_is_excluded_from_later_text_history() {
         .begin_turn(ConversationTurnSource::Text, "typed after cancellation")
         .await
         .unwrap();
-    assert!(text.resolved().history_messages().is_empty());
-    context.discard_turn(text.identity(), false).await.unwrap();
+    let history = text.resolved().history_messages();
+    assert_eq!(history[0].text(), "spoken but cancelled");
+    assert_eq!(history[1].text(), "…", "no part of the reply was heard");
+    context.discard_turn(text.identity()).await.unwrap();
 }
 
 #[tokio::test]
@@ -303,7 +307,7 @@ async fn apply_persona_is_rejected_while_a_turn_is_active() {
         .unwrap_err();
     assert!(error.message().contains("pending"));
 
-    context.discard_turn(turn.identity(), false).await.unwrap();
+    context.discard_turn(turn.identity()).await.unwrap();
     context
         .apply_persona(PersonaProfile::default(), ConversationMode::Brainstorming)
         .await
@@ -339,7 +343,7 @@ async fn context_seed_is_idempotent_only_for_the_last_operation_and_same_content
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].text(), "seed user");
     assert_eq!(history[1].text(), "seed assistant");
-    context.discard_turn(next.identity(), false).await.unwrap();
+    context.discard_turn(next.identity()).await.unwrap();
 
     context
         .seed_completed_history("continue-2", &conflicting)

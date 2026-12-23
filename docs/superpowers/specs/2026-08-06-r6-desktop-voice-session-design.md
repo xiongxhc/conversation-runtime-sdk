@@ -214,7 +214,8 @@ The shared context enforces one active generation across both input modes:
 - User speech during voice playback invokes the existing barge-in path, which
   cancels generation and synthesis, flushes queued and active audio, waits for
   cleanup, and then permits replacement work.
-- An interrupted or failed partial exchange is discarded from model history.
+- A failed exchange is discarded from model history. An interrupted one keeps the user's words and
+  the reply only as far as it was heard (changed 2026-12-23; it used to be discarded too).
 - Runtime memory retrieval uses the same provider and declared budget for both
   input modes.
 

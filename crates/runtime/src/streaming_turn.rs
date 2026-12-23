@@ -3,7 +3,7 @@ use std::ops::{Deref, DerefMut};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use conversation_memory::{MemoryContextProvider, MemoryStoreError, MemoryStoreErrorKind};
 use conversation_model_adapters::{
@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::generation::GenerationGuard;
 use crate::speech_text::normalize_speech_text;
+use crate::spoken_reply::SpokenReply;
 use crate::{
     identity_guidance, speaker_tag, ConversationContext, ConversationTurnIdentity,
     ConversationTurnSource, SessionSpeakerIdentity, Speaker, StageOutcome, TurnVoiceRequest,
@@ -195,6 +196,8 @@ struct ActiveGeneration {
     session_id: Option<SessionId>,
     external_interruption: CancellationToken,
     work_cancellation: CancellationToken,
+    spoken: Arc<StdMutex<SpokenReply>>,
+    speaker: Arc<StdMutex<Option<SpeakerTag>>>,
 }
 
 impl StreamingTurnRuntime {
@@ -235,7 +238,7 @@ impl StreamingTurnRuntime {
         let turn_id = identity.turn_id();
         let generation_id = identity.generation_id();
         if !self.generation_guard.activate(turn_id, generation_id).await {
-            let _ = self.context.discard_turn(identity, false).await;
+            let _ = self.context.discard_turn(identity).await;
             return Err(runtime_error("a streaming generation is still active"));
         }
 
@@ -247,7 +250,7 @@ impl StreamingTurnRuntime {
         ) {
             Ok(input) => input,
             Err(error) => {
-                let _ = self.context.discard_turn(identity, false).await;
+                let _ = self.context.discard_turn(identity).await;
                 self.generation_guard
                     .deactivate(turn_id, generation_id)
                     .await;
@@ -257,11 +260,14 @@ impl StreamingTurnRuntime {
 
         let external_interruption = CancellationToken::new();
         let work_cancellation = CancellationToken::new();
+        let spoken = Arc::new(StdMutex::new(SpokenReply::default()));
+        // Until the voice is identified, an interrupted turn is remembered as someone unknown.
+        let speaker = Arc::new(StdMutex::new(voice.as_ref().map(|_| speaker_tag(None))));
         {
             let mut active = self.active.lock().await;
             if active.is_some() {
                 drop(active);
-                let _ = self.context.discard_turn(identity, false).await;
+                let _ = self.context.discard_turn(identity).await;
                 self.generation_guard
                     .deactivate(turn_id, generation_id)
                     .await;
@@ -277,6 +283,8 @@ impl StreamingTurnRuntime {
                 },
                 external_interruption: external_interruption.clone(),
                 work_cancellation: work_cancellation.clone(),
+                spoken: Arc::clone(&spoken),
+                speaker: Arc::clone(&speaker),
             });
         }
 
@@ -287,7 +295,7 @@ impl StreamingTurnRuntime {
             .await
             .is_err()
         {
-            let _ = self.context.discard_turn(identity, false).await;
+            let _ = self.context.discard_turn(identity).await;
             self.generation_guard
                 .deactivate(turn_id, generation_id)
                 .await;
@@ -312,14 +320,14 @@ impl StreamingTurnRuntime {
             generated_text: Arc::new(StdMutex::new(String::new())),
             memory_provider: self.context.memory_provider(),
             voice,
-            speaker: Arc::new(StdMutex::new(None)),
+            speaker: Arc::clone(&speaker),
+            spoken: Arc::clone(&spoken),
         };
         let active = Arc::clone(&self.active);
         let context = self.context.clone();
         let generation_guard = self.generation_guard.clone();
         let terminal_interruption = external_interruption;
         let generated_text = Arc::clone(&task.generated_text);
-        let speaker = Arc::clone(&task.speaker);
 
         let task = tasks.spawn(async move {
             let mut terminal_event = run_streaming_turn(task, &event_sender).await;
@@ -334,12 +342,7 @@ impl StreamingTurnRuntime {
                 .clone();
             let context_result = match &terminal_event {
                 RuntimeEvent::TurnCompleted { .. } => {
-                    let speaker = speaker.lock().expect("speaker tag lock poisoned").take();
-                    let labelled = match speaker {
-                        Some(speaker) => context.label_turn(identity, speaker).await,
-                        None => Ok(()),
-                    };
-                    match labelled {
+                    match label_speaker(&context, identity, &speaker).await {
                         Ok(()) => {
                             context
                                 .complete_turn(identity, generated_text.clone())
@@ -348,8 +351,10 @@ impl StreamingTurnRuntime {
                         Err(error) => Err(error),
                     }
                 }
-                RuntimeEvent::TurnCancelled { .. } => context.discard_turn(identity, true).await,
-                RuntimeEvent::TurnFailed { .. } => context.discard_turn(identity, false).await,
+                RuntimeEvent::TurnCancelled { .. } => {
+                    remember_interrupted(&context, identity, &speaker, &spoken).await
+                }
+                RuntimeEvent::TurnFailed { .. } => context.discard_turn(identity).await,
                 _ => Err(runtime_error(
                     "streaming turn produced a nonterminal result",
                 )),
@@ -463,19 +468,22 @@ impl StreamingTurnRuntime {
         events: &mut StreamingTurnEventStream,
     ) -> Result<(), RuntimeError> {
         events.abort_and_reap().await?;
-        let identity = {
-            let active = self.active.lock().await;
-            active.as_ref().and_then(|current| {
-                (current.turn_id == turn_id && current.generation_id == generation_id)
-                    .then_some(current.identity)
-            })
-        };
+        let aborted =
+            self.active.lock().await.clone().filter(|current| {
+                current.turn_id == turn_id && current.generation_id == generation_id
+            });
         // The reaped task may have finalized the context before it could clear
-        // the active slot; skip the discard for that benign race, and keep
-        // deactivation and the slot clear ahead of any discard error.
-        let discard_result = match identity {
-            Some(identity) if self.context.active_turn().await == Some(identity) => {
-                self.context.discard_turn(identity, true).await
+        // the active slot; skip the interruption for that benign race, and keep
+        // deactivation and the slot clear ahead of any interruption error.
+        let interrupt_result = match aborted {
+            Some(aborted) if self.context.active_turn().await == Some(aborted.identity) => {
+                remember_interrupted(
+                    &self.context,
+                    aborted.identity,
+                    &aborted.speaker,
+                    &aborted.spoken,
+                )
+                .await
             }
             _ => Ok(()),
         };
@@ -489,7 +497,7 @@ impl StreamingTurnRuntime {
         }) {
             *active = None;
         }
-        discard_result
+        interrupt_result
     }
 }
 
@@ -510,12 +518,16 @@ struct StreamingTurnTask {
     voice: Option<(SessionSpeakerIdentity, TurnVoiceRequest)>,
     /// The tag the completed exchange keeps in history.
     speaker: Arc<StdMutex<Option<SpeakerTag>>>,
+    spoken: Arc<StdMutex<SpokenReply>>,
 }
 
 #[derive(Debug)]
 struct QueuedUtterance {
     utterance_id: UtteranceId,
+    /// What is sent to the synthesizer.
     text: String,
+    /// The same part of the reply as the model wrote it.
+    written: String,
 }
 
 async fn run_streaming_turn(
@@ -538,6 +550,7 @@ async fn run_streaming_turn(
         memory_provider,
         voice,
         speaker,
+        spoken,
     } = task;
 
     match send_event(
@@ -739,6 +752,7 @@ async fn run_streaming_turn(
         started_at,
         external_interruption: external_interruption.clone(),
         work_cancellation: work_cancellation.clone(),
+        spoken,
     }));
 
     let language_cancellation = work_cancellation.child_token();
@@ -1083,7 +1097,11 @@ async fn queue_utterance(
         )));
     };
     *next_utterance_id = incremented;
-    let utterance = QueuedUtterance { utterance_id, text };
+    let utterance = QueuedUtterance {
+        utterance_id,
+        text,
+        written: selected_text,
+    };
 
     tokio::select! {
         biased;
@@ -1110,6 +1128,7 @@ struct StreamingSpeechTask {
     started_at: Instant,
     external_interruption: CancellationToken,
     work_cancellation: CancellationToken,
+    spoken: Arc<StdMutex<SpokenReply>>,
 }
 
 async fn run_streaming_speech(task: StreamingSpeechTask) -> SpeechOutcome {
@@ -1124,6 +1143,7 @@ async fn run_streaming_speech(task: StreamingSpeechTask) -> SpeechOutcome {
         started_at,
         external_interruption,
         work_cancellation,
+        spoken,
     } = task;
     let mut emitted_speech_started = false;
     let mut emitted_first_playable = false;
@@ -1291,6 +1311,8 @@ async fn run_streaming_speech(task: StreamingSpeechTask) -> SpeechOutcome {
                 cleanup_frame_stream(&speech_cancellation, &mut frames).await;
                 return SpeechOutcome::Interrupted;
             };
+            let first_frame = frame.sequence() == 0;
+            let audio = frame_duration(&frame);
             let enqueue_cancellation = work_cancellation.child_token();
             let enqueue = audio_output.enqueue(frame, enqueue_cancellation.clone());
             tokio::pin!(enqueue);
@@ -1348,6 +1370,13 @@ async fn run_streaming_speech(task: StreamingSpeechTask) -> SpeechOutcome {
                     ),
                 };
             }
+            {
+                let mut spoken = spoken.lock().expect("spoken reply lock poisoned");
+                if first_frame {
+                    spoken.start_utterance(&utterance.written, Instant::now());
+                }
+                spoken.accept_audio(audio);
+            }
             if !emitted_first_accepted {
                 match send_event(
                     &events,
@@ -1399,6 +1428,40 @@ async fn run_streaming_speech(task: StreamingSpeechTask) -> SpeechOutcome {
         }
     }
     SpeechOutcome::Completed
+}
+
+async fn label_speaker(
+    context: &ConversationContext,
+    identity: ConversationTurnIdentity,
+    speaker: &StdMutex<Option<SpeakerTag>>,
+) -> Result<(), RuntimeError> {
+    let speaker = speaker.lock().expect("speaker tag lock poisoned").take();
+    match speaker {
+        Some(speaker) => context.label_turn(identity, speaker).await,
+        None => Ok(()),
+    }
+}
+
+async fn remember_interrupted(
+    context: &ConversationContext,
+    identity: ConversationTurnIdentity,
+    speaker: &StdMutex<Option<SpeakerTag>>,
+    spoken: &StdMutex<SpokenReply>,
+) -> Result<(), RuntimeError> {
+    let heard = spoken
+        .lock()
+        .expect("spoken reply lock poisoned")
+        .heard(Instant::now());
+    // The turn has ended either way; an aborted finalization may leave nothing to label.
+    let _ = label_speaker(context, identity, speaker).await;
+    context.interrupt_turn(identity, &heard).await
+}
+
+fn frame_duration(frame: &AudioFrame) -> Duration {
+    let format = frame.format();
+    let samples =
+        frame.bytes().len() / (format.bytes_per_sample() * usize::from(format.channels()));
+    Duration::from_secs_f64(samples as f64 / f64::from(format.sample_rate_hz()))
 }
 
 fn validate_frame(
@@ -1731,7 +1794,7 @@ mod tests {
 
         // The terminal task finalizes the context before clearing the active
         // slot; this discard reproduces an abort landing inside that window.
-        context.discard_turn(identity, true).await.unwrap();
+        context.interrupt_turn(identity, "").await.unwrap();
         let mut events = started.into_events();
         runtime
             .abort_turn(identity.turn_id(), identity.generation_id(), &mut events)

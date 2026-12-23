@@ -13,6 +13,8 @@ const SHORT_PROMPT_CHARACTERS: usize = 24;
 const SHORT_PROMPT_WORDS: usize = 6;
 const SHORT_RESPONSE_SECONDS: u16 = 8;
 const EXPANSIVE_VERBOSITY_THRESHOLD: u8 = 60;
+/// Marks where an interrupted reply stopped.
+const CUT_OFF: char = '…';
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedConversationQuality {
@@ -246,18 +248,25 @@ impl ConversationQualityController {
         assistant_output: impl Into<String>,
     ) -> Result<(), RuntimeError> {
         let pending = self.take_pending(turn_id)?;
-        let assistant_output = assistant_output.into();
+        self.remember(pending.user, assistant_output.into())
+    }
+
+    fn remember(
+        &mut self,
+        user: ConversationMessage,
+        assistant_output: String,
+    ) -> Result<(), RuntimeError> {
         if assistant_output.len() > MAX_HISTORY_BYTES {
             return Ok(());
         }
         let assistant = ConversationMessage::new(ConversationRole::Assistant, assistant_output)?;
-        let bytes = pending.user.text().len() + assistant.text().len();
+        let bytes = user.text().len() + assistant.text().len();
         if bytes > MAX_HISTORY_BYTES {
             return Ok(());
         }
 
         self.history.push_back(CompletedExchange {
-            user: pending.user,
+            user,
             assistant,
             bytes,
         });
@@ -285,16 +294,24 @@ impl ConversationQualityController {
         }
     }
 
-    pub fn interrupt_turn(&mut self, turn_id: TurnId) -> Result<(), RuntimeError> {
-        self.take_pending(turn_id)?;
+    /// Ends a turn the person cut off. Their words and the part of the reply that reached them
+    /// stay in history: the next thing they say often refers to it. `heard` is empty when they
+    /// spoke before the reply did.
+    pub fn interrupt_turn(&mut self, turn_id: TurnId, heard: &str) -> Result<(), RuntimeError> {
+        let pending = self.take_pending(turn_id)?;
         self.interruption_pending = true;
-        Ok(())
+        self.remember(pending.user, format!("{}{CUT_OFF}", heard.trim_end()))
     }
 
     fn previous_assistant_ended_with_question(&self) -> bool {
-        self.history
-            .back()
-            .is_some_and(|exchange| exchange.assistant.text().trim_end().ends_with(['?', '？']))
+        self.history.back().is_some_and(|exchange| {
+            exchange
+                .assistant
+                .text()
+                .trim_end()
+                .trim_end_matches(CUT_OFF)
+                .ends_with(['?', '？'])
+        })
     }
 
     fn resolve_controls(

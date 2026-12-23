@@ -446,8 +446,9 @@ translation.
 
 Corrections are transient. A shorter request, stop-explaining request, rejected
 question, hesitation, rapid topic change, or interruption can constrain one
-applicable response without changing the saved persona. Cancelled and failed
-partial assistant output never enters recent history. Silence creates neither a
+applicable response without changing the saved persona. A failed exchange never
+enters recent history. An interrupted one enters with the person's words and only the part of the
+reply they heard, or had been shown in a typed turn, ending in `…`. Silence creates neither a
 turn nor a filler response.
 
 Language adapters receive the same typed envelope: deterministic runtime

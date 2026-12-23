@@ -210,7 +210,7 @@ async fn memory_is_published_between_quality_and_language() {
 }
 
 #[tokio::test]
-async fn cancellation_waits_for_blocked_language_cleanup_and_excludes_partial_history() {
+async fn cancellation_waits_for_blocked_language_cleanup_and_keeps_the_text_already_shown() {
     let language = Arc::new(ReusableLanguage::new(FirstBehavior::WaitForCancellation));
     let runtime = runtime(language.clone());
     let first_turn = TurnId::new(1);
@@ -237,7 +237,9 @@ async fn cancellation_waits_for_blocked_language_cleanup_and_excludes_partial_hi
         },
     );
     let requests = language.requests();
-    assert!(requests[1].input().recent_messages().is_empty());
+    let history = requests[1].input().recent_messages();
+    assert_eq!(history[0].text(), "cancel me");
+    assert_eq!(history[1].text(), "partial…");
 }
 
 #[tokio::test]
@@ -282,7 +284,11 @@ async fn interruption_unblocks_a_saturated_event_consumer_before_it_drains() {
             turn_id: TurnId::new(2),
         },
     );
-    assert!(language.requests()[1].input().recent_messages().is_empty());
+    let requests = language.requests();
+    assert_eq!(
+        requests[1].input().recent_messages()[0].text(),
+        "blocked consumer"
+    );
 }
 
 #[tokio::test]
@@ -313,7 +319,7 @@ async fn local_active_rejection_discards_a_new_context_reservation() {
     let mut first_events = first.into_events();
     receive_through_first_delta(&mut first_events).await;
 
-    context.discard_turn(first_identity, false).await.unwrap();
+    context.discard_turn(first_identity).await.unwrap();
 
     let error = runtime
         .start_turn("second")

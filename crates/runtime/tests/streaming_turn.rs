@@ -278,6 +278,110 @@ async fn interrupted_turn_constrains_the_next_generation_envelope_once() {
         .contains(&conversation_protocol::ConversationSignal::Interrupted));
 }
 
+/// Speaks every utterance as one minute of audio and never finishes, so a reply is always
+/// still being spoken when it is interrupted.
+struct EndlessSpeech;
+
+impl StreamingSpeechSynthesizer for EndlessSpeech {
+    fn stream(
+        &self,
+        request: StreamingSpeechRequest,
+        cancellation: CancellationToken,
+    ) -> mpsc::Receiver<Result<AudioFrame, AdapterError>> {
+        let (sender, receiver) = mpsc::channel(1);
+        tokio::spawn(async move {
+            let format = PcmFormat::new(8_000, 1, PcmSampleFormat::Signed16LittleEndian)
+                .expect("speech format is valid");
+            for sequence in 0..60 {
+                let second = AudioFrame::new(
+                    request.turn_id(),
+                    request.generation_id(),
+                    request.utterance_id(),
+                    sequence,
+                    format,
+                    vec![0; 16_000],
+                );
+                if sender.send(second).await.is_err() {
+                    return;
+                }
+            }
+            cancellation.cancelled().await;
+        });
+        receiver
+    }
+}
+
+#[tokio::test]
+async fn a_question_about_an_interrupted_reply_reaches_the_model_with_that_reply() {
+    let language = Arc::new(MockGenerationLanguageModel::new([
+        "Are you in a bad mood today? ",
+        "You said stop three times. I am here if you want to talk.",
+    ]));
+    let output = Arc::new(MockContinuousAudioOutput::new());
+    let runtime = StreamingTurnRuntime::new(
+        context(),
+        language.clone(),
+        Arc::new(EndlessSpeech),
+        output.clone(),
+    );
+
+    let mut first = runtime
+        .start_turn(ConversationTurnSource::Text, "anything else?")
+        .await
+        .unwrap();
+    while output.frames().len() < 60 {
+        let _ = timeout(Duration::from_millis(10), first.recv()).await;
+    }
+    runtime
+        .interrupt(first.identity().turn_id(), first.identity().generation_id())
+        .await
+        .unwrap();
+    let _ = drain(&mut first).await;
+
+    let second = runtime
+        .start_turn(ConversationTurnSource::Text, "how did you know?")
+        .await
+        .unwrap();
+    while language.requests().len() < 2 {
+        tokio::task::yield_now().await;
+    }
+    drop(second);
+    let requests = language.requests();
+    let history = requests[1].input().recent_messages();
+    assert_eq!(history[0].text(), "anything else?");
+    assert_eq!(history[1].text(), "Are you in a bad mood today?…");
+}
+
+#[tokio::test]
+async fn words_spoken_before_the_reply_started_are_not_forgotten() {
+    let language = Arc::new(MockGenerationLanguageModel::new(["#"]));
+    let runtime = StreamingTurnRuntime::new(
+        context(),
+        language.clone(),
+        Arc::new(MockStreamingSpeechSynthesizer::new([])),
+        Arc::new(MockContinuousAudioOutput::new()),
+    );
+    let mut first = runtime
+        .start_turn(ConversationTurnSource::Text, "I am in a bad mood")
+        .await
+        .unwrap();
+    runtime
+        .interrupt(first.identity().turn_id(), first.identity().generation_id())
+        .await
+        .unwrap();
+    let _ = drain(&mut first).await;
+
+    let mut second = runtime
+        .start_turn(ConversationTurnSource::Text, "because of work")
+        .await
+        .unwrap();
+    let _ = drain(&mut second).await;
+    let requests = language.requests();
+    let history = requests.last().unwrap().input().recent_messages();
+    assert_eq!(history[0].text(), "I am in a bad mood");
+    assert_eq!(history[1].text(), "…");
+}
+
 #[tokio::test]
 async fn speech_normalization_runs_after_utterance_boundary_selection() {
     let turn_id = TurnId::new(2);

@@ -47,7 +47,7 @@ fn expansive_verbosity_keeps_interrupted_turns_proportional() {
         .resolve_turn(TurnId::new(1), "Hello", None)
         .unwrap()
         .unwrap();
-    controller.interrupt_turn(TurnId::new(1)).unwrap();
+    controller.interrupt_turn(TurnId::new(1), "").unwrap();
     let resolved = controller
         .resolve_turn(TurnId::new(2), "Hello", None)
         .unwrap()
@@ -276,7 +276,7 @@ fn interruption_constrains_exactly_the_next_resolved_turn() {
         .resolve_turn(TurnId::new(1), "Explain the architecture in detail", None)
         .unwrap()
         .unwrap();
-    controller.interrupt_turn(TurnId::new(1)).unwrap();
+    controller.interrupt_turn(TurnId::new(1), "").unwrap();
 
     let constrained = controller
         .resolve_turn(TurnId::new(2), "Continue", None)
@@ -728,4 +728,25 @@ fn controller() -> ConversationQualityController {
 
 fn level(value: u8) -> PersonaLevel {
     PersonaLevel::new(value).unwrap()
+}
+
+#[test]
+fn an_interrupted_question_still_counts_as_asked() {
+    let mut controller = controller();
+    controller
+        .resolve_turn(TurnId::new(1), "I had a long day", None)
+        .unwrap()
+        .unwrap();
+    controller
+        .interrupt_turn(TurnId::new(1), "Do you want to talk about it?")
+        .unwrap();
+
+    let rejected = controller
+        .resolve_turn(TurnId::new(2), "Don't ask me that", None)
+        .unwrap()
+        .unwrap();
+    assert!(rejected
+        .decision()
+        .signals()
+        .contains(&ConversationSignal::QuestionRejected));
 }

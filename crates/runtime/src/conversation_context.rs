@@ -237,21 +237,39 @@ impl ConversationContext {
             .label_pending_turn(identity.turn_id, speaker)
     }
 
+    /// Ends a failed turn and forgets it.
     pub async fn discard_turn(
         &self,
         identity: ConversationTurnIdentity,
-        interrupted: bool,
+    ) -> Result<(), RuntimeError> {
+        self.abandon_turn(identity, |quality| quality.discard_turn(identity.turn_id))
+            .await
+    }
+
+    /// Ends a turn the person cut off, remembering what they said and what they had `heard` or
+    /// read of the reply.
+    pub async fn interrupt_turn(
+        &self,
+        identity: ConversationTurnIdentity,
+        heard: &str,
+    ) -> Result<(), RuntimeError> {
+        self.abandon_turn(identity, |quality| {
+            quality.interrupt_turn(identity.turn_id, heard)
+        })
+        .await
+    }
+
+    async fn abandon_turn(
+        &self,
+        identity: ConversationTurnIdentity,
+        abandon: impl FnOnce(&mut ConversationQualityController) -> Result<(), RuntimeError>,
     ) -> Result<(), RuntimeError> {
         let reclaimed = self.begin_outcome(identity, true).await?;
         let result = {
             let mut quality = self.quality.lock().await;
-            let result = if interrupted {
-                quality.interrupt_turn(identity.turn_id)
-            } else {
-                quality.discard_turn(identity.turn_id)
-            };
+            let result = abandon(&mut quality);
             // A reclaimed finalization may already have consumed the pending
-            // quality turn before it was interrupted; the discard still holds.
+            // quality turn before it was interrupted; the outcome still holds.
             if reclaimed {
                 result.or(Ok(()))
             } else {

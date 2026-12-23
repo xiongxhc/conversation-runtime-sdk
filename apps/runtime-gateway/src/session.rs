@@ -5433,7 +5433,7 @@ mod tests {
             turn.resolved().history_messages()[1].text(),
             "seed assistant"
         );
-        context.discard_turn(turn.identity(), false).await.unwrap();
+        context.discard_turn(turn.identity()).await.unwrap();
 
         gateway.write(seed).await;
         assert_accepted_message(&gateway.read_message().await, "seed-1");
@@ -9337,7 +9337,7 @@ mod tests {
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].text(), user);
         assert_eq!(history[1].text(), assistant);
-        context.discard_turn(turn.identity(), false).await.unwrap();
+        context.discard_turn(turn.identity()).await.unwrap();
     }
 
     async fn first_ready_message(session: GatewaySession) -> String {

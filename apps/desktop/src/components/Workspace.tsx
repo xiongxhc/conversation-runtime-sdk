@@ -64,6 +64,8 @@ type ContinuationSelection =
   | { preview?: never; error: string };
 
 const memoryExtractedNoticeTimeoutMs = 6_000;
+/** The native history store refuses a conversation with more turns than this. */
+const storedTurnLimit = 512;
 const continuationExchangeLimit = 16;
 const continuationByteLimit = 32_768;
 const continuationMessageByteLimit = 16_384;
@@ -111,6 +113,7 @@ export function Workspace({
   const lastPersistedState = useRef("");
   const latestSessionState = useRef(session.state);
   const historyWrite = useRef(Promise.resolve());
+  const lastSaved = useRef<{ id: string; revision: HistoryRevision } | undefined>(undefined);
   const focusReturn = useRef<HTMLButtonElement>(null);
   const restoreFocusOnWorkspace = useRef(false);
   const voiceControlOperation = useRef(0);
@@ -382,7 +385,11 @@ export function Workspace({
   };
 
   const persistConversation = (state: ConversationSessionState) => {
-    const turns = state.turns.slice(historyTurnOffset.current);
+    const existing = currentConversation.current;
+    const carriedTurns = existing?.turns.filter((turn) => turn.origin === "continued_context") ?? [];
+    const capacity = storedTurnLimit - carriedTurns.length;
+    const unstored = state.turns.slice(historyTurnOffset.current);
+    const turns = unstored.slice(0, capacity);
     const lastTurn = turns.at(-1);
     if (!lastTurn) return;
     const persistenceState = `${historyTurnOffset.current}:${state.turns.length}:${lastTurn.state}:${state.phase}`;
@@ -390,8 +397,6 @@ export function Workspace({
     lastPersistedState.current = persistenceState;
 
     const now = Date.now();
-    const existing = currentConversation.current;
-    const carriedTurns = existing?.turns.filter((turn) => turn.origin === "continued_context") ?? [];
     const conversation: ActiveConversation = {
       id: existing?.id ?? createConversationId(now),
       title: existing?.title ?? conversationTitle(turns[0].transcript),
@@ -418,10 +423,13 @@ export function Workspace({
       const active = currentConversation.current;
       const expectedRevision = active?.id === conversation.id
         ? active.revision
-        : conversation.revision;
+        : lastSaved.current?.id === conversation.id
+          ? lastSaved.current.revision
+          : conversation.revision;
       const { revision: _revision, ...write } = conversation;
       const result = await historyStore.save(write, expectedRevision);
       const saved: ConversationHistory = { ...write, revision: result.revision };
+      lastSaved.current = { id: conversation.id, revision: result.revision };
       if (currentConversation.current?.id === conversation.id) {
         currentConversation.current = {
           ...currentConversation.current,
@@ -435,6 +443,11 @@ export function Workspace({
     }).catch(() => {
       setHistoryError("This conversation could not be saved to local history.");
     });
+    if (unstored.length > capacity) {
+      historyTurnOffset.current += capacity;
+      currentConversation.current = undefined;
+      persistConversation(state);
+    }
   };
 
   const showHistory = async () => {

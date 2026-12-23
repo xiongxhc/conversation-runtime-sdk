@@ -2371,6 +2371,37 @@ describe("desktop app", () => {
     expect(screen.queryByText(notice)).toBeNull();
   });
 
+  it("rolls a long session into another stored conversation at the store's turn limit", async () => {
+    const historyStore = new FakeHistoryStore();
+    const session = new FakeSession(localState());
+    render(
+      <App connectSession={vi.fn(async () => session)} historyStore={historyStore} storage={memoryStorage()} />,
+    );
+    connectWithAbsolutePaths();
+    await screen.findByLabelText("Message");
+    const turns = Array.from({ length: 513 }, (_, index) =>
+      conversationTurn(BigInt(index + 1), `Question ${index + 1}`, "Answer", "completed"));
+
+    const pendingSave = historyStore.pauseNextSave();
+    act(() => session.emit(localState({ turns: turns.slice(0, 512) })));
+    act(() => session.emit(localState({ turns })));
+    await act(async () => pendingSave.resolve());
+
+    await waitFor(() => expect(historyStore.saved.at(-1)?.turns.at(-1)?.transcript).toBe("Question 513"));
+    const [first, second] = [historyStore.saved[0]!, historyStore.saved.at(-1)!];
+    expect(second.id).not.toBe(first.id);
+    expect(first.turns).toHaveLength(512);
+    expect(second.turns).toHaveLength(1);
+
+    act(() => session.emit(localState({
+      turns: [...turns, conversationTurn(514n, "Question 514", "Answer", "completed")],
+    })));
+    await waitFor(() => expect(historyStore.saved.at(-1)?.turns).toHaveLength(2));
+    expect(historyStore.saved.at(-1)?.id).toBe(second.id);
+    fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
+    expect(screen.queryByText("This conversation could not be saved to local history.")).toBeNull();
+  });
+
   it("catches Close rejection and allows an explicit return to setup", async () => {
     const session = new FakeSession(localState());
     session.close.mockRejectedValueOnce(new Error("native close detail"));
@@ -2803,6 +2834,7 @@ class FakeHistoryStore implements ConversationHistoryStore {
     const pendingSave = this.nextSave;
     this.nextSave = undefined;
     await pendingSave?.promise;
+    if (write.turns.length > 512) throw new Error("conversation history turn count is invalid");
     const existing = this.conversations.get(write.id);
     if (existing && existing.revision !== expectedRevision) {
       throw new Error("conversation history revision conflict");

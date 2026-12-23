@@ -444,6 +444,76 @@ async fn a_later_session_authorizes_the_same_segment_number_with_its_own_context
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_queued_reply_waits_until_the_person_has_finished_speaking() {
+    let started = VoiceActivity::SpeechStarted { at_ms: 0 };
+    let ended = VoiceInputEvent::Activity(VoiceActivity::SpeechEnded { at_ms: 0 });
+    let recognition_failure = || {
+        AdapterError::new("recognition stream failed").with_stage(RuntimeStage::SpeechRecognizer)
+    };
+    for speech_over in [
+        Some(Ok(ended)),
+        Some(Ok(VoiceInputEvent::Capture(CaptureEvent::Discontinuity {
+            at_ms: 0,
+        }))),
+        Some(Err(recognition_failure())),
+        // Pausing capture: no end of speech will follow.
+        None,
+    ] {
+        let (input, input_receiver) = mpsc::channel(32);
+        let language = Arc::new(MultiTurnLanguage::new([
+            LanguageOutcome::Hang,
+            LanguageOutcome::Text("Second reply."),
+        ]));
+        let runtime = VoiceSessionRuntime::new(
+            conversation_context(),
+            VoiceSessionAdapters::new(
+                Arc::new(TestVoiceIoFactory::new(
+                    input_receiver,
+                    Arc::new(MockContinuousAudioOutput::new()),
+                )),
+                language.clone(),
+                Arc::new(PerTurnSpeech),
+            ),
+        );
+        let mut events = runtime.start(policy()).await.unwrap();
+        assert_session_started(events.recv().await);
+        for (segment_id, text) in [(1, "first"), (2, "second")] {
+            input
+                .send(Ok(VoiceInputEvent::Recognition(
+                    RecognitionEvent::FinalizedUtterance(
+                        FinalizedUtterance::new(segment_id, text).unwrap(),
+                    ),
+                )))
+                .await
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        input
+            .send(Ok(VoiceInputEvent::Activity(started)))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            language.requests().len(),
+            1,
+            "the queued reply started over the person speaking"
+        );
+
+        match speech_over {
+            Some(event) => input.send(event).await.unwrap(),
+            None => runtime.pause_capture().await.unwrap(),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let requests = language.requests();
+        assert_eq!(requests.len(), 2, "the queued reply is kept");
+        assert_eq!(requests[1].transcript(), "second");
+        runtime.shutdown().await.unwrap();
+        drain_until_session_terminal(&mut events).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_empty_reply_fails_its_turn_with_events_the_wire_accepts() {
     let harness = VoiceSessionHarness::with_context_for_turn(
         conversation_context(),

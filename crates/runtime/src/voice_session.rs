@@ -612,6 +612,9 @@ struct VoiceLoop {
     speaker_identity: Option<SessionSpeakerIdentity>,
     /// The companion was interrupted, so the next turn's speech began during a response.
     barge_in_pending: bool,
+    /// Speech has started and not ended. Queued replies wait for it to be over; whatever can
+    /// lose the end event also clears this, so a lost event never holds them for good.
+    user_speaking: bool,
 }
 
 struct VoiceLoopDependencies {
@@ -695,6 +698,7 @@ impl VoiceLoop {
             transcript_cleanup: Arc::default(),
             speaker_identity,
             barge_in_pending: false,
+            user_speaking: false,
         }
     }
 
@@ -812,7 +816,8 @@ impl VoiceLoop {
                     if poll_producers => LoopSignal::Recorder(notice),
                 _ = wait_for_free_context(&self.context),
                     if poll_producers && self.state == VoiceLoopState::Listening
-                        && self.turn_events.is_none() && !self.automatic_responses.is_empty()
+                        && self.turn_events.is_none() && !self.user_speaking
+                        && !self.automatic_responses.is_empty()
                     => LoopSignal::AutomaticResponse,
                 input = self.input.recv(),
                     if poll_producers => LoopSignal::Input(input),
@@ -1105,6 +1110,7 @@ impl VoiceLoop {
                     CaptureOperationKind::Pause => CaptureState::Paused,
                     CaptureOperationKind::Resume => CaptureState::Active,
                 };
+                self.user_speaking &= operation.kind != CaptureOperationKind::Pause;
                 self.sync_recorder_capture_activity();
                 let event = match operation.kind {
                     CaptureOperationKind::Pause => VoiceSessionEvent::CapturePaused {
@@ -1244,6 +1250,7 @@ impl VoiceLoop {
                 self.deadline.disarm();
                 self.finalization_due = false;
                 self.active_segment_id = None;
+                self.user_speaking = false;
                 self.finalizer.observe_discontinuity();
                 None
             }
@@ -1269,6 +1276,7 @@ impl VoiceLoop {
                 self.finalizer = TurnFinalizer::new(self.final_silence_ms)
                     .expect("session final silence remains valid");
                 self.active_segment_id = None;
+                self.user_speaking = false;
                 if !self
                     .publish_reliable(VoiceSessionEvent::SessionFailed {
                         session_id: self.session_id,
@@ -1441,6 +1449,10 @@ impl VoiceLoop {
             _ => activity,
         };
         self.finalizer.observe_activity(finalizer_activity);
+        self.user_speaking = matches!(
+            activity,
+            VoiceActivity::SpeechStarted { .. } | VoiceActivity::SpeechContinued { .. }
+        );
         if !self.publish_best_effort(VoiceSessionEvent::VoiceActivity {
             session_id: self.session_id,
             activity,
@@ -1641,6 +1653,7 @@ impl VoiceLoop {
     async fn start_queued_automatic_response(&mut self) -> Result<(), RuntimeError> {
         if self.state != VoiceLoopState::Listening
             || self.turn_events.is_some()
+            || self.user_speaking
             || self.typed_turn_active().await
         {
             return Ok(());

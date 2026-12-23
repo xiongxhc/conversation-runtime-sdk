@@ -5,8 +5,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::credential::{validate_credential_env_name, Credential};
 use crate::openai_compatible_speech::{
-    cancelled_error, http_error, speech_client, speech_endpoint, validate_speech_text,
-    OpenAiCompatibleSpeechRequest,
+    cancelled_error, http_error, speech_client, speech_endpoint, stalled_error,
+    validate_speech_text, OpenAiCompatibleSpeechRequest, DEFAULT_STALL_TIMEOUT,
 };
 use crate::wav_pcm::parse_format;
 use crate::{
@@ -21,7 +21,6 @@ const FRAME_DURATION_MILLISECONDS: usize = 20;
 /// RIFF and data sizes a streaming server writes when it cannot know the length.
 const UNKNOWN_WAV_SIZES: [u32; 2] = [0, u32::MAX];
 const DEFAULT_RESPONSE_START_TIMEOUT: Duration = Duration::from_secs(30);
-const DEFAULT_STALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub struct OpenAiCompatibleStreamingSpeechConfig {
@@ -440,7 +439,7 @@ async fn await_transport<T>(
         _ = cancellation.cancelled() => Err(cancelled_error()),
         _ = sender.closed() => Err(receiver_closed_error()),
         result = tokio::time::timeout(stall_timeout, future) => {
-            result.map_err(|_| AdapterError::new("speech synthesis response stalled"))
+            result.map_err(|_| stalled_error())
         }
     }
 }

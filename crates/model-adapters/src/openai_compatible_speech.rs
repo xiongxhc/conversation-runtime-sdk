@@ -1,7 +1,10 @@
 use std::net::IpAddr;
+use std::pin::Pin;
+use std::time::Duration;
 
 use reqwest::redirect::Policy;
 use serde::Serialize;
+use tokio::time::{Instant, Sleep};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -11,6 +14,9 @@ use crate::{
 const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:8000/v1";
 const DEFAULT_MAX_TEXT_BYTES: usize = 64 * 1024;
 const DEFAULT_MAX_AUDIO_BYTES: usize = 16 * 1024 * 1024;
+/// Buffered servers synthesize the whole reply before the first audio byte.
+const DEFAULT_RESPONSE_START_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const DEFAULT_STALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub struct OpenAiCompatibleSpeechConfig {
@@ -24,6 +30,8 @@ pub struct OpenAiCompatibleSpeechConfig {
     repetition_penalty: Option<f32>,
     max_text_bytes: usize,
     max_audio_bytes: usize,
+    response_start_timeout: Duration,
+    stall_timeout: Duration,
     dialect: OpenAiCompatibleSpeechDialect,
 }
 
@@ -60,6 +68,8 @@ impl OpenAiCompatibleSpeechConfig {
             repetition_penalty: None,
             max_text_bytes: DEFAULT_MAX_TEXT_BYTES,
             max_audio_bytes: DEFAULT_MAX_AUDIO_BYTES,
+            response_start_timeout: DEFAULT_RESPONSE_START_TIMEOUT,
+            stall_timeout: DEFAULT_STALL_TIMEOUT,
             dialect: OpenAiCompatibleSpeechDialect::MlxAudio,
         })
     }
@@ -142,6 +152,30 @@ impl OpenAiCompatibleSpeechConfig {
         Ok(self)
     }
 
+    /// How long buffered synthesis may take to deliver its first audio byte.
+    /// Streaming synthesis has its own limits.
+    pub fn with_response_start_timeout(
+        mut self,
+        response_start_timeout: Duration,
+    ) -> Result<Self, AdapterError> {
+        if response_start_timeout.is_zero() {
+            return Err(configuration_error(
+                "response start timeout must be non-zero",
+            ));
+        }
+        self.response_start_timeout = response_start_timeout;
+        Ok(self)
+    }
+
+    /// How long a started buffered response may pause between reads.
+    pub fn with_stall_timeout(mut self, stall_timeout: Duration) -> Result<Self, AdapterError> {
+        if stall_timeout.is_zero() {
+            return Err(configuration_error("stall timeout must be non-zero"));
+        }
+        self.stall_timeout = stall_timeout;
+        Ok(self)
+    }
+
     pub fn with_dialect(mut self, dialect: OpenAiCompatibleSpeechDialect) -> Self {
         self.dialect = dialect;
         self
@@ -186,19 +220,28 @@ impl SpeechSynthesizer for OpenAiCompatibleSpeechSynthesizer {
                     .post(speech_endpoint(&self.config.endpoint))
                     .json(&payload)
                     .send();
+                let start_timeout = tokio::time::sleep(self.config.response_start_timeout);
+                tokio::pin!(start_timeout);
                 let response = tokio::select! {
                     biased;
                     _ = cancellation.cancelled() => return Err(cancelled_error()),
                     response = request_future => response
                         .map_err(|_| AdapterError::new("speech synthesis request failed"))?,
+                    _ = &mut start_timeout => return Err(stalled_error()),
                 };
 
                 if !response.status().is_success() {
                     return Err(http_error(response.status().as_u16()));
                 }
 
-                let bytes =
-                    read_audio(response, self.config.max_audio_bytes, &cancellation).await?;
+                let bytes = read_audio(
+                    response,
+                    self.config.max_audio_bytes,
+                    start_timeout,
+                    self.config.stall_timeout,
+                    &cancellation,
+                )
+                .await?;
                 let audio = SynthesizedAudio::new(bytes, AudioFormat::Wav);
                 audio.validate().map_err(|_| invalid_wav_error())?;
                 Ok(audio)
@@ -336,6 +379,8 @@ pub(crate) fn validate_speech_text(text: &str, max_text_bytes: usize) -> Result<
 async fn read_audio(
     mut response: reqwest::Response,
     max_audio_bytes: usize,
+    mut read_timeout: Pin<&mut Sleep>,
+    stall_timeout: Duration,
     cancellation: &CancellationToken,
 ) -> Result<Vec<u8>, AdapterError> {
     let mut bytes = Vec::new();
@@ -345,6 +390,7 @@ async fn read_audio(
             _ = cancellation.cancelled() => return Err(cancelled_error()),
             chunk = response.chunk() => chunk
                 .map_err(|_| AdapterError::new("failed to read speech synthesis output"))?,
+            _ = &mut read_timeout => return Err(stalled_error()),
         };
         let Some(chunk) = chunk else {
             break;
@@ -359,6 +405,7 @@ async fn read_audio(
             ));
         }
         bytes.extend_from_slice(&chunk);
+        read_timeout.as_mut().reset(Instant::now() + stall_timeout);
     }
 
     if bytes.is_empty() {
@@ -394,6 +441,10 @@ fn prioritize_terminal_result<T>(
 
 pub(crate) fn cancelled_error() -> AdapterError {
     AdapterError::new("speech synthesis cancelled")
+}
+
+pub(crate) fn stalled_error() -> AdapterError {
+    AdapterError::new("speech synthesis response stalled")
 }
 
 fn validate_configured_text(value: &str, field: &str) -> Result<(), AdapterError> {

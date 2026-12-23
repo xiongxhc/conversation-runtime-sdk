@@ -384,6 +384,77 @@ async fn cancellation_resolves_a_stalled_request() {
     assert_eq!(error.message(), "speech synthesis cancelled");
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_server_that_never_answers_fails_at_the_default_start_limit() {
+    let server = FakeSpeechServer::stalled().await;
+    let speech = synthesizer(server.endpoint());
+    let started = tokio::time::Instant::now();
+    let error = timeout(
+        Duration::from_secs(600),
+        speech.synthesize(
+            SpeechRequest::new(TurnId::new(1), "private text"),
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("buffered synthesis has no start limit")
+    .unwrap_err();
+    assert_eq!(error.message(), "speech synthesis response stalled");
+    assert!(started.elapsed() >= Duration::from_secs(120));
+}
+
+#[tokio::test]
+async fn a_body_that_stops_part_way_fails_at_the_stall_limit() {
+    let server = FakeSpeechServer::start(Response::SlowBody {
+        first_byte_delay: Duration::ZERO,
+        body: minimal_pcm_wav()[..12].to_vec(),
+        declared_length: 44,
+    })
+    .await;
+    let speech = limited_synthesizer(server.endpoint());
+    let error = timeout(
+        Duration::from_secs(5),
+        speech.synthesize(
+            SpeechRequest::new(TurnId::new(1), "private text"),
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("buffered synthesis has no stall limit")
+    .unwrap_err();
+    assert_eq!(error.message(), "speech synthesis response stalled");
+}
+
+// A server may send its headers at once and synthesize before the first byte.
+#[tokio::test]
+async fn the_start_limit_covers_the_wait_for_the_first_audio_byte() {
+    let wav = minimal_pcm_wav();
+    let server = FakeSpeechServer::start(Response::SlowBody {
+        first_byte_delay: Duration::from_millis(400),
+        declared_length: wav.len(),
+        body: wav.clone(),
+    })
+    .await;
+    let audio = limited_synthesizer(server.endpoint())
+        .synthesize(
+            SpeechRequest::new(TurnId::new(1), "private text"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(audio.bytes(), wav);
+}
+
+#[test]
+fn buffered_limits_must_be_non_zero() {
+    let config = OpenAiCompatibleSpeechConfig::new("local-model").unwrap();
+    assert!(config
+        .clone()
+        .with_response_start_timeout(Duration::ZERO)
+        .is_err());
+    assert!(config.with_stall_timeout(Duration::ZERO).is_err());
+}
+
 #[tokio::test]
 async fn cancellation_after_completed_success_response_wins() {
     let cancellation = CancellationToken::new();
@@ -542,6 +613,19 @@ async fn loopback_speech_proxy_child() {
         let _ = frames.recv().await;
         assert!(server.request_received().await);
     }
+}
+
+fn limited_synthesizer(endpoint: &str) -> OpenAiCompatibleSpeechSynthesizer {
+    OpenAiCompatibleSpeechSynthesizer::new(
+        OpenAiCompatibleSpeechConfig::new("local-model")
+            .unwrap()
+            .with_endpoint(endpoint)
+            .unwrap()
+            .with_response_start_timeout(Duration::from_secs(5))
+            .unwrap()
+            .with_stall_timeout(Duration::from_millis(100))
+            .unwrap(),
+    )
 }
 
 fn synthesizer(endpoint: &str) -> OpenAiCompatibleSpeechSynthesizer {
@@ -708,6 +792,12 @@ enum Response {
         location: String,
     },
     Stalled,
+    /// Headers at once, then the body, then an open connection.
+    SlowBody {
+        first_byte_delay: Duration,
+        body: Vec<u8>,
+        declared_length: usize,
+    },
 }
 
 async fn write_response(stream: &mut TcpStream, response: Response) {
@@ -741,6 +831,17 @@ async fn write_response(stream: &mut TcpStream, response: Response) {
             stream.write_all(response.as_bytes()).await.unwrap();
         }
         Response::Stalled => std::future::pending::<()>().await,
+        Response::SlowBody {
+            first_byte_delay,
+            body,
+            declared_length,
+        } => {
+            let headers = format!("HTTP/1.1 200 OK\r\nContent-Length: {declared_length}\r\n\r\n");
+            stream.write_all(headers.as_bytes()).await.unwrap();
+            tokio::time::sleep(first_byte_delay).await;
+            stream.write_all(&body).await.unwrap();
+            std::future::pending::<()>().await;
+        }
     }
 }
 

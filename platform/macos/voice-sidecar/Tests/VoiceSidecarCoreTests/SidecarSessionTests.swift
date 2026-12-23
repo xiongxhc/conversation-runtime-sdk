@@ -2205,3 +2205,114 @@ func aSessionAnswersInTheVersionOfItsStartSession() async throws {
             ]
     )
 }
+
+// MARK: - Pausing and resuming while a reply plays
+
+private func rendered(_ frame: PCMFrame) -> ChildFrame {
+    ChildFrame(
+        control: .playbackRendered(
+            sessionID: 7,
+            turnID: frame.turnID,
+            generationID: frame.generationID,
+            utteranceID: frame.utteranceID,
+            sequence: frame.sequence
+        )
+    )
+}
+
+private func accepted(_ frame: PCMFrame) -> ChildFrame {
+    ChildFrame(
+        control: .playbackAccepted(
+            sessionID: 7,
+            turnID: frame.turnID,
+            generationID: frame.generationID,
+            utteranceID: frame.utteranceID,
+            sequence: frame.sequence
+        )
+    )
+}
+
+private func hasFailure(_ events: RecordingEventSink) async -> Bool {
+    await events.frames.contains {
+        if case .failure = $0.control { true } else { false }
+    }
+}
+
+@Test(arguments: [SuspendingRecognitionService.Step.stop, .prepare])
+func aReplyKeepsPlayingWhileCaptureChanges(
+    suspendedStep: SuspendingRecognitionService.Step
+) async throws {
+    let recognition = SuspendingRecognitionService()
+    let events = RecordingEventSink()
+    let session = SidecarSession(
+        audioService: RecordingAudioService(),
+        recognitionService: recognition,
+        playbackService: RecordingPlaybackService(),
+        eventSink: events
+    )
+    try await startAndCapture(session)
+    let first = try pcmFrame(generationID: 5)
+    let second = try pcmFrame(generationID: 5, sequence: 1)
+    try await session.handleMedia(ChildFrame(audioSessionID: 7, frame: first))
+    let pause = ChildFrame(control: .pauseCapture(sessionID: 7, operationID: 2))
+    let resume = ChildFrame(control: .resumeCapture(sessionID: 7, operationID: 3))
+    if suspendedStep == .prepare {
+        try await session.handleControl(pause)
+    }
+    await recognition.suspend(at: suspendedStep)
+    let change = Task {
+        try await session.handleControl(suspendedStep == .stop ? pause : resume)
+    }
+    await recognition.waitUntilSuspended()
+
+    let playback = Task {
+        try await session.playbackRendered(first.identity)
+        try await session.handleMedia(ChildFrame(audioSessionID: 7, frame: second))
+        try await session.playbackRendered(second.identity)
+    }
+    #expect(await waitUntil { await events.frames.last == rendered(second) })
+    await recognition.release()
+    try await change.value
+    try await playback.value
+
+    #expect(await !hasFailure(events))
+    #expect(
+        await events.frames.suffix(4)
+            == [
+                rendered(first),
+                accepted(second),
+                rendered(second),
+                ChildFrame(
+                    control: suspendedStep == .stop
+                        ? .capturePaused(sessionID: 7, operationID: 2)
+                        : .captureResumed(sessionID: 7, operationID: 3)
+                ),
+            ]
+    )
+}
+
+@Test
+func aFrameTakenAsCapturePausesIsStillAccepted() async throws {
+    let playback = ControllablePlaybackService()
+    let events = RecordingEventSink()
+    let session = SidecarSession(
+        audioService: RecordingAudioService(),
+        recognitionService: RecordingRecognitionService(),
+        playbackService: playback,
+        eventSink: events
+    )
+    try await startAndCapture(session)
+    await playback.setSuspendEnqueue(true)
+    let frame = try pcmFrame(generationID: 5)
+    let media = Task {
+        try await session.handleMedia(ChildFrame(audioSessionID: 7, frame: frame))
+    }
+    await playback.waitUntilEnqueueStarted()
+    try await session.handleControl(
+        ChildFrame(control: .pauseCapture(sessionID: 7, operationID: 2))
+    )
+    await playback.releaseEnqueues()
+    try await media.value
+
+    #expect(await events.frames.last == accepted(frame))
+}

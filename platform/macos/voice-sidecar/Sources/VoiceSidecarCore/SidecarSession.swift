@@ -316,7 +316,7 @@ public actor SidecarSession {
             deferredMedia.append(frame)
             return
         }
-        try requireAvailableOperation()
+        try requireAvailablePlaybackOperation()
         guard let audio = frame.audio else {
             try await fail(
                 SidecarSessionError.expectedAudioFrame,
@@ -325,7 +325,7 @@ public actor SidecarSession {
         }
 
         do {
-            let (configuration, playbackPhase) = try requirePlaybackAvailable()
+            let configuration = try requirePlaybackAvailable()
             guard audio.sessionID == configuration.sessionID else {
                 throw SidecarSessionError.sessionMismatch
             }
@@ -344,7 +344,10 @@ public actor SidecarSession {
                 playbackIntervals.open(atNanoseconds: clock())
             }
             try await playbackService.enqueue(audio.frame)
-            guard phase == playbackPhase,
+            // The phase can change while the player takes the frame. The
+            // gateway waits for this acknowledgement unless the frame was
+            // flushed or the session is ending.
+            guard !isEnding,
                   playbackBuffer.contains(audio.frame.identity)
             else {
                 return
@@ -371,8 +374,8 @@ public actor SidecarSession {
         }
         do {
             await awaitStablePhase()
-        try requireAvailableOperation()
-            let (configuration, _) = try requirePlaybackAvailable()
+            try requireAvailablePlaybackOperation()
+            let configuration = try requirePlaybackAvailable()
             // Rendered acknowledgements cross several actors on their way
             // from the playback engine, so they can arrive out of order or
             // repeat after their frame already left the buffer. Playback is
@@ -1066,19 +1069,29 @@ public actor SidecarSession {
         return configuration
     }
 
-    private func requirePlaybackAvailable() throws -> (
-        SidecarConfiguration,
-        Phase
-    ) {
+    /// Pausing and resuming change capture only, so a reply plays through
+    /// both.
+    private func requirePlaybackAvailable() throws -> SidecarConfiguration {
         guard let configuration else {
             throw SidecarSessionError.invalidState
         }
         switch phase {
-        case .capturing, .paused:
-            return (configuration, phase)
+        case .capturing, .pausing, .paused, .resuming:
+            return configuration
         default:
             throw SidecarSessionError.invalidState
         }
+    }
+
+    private func requireAvailablePlaybackOperation() throws {
+        if phase == .pausing || phase == .resuming {
+            return
+        }
+        try requireAvailableOperation()
+    }
+
+    private var isEnding: Bool {
+        phase == .terminating || phase == .failing || phase == .terminated
     }
 
     private func requireAvailableOperation() throws {

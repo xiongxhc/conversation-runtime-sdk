@@ -12,11 +12,11 @@ use conversation_memory::{
 use conversation_model_adapters::{
     AdapterError, AdapterFuture, AudioDeviceStatus, AudioFrame, CaptureClockPair, CaptureEpoch,
     CaptureEvent, CaptureFinish, CaptureFinishBoundary, CaptureMetadata, ContinuousAudioOutput,
-    GenerationLanguageModel, GenerationLanguageRequest, GenerationTextDelta,
+    FinalizedUtterance, GenerationLanguageModel, GenerationLanguageRequest, GenerationTextDelta,
     MockContinuousAudioOutput, MockGenerationLanguageModel, MockStreamingSpeechSynthesizer,
-    MockVoiceCaptureControl, PcmFormat, PcmSampleFormat, PlaybackReceipt, StreamingSpeechRequest,
-    StreamingSpeechSynthesizer, VoiceCaptureControl, VoiceInput, VoiceInputEvent, VoiceIoFactory,
-    VoiceIoSession,
+    MockVoiceCaptureControl, PcmFormat, PcmSampleFormat, PlaybackReceipt, RecognitionEvent,
+    StreamingSpeechRequest, StreamingSpeechSynthesizer, VoiceCaptureControl, VoiceInput,
+    VoiceInputEvent, VoiceIoFactory, VoiceIoSession,
 };
 use conversation_protocol::{
     ClientVoiceSessionEvent, ComponentDescriptor, ComponentKind, ExecutionLocation, GenerationId,
@@ -26,9 +26,9 @@ use conversation_protocol::{
     UtteranceId, VoiceActivity, VoiceSessionEvent, VoiceSessionPolicy, VoiceTimingMilestone,
 };
 use conversation_runtime::{
-    ConversationContext, ConversationQualityController, RecordingSettings, SessionRecorder,
-    TextTurnEventStream, TextTurnRuntime, TranscriptCleanupRemovals, TranscriptCleanupStats,
-    VoiceSessionAdapters, VoiceSessionEventStream, VoiceSessionRuntime,
+    ConversationContext, ConversationQualityController, ConversationTurnSource, RecordingSettings,
+    SessionRecorder, TextTurnEventStream, TextTurnRuntime, TranscriptCleanupRemovals,
+    TranscriptCleanupStats, VoiceSessionAdapters, VoiceSessionEventStream, VoiceSessionRuntime,
 };
 use tempfile::TempDir;
 use tokio::sync::{mpsc, Notify};
@@ -356,6 +356,57 @@ async fn a_client_barge_in_after_completion_flushes_that_turn_only() {
         [(SESSION_ID, GenerationId::new(1))]
     );
     harness.shutdown(&mut events).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn speech_that_ends_during_a_typed_turn_is_answered_after_it() {
+    for provider_finalized in [false, true] {
+        let context = conversation_context();
+        let harness = VoiceSessionHarness::with_context(
+            context.clone(),
+            Arc::new(MockGenerationLanguageModel::new(["Voice response."])),
+        );
+        let mut events = harness.start().await;
+        assert_session_started(events.recv().await);
+        if provider_finalized {
+            harness.runtime.pause_capture().await.unwrap();
+        }
+        let typed = context
+            .begin_turn(ConversationTurnSource::Text, "typed question")
+            .await
+            .unwrap()
+            .identity();
+        if provider_finalized {
+            harness
+                .send(VoiceInputEvent::Recognition(
+                    RecognitionEvent::FinalizedUtterance(
+                        FinalizedUtterance::new(1, "spoken question").unwrap(),
+                    ),
+                ))
+                .await;
+        } else {
+            harness.engine_final(1, "spoken question").await;
+            harness.speech_ended(0).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(harness.language.requests().is_empty());
+
+        context.complete_turn(typed, "typed answer").await.unwrap();
+        let observed = drain_until_turn_terminal(&mut events).await;
+
+        assert!(
+            !observed
+                .iter()
+                .any(|event| matches!(event, VoiceSessionEvent::SessionFailed { .. })),
+            "a typed turn in progress is not a voice failure: {observed:?}"
+        );
+        assert_eq!(harness.language.requests().len(), 1);
+        assert_eq!(
+            harness.language.requests()[0].transcript(),
+            "spoken question"
+        );
+        harness.shutdown(&mut events).await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

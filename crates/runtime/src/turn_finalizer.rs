@@ -115,6 +115,11 @@ impl TurnFinalizer {
         })
     }
 
+    /// Takes back a finalization whose turn could not start, so the same text can finalize again.
+    pub(crate) fn reopen(&mut self) {
+        self.finalized = false;
+    }
+
     pub fn finalize_ready(&mut self, now_ms: u64) -> Option<FinalizedTranscript> {
         if self.finalized {
             return None;

@@ -38,6 +38,8 @@ const MAX_PENDING_RELIABLE_EVENTS: usize = SESSION_EVENT_BUFFER_SIZE;
 const MAX_PENDING_PARTIAL_SEGMENTS: usize = SESSION_EVENT_BUFFER_SIZE;
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 const LATE_RECOGNITION_SETTLE_MS: u64 = 120;
+/// How often a voice turn held back by a typed turn looks for the shared context to be free.
+const TYPED_TURN_POLL: Duration = Duration::from_millis(50);
 const MAX_PENDING_SEGMENTS: usize = 32;
 /// Recorder notices are few and bounded (each limit warns and stops at most a handful of times,
 /// health reports only on change or doubling), so this never fills in practice; if it did, the
@@ -801,7 +803,7 @@ impl VoiceLoop {
                     if self.completion.is_some() => LoopSignal::Completion(completion),
                 notice = wait_for_recorder_notice(&mut self.capture_recorder),
                     if poll_producers => LoopSignal::Recorder(notice),
-                _ = std::future::ready(()),
+                _ = wait_for_free_context(&self.context),
                     if poll_producers && self.state == VoiceLoopState::Listening
                         && self.turn_events.is_none() && !self.automatic_responses.is_empty()
                     => LoopSignal::AutomaticResponse,
@@ -1483,6 +1485,10 @@ impl VoiceLoop {
 
     async fn start_ready_turn(&mut self) -> Result<(), RuntimeError> {
         self.finalization_due = false;
+        if self.response_mode == VoiceResponseMode::Automatic && self.typed_turn_active().await {
+            self.deadline.arm_after(TYPED_TURN_POLL);
+            return Ok(());
+        }
         let Some(finalized) = self.finalizer.finalize_ready(self.clock.now_ms()) else {
             return Ok(());
         };
@@ -1500,7 +1506,7 @@ impl VoiceLoop {
             return Ok(());
         }
         let voice = self.voice_request(segment_id, &text, final_segments);
-        let started = self
+        let started = match self
             .turn_runtime
             .start_turn_with_voice(
                 ConversationTurnSource::Voice {
@@ -1509,7 +1515,18 @@ impl VoiceLoop {
                 text.clone(),
                 voice,
             )
-            .await?;
+            .await
+        {
+            Ok(started) => started,
+            // A typed turn took the context after the check above.
+            Err(_) if self.typed_turn_active().await => {
+                self.finalizer.reopen();
+                self.active_segment_id = Some(segment_id);
+                self.deadline.arm_after(TYPED_TURN_POLL);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
         let identity = started.identity();
         let turn_id = identity.turn_id();
         let generation_id = identity.generation_id();
@@ -1550,6 +1567,12 @@ impl VoiceLoop {
             pending_rendered: None,
         });
         Ok(())
+    }
+
+    /// Typed turns share the conversation context and may run while capture is paused. Speech
+    /// that ends meanwhile waits for the context instead of failing the session.
+    async fn typed_turn_active(&self) -> bool {
+        self.turn_events.is_none() && self.context.active_turn().await.is_some()
     }
 
     async fn admit_finalized_utterance(
@@ -1609,15 +1632,22 @@ impl VoiceLoop {
     }
 
     async fn start_queued_automatic_response(&mut self) -> Result<(), RuntimeError> {
-        if self.state != VoiceLoopState::Listening || self.turn_events.is_some() {
+        if self.state != VoiceLoopState::Listening
+            || self.turn_events.is_some()
+            || self.typed_turn_active().await
+        {
             return Ok(());
         }
         if let Some((segment_id, text)) = self.automatic_responses.pop_front() {
             // Queued automatic responses come from finalized utterances: one segment each.
             if let Err(error) = self
-                .start_segment_response(segment_id, text, 1, false)
+                .start_segment_response(segment_id, text.clone(), 1, false)
                 .await
             {
+                if self.typed_turn_active().await {
+                    self.automatic_responses.push_front((segment_id, text));
+                    return Ok(());
+                }
                 self.publish_reliable(VoiceSessionEvent::ResponseSkipped {
                     session_id: self.session_id,
                     segment_id,
@@ -2330,6 +2360,12 @@ async fn wait_for_capture_operation(
     match operation.as_mut() {
         Some(operation) => (&mut operation.task).await,
         None => pending().await,
+    }
+}
+
+async fn wait_for_free_context(context: &ConversationContext) {
+    while context.active_turn().await.is_some() {
+        tokio::time::sleep(TYPED_TURN_POLL).await;
     }
 }
 
@@ -3389,13 +3425,15 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn finalized_response_shutdown_and_start_failure_are_explicit() {
-        for blocked_start in [false, true] {
+        for failed_start in [false, true] {
             let session_id = SessionId::new(1);
             let context = ConversationContext::new(ConversationQualityController::new(
                 PersonaProfile::default(),
                 ResponseControls::default(),
                 ConversationMode::DirectAnswer,
-            ));
+            ))
+            // No turn identity is left to start with.
+            .with_test_sequence_for_test(if failed_start { u64::MAX } else { 0 });
             let policy = VoiceSessionPolicy::new(
                 session_id,
                 PrivacyMode::Cloud,
@@ -3437,43 +3475,27 @@ mod tests {
                     speaker_identity: None,
                 },
             );
-            let occupied = if blocked_start {
-                Some(
-                    context
-                        .begin_turn(ConversationTurnSource::Text, "occupied")
-                        .await
-                        .unwrap(),
-                )
-            } else {
-                None
-            };
             let first = loop_
                 .admit_finalized_utterance(FinalizedUtterance::new(1, "first").unwrap())
                 .await;
-            if !blocked_start {
+            if !failed_start {
                 loop_
                     .admit_finalized_utterance(FinalizedUtterance::new(2, "second").unwrap())
-                    .await
-                    .unwrap();
-            }
-            if let Some(occupied) = occupied {
-                context
-                    .discard_turn(occupied.identity(), false)
                     .await
                     .unwrap();
             }
             drop(commands);
             let terminal = loop_.run().await;
             let observed: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
-            assert_eq!(first.is_err(), blocked_start);
+            assert_eq!(first.is_err(), failed_start);
             assert_eq!(
                 observed
                     .iter()
                     .filter(|event| matches!(event, VoiceSessionEvent::TranscriptFinal { .. }))
                     .count(),
-                if blocked_start { 1 } else { 2 }
+                if failed_start { 1 } else { 2 }
             );
-            if blocked_start {
+            if failed_start {
                 assert!(observed.iter().any(|event|matches!(event,VoiceSessionEvent::ResponseSkipped {segment_id:1,reason,..} if reason=="automatic_response_start_failed")),"published wording must get an explicit failed response disposition");
             } else {
                 assert!(

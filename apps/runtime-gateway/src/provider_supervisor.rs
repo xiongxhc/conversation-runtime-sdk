@@ -17,7 +17,8 @@ const READINESS_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Bounds one readiness probe so a hung endpoint cannot stall polling; the
 /// host's startup timeout bounds readiness as a whole.
 const READINESS_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
-const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
+/// A model server needs a moment to let go of its memory, more so on a busy machine.
+const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 #[cfg(unix)]
 const GROUP_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const KILL_WAIT_TIMEOUT: Duration = Duration::from_secs(1);

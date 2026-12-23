@@ -626,12 +626,19 @@ fn python_executable() -> PathBuf {
     .expect("Python is required for the provider lifecycle fixture")
 }
 
+/// A free port that no other test gets, from below the range outgoing connections use. It is
+/// tried by connecting: a listener opened here would be inherited by a process another test is
+/// just starting, and would hold the port until that process runs its own program.
 fn unused_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let step = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let offset = (std::process::id().wrapping_mul(97).wrapping_add(step)) % 25_000;
+        let port = 20_000 + u16::try_from(offset).unwrap();
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            return port;
+        }
+    }
 }
 
 fn managed_provider_fixture() -> &'static str {
@@ -736,8 +743,10 @@ fn start_benchmark(
 fn managed_benchmark_provider_fixture() -> &'static str {
     r#"
 import http.server
+import os
 import signal
 import sys
+import time
 
 port, provider_stopped, benchmark_started, benchmark_dropped = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -762,6 +771,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 def stop(signum, frame):
+    # A benchmark dropped before this signal is still being recorded by its own thread.
+    for _ in range(80):
+        if not os.path.exists(benchmark_started) or os.path.exists(benchmark_dropped):
+            break
+        time.sleep(0.01)
     open(provider_stopped, "w", encoding="utf-8").write("stopped")
     raise SystemExit(0)
 signal.signal(signal.SIGTERM, stop)

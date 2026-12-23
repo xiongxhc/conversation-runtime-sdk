@@ -603,10 +603,11 @@ async fn compiled_gateway_exits_cleanly_when_the_client_leaves_during_provider_s
         port,
         &provider_dir,
         "literal",
-        1_500,
+        // Far longer than the gateway may take to leave.
+        110_000,
         0,
         ProviderEnvironmentPolicy::Clear,
-        10_000,
+        120_000,
     );
     let config = GatewayDeploymentConfig::builder(LanguageDeployment::ollama_compatible(
         "fixture-provider",
@@ -620,7 +621,6 @@ async fn compiled_gateway_exits_cleanly_when_the_client_leaves_during_provider_s
     let config_path = temporary.path().join("gateway.toml");
     tokio::fs::write(&config_path, config).await.unwrap();
 
-    let started = Instant::now();
     let mut gateway = support::gateway_command(&config_path).spawn().unwrap();
     let stderr = gateway.stderr.take().unwrap();
     let stderr_task = tokio::spawn(async move {
@@ -634,6 +634,7 @@ async fn compiled_gateway_exits_cleanly_when_the_client_leaves_during_provider_s
     let provider_pid = read_pid(&provider_dir).await;
     // The client goes away while the provider is still becoming ready.
     drop(gateway.stdin.take());
+    let left = Instant::now();
 
     let status = match timeout(support::PROCESS_TIMEOUT, gateway.wait()).await {
         Ok(status) => status.unwrap(),
@@ -647,9 +648,9 @@ async fn compiled_gateway_exits_cleanly_when_the_client_leaves_during_provider_s
     // Nothing failed: the provider was abandoned because nobody was left to use it.
     assert!(status.success(), "exit status: {status:?}");
     assert!(
-        started.elapsed() < Duration::from_millis(1_400),
+        left.elapsed() < Duration::from_secs(30),
         "the gateway waited for readiness nobody needed: {:?}",
-        started.elapsed()
+        left.elapsed()
     );
     assert_eq!(String::from_utf8(stderr_task.await.unwrap()).unwrap(), "");
     support::assert_process_reaped(provider_pid).await;
@@ -928,12 +929,19 @@ fn python_executable() -> PathBuf {
     .expect("a real Python executable is required for provider process fixtures")
 }
 
+/// A free port that no other test gets, from below the range outgoing connections use. It is
+/// tried by connecting: a listener opened here would be inherited by a process another test is
+/// just starting, and would hold the port until that process runs its own program.
 fn unused_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let step = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let offset = (std::process::id().wrapping_mul(97).wrapping_add(step)) % 25_000;
+        let port = 20_000 + u16::try_from(offset).unwrap();
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            return port;
+        }
+    }
 }
 
 fn readiness_url(port: u16) -> String {

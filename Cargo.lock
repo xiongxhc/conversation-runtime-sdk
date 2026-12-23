@@ -620,6 +620,7 @@ dependencies = [
  "conversation-memory",
  "conversation-model-adapters",
  "conversation-protocol",
+ "conversation-runtime",
  "libc",
  "pinyin",
  "ring",

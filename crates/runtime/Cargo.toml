@@ -24,6 +24,8 @@ libc.workspace = true
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+# The crate's own tests inject recording failures, so they build with that feature even alone.
+conversation-runtime = { path = ".", features = ["recording-test-support"] }
 tempfile.workspace = true
 
 [lints]

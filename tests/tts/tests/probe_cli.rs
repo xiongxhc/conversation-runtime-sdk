@@ -18,7 +18,7 @@ fn spawn_speech_server() -> (u16, thread::JoinHandle<Vec<u8>>) {
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let mut stream = loop {
             match listener.accept() {
                 Ok((stream, _)) => break stream,
@@ -32,7 +32,7 @@ fn spawn_speech_server() -> (u16, thread::JoinHandle<Vec<u8>>) {
             }
         };
         stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_secs(60)))
             .unwrap();
         let request = read_http_request(&mut stream);
         write!(

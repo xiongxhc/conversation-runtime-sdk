@@ -278,3 +278,30 @@ func playbackOnAnEngineThatStoppedUnderneathFails() throws {
     voice.resetPlayback()
     #expect(!voice.player.isPlaying)
 }
+
+private let deviceUnavailable = SidecarServiceFailure(
+    stage: .audioCapture,
+    code: .audioDeviceUnavailable
+)
+
+@Test
+func aCaptureFaultDuringStartFailsTheStart() throws {
+    let (voice, format) = try offlineEngine()
+    voice.captureFault()
+
+    #expect(throws: deviceUnavailable) {
+        try beginRunning(voice, format)
+    }
+    #expect(!voice.isRunning)
+}
+
+@Test
+func anEngineThatStoppedDuringStartFailsTheStart() throws {
+    let (voice, format) = try offlineEngine()
+    voice.engine.stop()
+
+    #expect(throws: deviceUnavailable) {
+        try beginRunning(voice, format)
+    }
+    #expect(!voice.isRunning)
+}

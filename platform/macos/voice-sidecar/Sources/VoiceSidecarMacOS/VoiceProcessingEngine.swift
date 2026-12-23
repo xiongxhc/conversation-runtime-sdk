@@ -384,6 +384,8 @@ public final class VoiceProcessingEngine:
     private var outputSignature: FormatSignature?
     private var running = false
     private var captureActive = false
+    /// Capture faulted before the engine was marked running.
+    private var faultedDuringStart = false
     private var resolvedPlaybackFormat: AVAudioFormat
 
     public var playbackFormat: AVAudioFormat {
@@ -561,6 +563,9 @@ public final class VoiceProcessingEngine:
         try Self.requireUsable(inputFormat)
         try Self.requireUsable(outputFormat)
 
+        stateLock.withLock {
+            faultedDuringStart = false
+        }
         do {
             try inputNode.setVoiceProcessingEnabled(true)
             // The voice-processing unit's AGC boosts the quiet-room noise
@@ -621,21 +626,42 @@ public final class VoiceProcessingEngine:
         }
     }
 
+    /// Marks a started engine running. From here a device change or a
+    /// capture fault reaches the failure handler; one that came earlier
+    /// reached nothing, and shows as a recorded fault or a stopped engine.
     func beginRunning(
         configuration: SidecarConfiguration,
         inputFormat: AVAudioFormat,
         outputFormat: AVAudioFormat,
         playbackFormat: AVAudioFormat
     ) throws {
-        stateLock.withLock {
+        let faulted = stateLock.withLock {
             sessionID = configuration.sessionID
             inputSignature = FormatSignature(inputFormat)
             outputSignature = FormatSignature(outputFormat)
             resolvedPlaybackFormat = playbackFormat
             running = true
             captureActive = true
+            return faultedDuringStart
         }
         installConfigurationObserver()
+        guard !faulted, engine.isRunning else {
+            let observer = stateLock.withLock {
+                running = false
+                captureActive = false
+                sessionID = nil
+                let observer = configurationObserver
+                configurationObserver = nil
+                return observer
+            }
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            throw SidecarServiceFailure(
+                stage: .audioCapture,
+                code: .audioDeviceUnavailable
+            )
+        }
     }
 
     public func pauseCapture() async throws {
@@ -868,6 +894,7 @@ public final class VoiceProcessingEngine:
         let fatal: (UInt64, FailureHandler?, CaptureBufferPump?, Bool)? =
             stateLock.withLock {
                 guard running, let sessionID else {
+                    faultedDuringStart = true
                     return nil
                 }
                 running = false

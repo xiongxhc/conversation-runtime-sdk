@@ -447,6 +447,15 @@ as a `started` line; a turn shows in the app. One turn can hold several segments
    10 s. An automated test runs 11 silent minutes through the SenseVoice backend when its model is
    installed, and others show that the cut changes no sample of the turn audio that follows; the
    WhisperKit transcriber that the cut replaces is not run by any test.
+4. While the companion is speaking a long reply, connect or disconnect a headset, so that the
+   input or output device changes. The session must end with a reported failure, not with an
+   unexplained exit of the voice sidecar. The automated test stops an engine that renders offline
+   under a playing reply and shows that the next frame is refused; it changes no real device.
+5. Start a session and change the input device in the same moment, several times. Each session
+   must either hear speech or report `audio_device_unavailable`; none may report that capture
+   started and then stay silent. The automated tests record a capture fault, and stop an offline
+   engine, before the engine is marked running and show that the start fails; none changes a real
+   device or runs the whole start.
 
 Write down the device used for input and the device used for output, the backend and the
 `speech_start_ms` for each session, and whether each condition held.

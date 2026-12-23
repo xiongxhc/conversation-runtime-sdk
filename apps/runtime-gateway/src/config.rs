@@ -36,7 +36,7 @@ use conversation_runtime::{
 use conversation_speaker_embedding::{
     ModelVoiceEmbedder, SpeakerEmbeddingEngine, SpeakerEmbeddingKind, SpeakerEmbeddingLoadError,
 };
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::media_server::{
     MediaServerConfig, MediaTlsConfig, DEFAULT_MEDIA_PACKET_READ_TIMEOUT_MS,
@@ -1631,7 +1631,14 @@ fn resolve_mode(
                 "asr is local while mode selects api for {part}, and local asr hears the voice sidecar microphone rather than [media]: remove [media] or select api for asr in mode_overrides"
             )));
         }
-        document.remove("media");
+        if document
+            .remove("media")
+            .is_some_and(|media| !shape_is_valid::<MediaConfig>(&media))
+        {
+            return Err(config_error(
+                "[media] has an unknown, missing, or mistyped key",
+            ));
+        }
     }
 
     // A host only an unselected block uses is not started.
@@ -1644,6 +1651,11 @@ fn resolve_mode(
     .filter_map(|section| section.get("provider_host")?.as_str().map(str::to_owned))
     .collect();
     if let Some(toml::Value::Array(hosts)) = document.get_mut("provider_hosts") {
+        if !hosts.iter().all(shape_is_valid::<ProviderHost>) {
+            return Err(config_error(
+                "[[provider_hosts]] has an unknown, missing, or mistyped key",
+            ));
+        }
         hosts.retain(|host| {
             host.get("id")
                 .and_then(toml::Value::as_str)
@@ -1661,18 +1673,19 @@ fn selected_side(value: &toml::Value) -> Option<ExecutionConfig> {
     }
 }
 
-/// Whether a block deserializes as the section it would replace. Only the outcome is kept: a
-/// deserializer message can quote the offending value.
+/// Whether a block deserializes as the section it would replace.
 fn block_shape_is_valid(part: &str, block: &toml::Value) -> bool {
-    let Ok(text) = toml::to_string(block) else {
-        return false;
-    };
     match part {
-        "language" => toml::from_str::<LanguageConfig>(&text).is_ok(),
-        "asr" => toml::from_str::<VoiceAsrConfig>(&text).is_ok(),
-        "speech" => toml::from_str::<VoiceSpeechConfig>(&text).is_ok(),
-        _ => toml::from_str::<VoiceDiarizationConfig>(&text).is_ok(),
+        "language" => shape_is_valid::<LanguageConfig>(block),
+        "asr" => shape_is_valid::<VoiceAsrConfig>(block),
+        "speech" => shape_is_valid::<VoiceSpeechConfig>(block),
+        _ => shape_is_valid::<VoiceDiarizationConfig>(block),
     }
+}
+
+/// Only the outcome is kept: a deserializer message can quote the offending value.
+fn shape_is_valid<T: DeserializeOwned>(value: &toml::Value) -> bool {
+    toml::to_string(value).is_ok_and(|text| toml::from_str::<T>(&text).is_ok())
 }
 
 const fn side_name(side: ExecutionConfig) -> &'static str {

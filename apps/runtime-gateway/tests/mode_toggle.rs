@@ -458,6 +458,30 @@ fn the_unselected_block_is_checked_for_shape_but_not_for_this_machine() {
 }
 
 #[test]
+fn a_dropped_host_or_media_bridge_is_checked_for_shape() {
+    let fixture = Fixture::new();
+    // Only the unselected local blocks name a host in api mode, and local mode drops [media].
+    let api = fixture.config(r#"mode = "api""#, true);
+    let local = fixture.config(r#"mode = "local""#, true);
+    for (broken, named) in [
+        (
+            api.replacen("startup_timeout_ms", "startup_timeuot_ms", 1),
+            "[[provider_hosts]]",
+        ),
+        (
+            local.replacen("bind = \"127.0.0.1:0\"", "bnd = \"127.0.0.1:0\"", 1),
+            "[media]",
+        ),
+    ] {
+        let error = GatewayConfig::validate(&fixture.write(&broken))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(named), "{named}: {error}");
+        assert!(!error.contains("127.0.0.1"), "{error}");
+    }
+}
+
+#[test]
 fn the_gateway_binary_prints_the_configuration_error_without_private_values() {
     let fixture = Fixture::new();
     let missing_block = fixture.config(r#"mode = "api""#, true).replacen(

@@ -501,6 +501,30 @@ async fn clustered_segments_carry_anonymous_labels_on_the_media_timeline() {
 }
 
 #[tokio::test]
+async fn a_long_recording_may_mint_more_clusters_than_one_window_may() {
+    set_credential();
+    let answer = json!({"task":"transcribe","duration":3.0,"text":"one two","segments":[
+        {"id":"p0","type":"transcript.text.segment","start":0.0,"end":0.5,"text":"one","speaker":"A"},
+        {"id":"p1","type":"transcript.text.segment","start":0.5,"end":1.0,"text":"two","speaker":"B"},
+    ]});
+    let server = DiarizationServer::start((0..33).map(|_| Reply::body(answer.clone()))).await;
+    let result = diarize(
+        &server,
+        (0..33).map(|index| window(index * 3000)),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let clusters: Vec<_> = result
+        .segments()
+        .iter()
+        .map(|segment| segment.speaker_cluster().unwrap().to_owned())
+        .collect();
+    let expected: Vec<_> = (1..=66).map(|index| format!("cluster-{index}")).collect();
+    assert_eq!(clusters, expected);
+}
+
+#[tokio::test]
 async fn a_provider_identity_never_reaches_the_result() {
     set_credential();
     let server = DiarizationServer::start([Reply::body(json!({

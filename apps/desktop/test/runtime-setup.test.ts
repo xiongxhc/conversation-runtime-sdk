@@ -14,7 +14,7 @@ describe("TauriRuntimeSetupClient", () => {
 
     await expect(client.discoverModels(endpoint)).resolves.toEqual(["first-local", "second-local"]);
     expect(native.calls).toEqual([
-      { command: "discover_local_models", args: { endpoint, managedProvider: null } },
+      { command: "discover_local_models", args: { endpoint } },
     ]);
   });
 

@@ -199,7 +199,8 @@ do not run it from CI, a developer laptop on a public network, or an untrusted b
    greater than the reconnect window. `packet_read_timeout_ms` bounds only completion of an
    already-started authenticated media packet; an idle authenticated bridge remains connected
    until normal cancellation, disconnect, replacement by a newer connection with the same
-   credential, or lease expiry. Confirm that removing either TLS file
+   credential, or lease expiry. A bridge whose host vanishes without closing is reported lost after
+   about 35 seconds; unplug its network once and confirm that. Confirm that removing either TLS file
    reference makes startup fail, and that the listener does not start before the configuration is
    valid.
 

@@ -695,6 +695,17 @@ impl MediaListener for TcpListener {
     }
 }
 
+/// A bridge whose host sleeps or changes network sends no close. Its kernel stops answering these
+/// probes, so the read fails and the lease is reported lost after about 35 seconds. A live bridge
+/// that is only quiet answers them and stays connected.
+fn watch_for_silent_loss(stream: &tokio::net::TcpStream) -> std::io::Result<()> {
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(15))
+        .with_interval(Duration::from_secs(5))
+        .with_retries(4);
+    socket2::SockRef::from(stream).set_tcp_keepalive(&keepalive)
+}
+
 async fn accept_loop(
     listener: impl MediaListener,
     tls: Option<TlsAcceptor>,
@@ -705,6 +716,8 @@ async fn accept_loop(
             _ = inner.cancellation.cancelled() => return,
             accepted = listener.accept() => match accepted {
                 Ok((stream, _peer)) => {
+                    // Best effort: without it a vanished bridge is only noticed later.
+                    let _ = watch_for_silent_loss(&stream);
                     #[cfg(feature = "media-admission-evidence")]
                     let evidence_context = match stream.local_addr() {
                         Ok(local) => inner.evidence.as_ref().map(|journal| journal.context(EvidenceTransport::Tcp { peer: _peer, local })),
@@ -3509,6 +3522,27 @@ mod timing_domain_tests {
             }
             self.listener.accept().await
         }
+    }
+
+    #[tokio::test]
+    async fn bridge_sockets_are_probed_for_silent_loss() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        super::watch_for_silent_loss(&stream).unwrap();
+        let socket = socket2::SockRef::from(&stream);
+        assert!(socket.keepalive().unwrap());
+        assert_eq!(
+            socket.tcp_keepalive_time().unwrap(),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            socket.tcp_keepalive_interval().unwrap(),
+            Duration::from_secs(5)
+        );
+        assert_eq!(socket.tcp_keepalive_retries().unwrap(), 4);
     }
 
     #[tokio::test]

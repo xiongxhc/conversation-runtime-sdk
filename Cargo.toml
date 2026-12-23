@@ -51,6 +51,8 @@ rusqlite = { version = "0.40.1", default-features = false, features = ["bundled"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+# Already in the tree through tokio; direct only to set TCP keepalive on bridge sockets.
+socket2 = "0.6"
 tempfile = "3"
 toml = "0.8"
 # Loads and runs the voice embedding models. No build or startup downloads a model or a

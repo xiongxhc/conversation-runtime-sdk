@@ -188,7 +188,7 @@ impl Items {
                 }
             }
             "conversation.item.input_audio_transcription.delta" => {
-                let delta = text(event, "delta", true)?;
+                let delta = text(event, "delta")?;
                 let event_id = identifier(&event["event_id"])?;
                 let fingerprint: [u8; 32] = Sha256::digest(delta.as_bytes()).into();
                 if let Some((_, previous)) =
@@ -220,7 +220,7 @@ impl Items {
                 item.orphan_at.get_or_insert(now);
             }
             "conversation.item.input_audio_transcription.completed" => {
-                let completed = text(event, "transcript", false)?;
+                let completed = text(event, "transcript")?;
                 if item
                     .completed
                     .as_deref()
@@ -298,12 +298,16 @@ impl Items {
             };
             let mut item = self.pending.remove(&id).expect("ready item exists");
             let text = item.completed.as_ref().expect("completed item").clone();
-            completed.push(Completed {
-                text,
-                start_ms: item.start_ms,
-                end_ms: item.end_ms,
-                capture: item.capture.finish(&self.ledger),
-            });
+            // A cough or a door slam completes without words: it holds its place
+            // in the chain but there is nothing to publish.
+            if !text.trim().is_empty() {
+                completed.push(Completed {
+                    text,
+                    start_ms: item.start_ms,
+                    end_ms: item.end_ms,
+                    capture: item.capture.finish(&self.ledger),
+                });
+            }
             item.capture = Tracker::default();
             item.delta.clear();
             item.delta_replays.clear();
@@ -333,10 +337,10 @@ fn offset(event: &Value, key: &str) -> Result<u64, AdapterError> {
         .ok_or_else(|| protocol_error("invalid provider sample offset"))
 }
 
-fn text<'a>(event: &'a Value, key: &str, allow_empty: bool) -> Result<&'a str, AdapterError> {
+fn text<'a>(event: &'a Value, key: &str) -> Result<&'a str, AdapterError> {
     event[key]
         .as_str()
-        .filter(|text| text.len() <= MAX_TEXT_BYTES && (allow_empty || !text.trim().is_empty()))
+        .filter(|text| text.len() <= MAX_TEXT_BYTES)
         .ok_or_else(|| protocol_error("invalid bounded transcript"))
 }
 
@@ -361,10 +365,10 @@ fn validate_replay(
         "input_audio_buffer.speech_stopped" => item.end_ms == Some(offset(event, "audio_end_ms")?),
         "input_audio_buffer.committed" => item.predecessor.as_ref() == predecessor,
         "conversation.item.input_audio_transcription.completed" => {
-            item.completed.as_deref() == Some(text(event, "transcript", false)?)
+            item.completed.as_deref() == Some(text(event, "transcript")?)
         }
         "conversation.item.input_audio_transcription.delta" => {
-            text(event, "delta", true)?;
+            text(event, "delta")?;
             true
         }
         _ => false,
@@ -545,6 +549,34 @@ mod tests {
         let finals = items.ready(now + Duration::from_secs(5)).unwrap();
         assert_eq!(finals[0].text, "kept");
         assert_eq!(finals[0].end_ms, None);
+    }
+
+    #[test]
+    fn a_wordless_item_is_retired_without_a_final_and_keeps_the_chain() {
+        for wordless in ["", " \n"] {
+            let now = Instant::now();
+            let mut items = Items::default();
+            let completed = |id: &str, text: &str| json!({"type":"conversation.item.input_audio_transcription.completed","item_id":id,"content_index":0,"transcript":text});
+            for event in [
+                json!({"type":"input_audio_buffer.speech_stopped","item_id":"A","audio_end_ms":20}),
+                json!({"type":"input_audio_buffer.committed","item_id":"A","previous_item_id":null}),
+                completed("A", wordless),
+            ] {
+                items.apply(&event, now).unwrap();
+            }
+            assert!(items.ready(now).unwrap().is_empty());
+            for event in [
+                completed("A", wordless),
+                json!({"type":"input_audio_buffer.speech_stopped","item_id":"B","audio_end_ms":40}),
+                json!({"type":"input_audio_buffer.committed","item_id":"B","previous_item_id":"A"}),
+                completed("B", "kept"),
+            ] {
+                items.apply(&event, now).unwrap();
+            }
+            let finals = items.ready(now).unwrap();
+            assert_eq!(finals.len(), 1);
+            assert_eq!(finals[0].text, "kept");
+        }
     }
 
     #[test]

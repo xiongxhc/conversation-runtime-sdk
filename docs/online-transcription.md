@@ -41,7 +41,8 @@ through configuration.
 
 Provider commit predecessors order completed items. Completed text replaces the
 provisional delta candidate; deltas alone never emit a final. A later item that
-completes first waits for its predecessor. Unknown/forked/conflicting order or
+completes first waits for its predecessor. An item that completes with no words
+keeps its place in that order and emits no final. Unknown/forked/conflicting order or
 expired progress yields an explicit incomplete recognition failure.
 
 The new provider-neutral `FinalizedUtterance` bypasses the offline hypothesis/

@@ -709,6 +709,30 @@ async fn compiled_gateway_ignores_an_interrupt_while_a_client_owns_its_input() {
         .success());
 }
 
+#[tokio::test]
+async fn compiled_gateway_exits_while_its_output_is_stalled() {
+    let temporary = tempfile::tempdir().unwrap();
+    let config = support::config_contents(&format!("http://127.0.0.1:{}", unused_port()), None);
+    let config_path = temporary.path().join("gateway.toml");
+    tokio::fs::write(&config_path, config).await.unwrap();
+    // An output that is already full and is never read, so the first frame cannot be written.
+    let (_unread, mut output) = std::os::unix::net::UnixStream::pair().unwrap();
+    output.set_nonblocking(true).unwrap();
+    while std::io::Write::write(&mut output, &[0; 1024]).is_ok() {}
+    output.set_nonblocking(false).unwrap();
+    let mut gateway = support::gateway_command(&config_path)
+        .stdout(Stdio::from(std::os::fd::OwnedFd::from(output)))
+        .spawn()
+        .unwrap();
+    drop(gateway.stdin.take());
+    let exited = timeout(support::PROCESS_TIMEOUT, gateway.wait()).await;
+    gateway.start_kill().ok();
+    assert!(!exited
+        .expect("a stalled output kept the process alive")
+        .unwrap()
+        .success());
+}
+
 async fn stops_runtime_work_before_owned_providers(signal: Option<&str>) {
     let temporary = tempfile::tempdir().unwrap();
     let provider_dir = temporary.path().join("provider");

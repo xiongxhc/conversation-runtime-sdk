@@ -2,6 +2,7 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use conversation_memory::{MemoryClock, MemoryStore, SystemMemoryClock};
 use conversation_runtime::TextTurnRuntime;
@@ -12,14 +13,23 @@ use conversation_runtime_gateway::{
 };
 use tokio_util::sync::CancellationToken;
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let mut arguments = env::args_os().skip(1);
-    let result = if arguments.next().is_some_and(|first| first == "people") {
-        run_people(arguments).await
-    } else {
-        run().await
-    };
+/// Bounds the wait for blocking work at exit: a write to an output nobody reads never returns.
+const BLOCKING_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
+
+fn main() -> ExitCode {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("the async runtime could not start");
+    let result = runtime.block_on(async {
+        let mut arguments = env::args_os().skip(1);
+        if arguments.next().is_some_and(|first| first == "people") {
+            run_people(arguments).await
+        } else {
+            run().await
+        }
+    });
+    runtime.shutdown_timeout(BLOCKING_SHUTDOWN_TIMEOUT);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(()) => ExitCode::FAILURE,

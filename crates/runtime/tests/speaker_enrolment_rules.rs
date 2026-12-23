@@ -929,3 +929,36 @@ fn a_clip_refused_as_not_one_voice_still_says_who_it_resembles() {
         }
     );
 }
+
+#[test]
+fn every_refusal_has_its_report_code() {
+    let person = PersonId::new(2).unwrap();
+    let codes = [
+        (EnrolmentRefusal::NoSpeech, "no-speech"),
+        (EnrolmentRefusal::InvalidName, "invalid-name"),
+        (EnrolmentRefusal::NameTaken, "name-taken"),
+        (EnrolmentRefusal::UnknownPerson, "unknown-person"),
+        (EnrolmentRefusal::ShortOfMaturity, "short-of-maturity"),
+        (
+            EnrolmentRefusal::MatchesAnotherPerson(person),
+            "matches-another-person",
+        ),
+        (EnrolmentRefusal::NotOneVoice, "not-one-voice"),
+        (
+            EnrolmentRefusal::DoesNotMatchTarget {
+                closest: Some(person),
+            },
+            "does-not-match-target",
+        ),
+        (
+            EnrolmentRefusal::DoesNotMatchTarget { closest: None },
+            "does-not-match-target",
+        ),
+        (EnrolmentRefusal::NoRoom, "no-room"),
+        (EnrolmentRefusal::PeopleLimit, "people-limit"),
+        (EnrolmentRefusal::StoreChanged, "store-changed"),
+    ];
+    for (refusal, code) in codes {
+        assert_eq!(refusal.code(), code, "{refusal:?}");
+    }
+}

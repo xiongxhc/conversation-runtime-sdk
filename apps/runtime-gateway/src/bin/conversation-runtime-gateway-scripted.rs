@@ -113,8 +113,8 @@ async fn run() -> Result<(), ()> {
     if let Some(diarizer) = diarizer {
         session = session.with_reconciliation(diarizer);
     }
-    // Loading refuses `[speaker_identity]` until a voice embedding model is included, so this
-    // build never reaches it; the memory store is present, checked at startup above.
+    // Loading has read and checked the configured voice embedding model; the memory store is
+    // present, checked at startup above.
     if let (Some(identity), Some(store)) = (speaker_identity, memory_store.as_ref()) {
         session = attach_speaker_identity(
             session,

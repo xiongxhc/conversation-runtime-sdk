@@ -10,6 +10,9 @@
 //! On start it writes one JSON line to stdout with the endpoints it bound, then serves until it
 //! is killed. Every request is appended, redacted, to the log file named by `--log`: paths,
 //! models, counts and byte lengths only. No credential, no audio, no transcript text.
+//!
+//! An optional `--utterance-ms <n>` after `--log <path>` makes the transcription peer's final
+//! transcript cover `n` ms of uploaded audio instead of 1 ms; see `transcribe`.
 
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -29,6 +32,8 @@ const SCRIPTED_ANSWER: &str = "approved reply.";
 /// Samples in the speech peer's clip; 160 frames of 16 kHz mono is 10 ms of audio.
 const SPEECH_SAMPLES: usize = 160;
 const SPEECH_SAMPLE: i16 = 0x1234;
+/// Uploaded audio is 24 kHz 16-bit mono: 48 bytes a millisecond.
+const AUDIO_BYTES_PER_MS: u64 = 48;
 
 #[derive(Clone)]
 struct PeerLog(Arc<Mutex<std::fs::File>>);
@@ -52,7 +57,7 @@ impl PeerLog {
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
-    let Some(log_path) = parse_arguments(std::env::args_os().skip(1)) else {
+    let Some((log_path, utterance_ms)) = parse_arguments(std::env::args_os().skip(1)) else {
         eprintln!("scripted peers arguments are invalid");
         return std::process::ExitCode::FAILURE;
     };
@@ -77,17 +82,31 @@ async fn main() -> std::process::ExitCode {
     let _ = std::io::stdout().flush();
     tokio::join!(
         serve_http(http, log.clone()),
-        serve_websocket(websocket, log),
+        serve_websocket(websocket, log, utterance_ms),
     );
     std::process::ExitCode::SUCCESS
 }
 
-fn parse_arguments(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> Option<PathBuf> {
+/// `--log <path>`, optionally followed by `--utterance-ms <n>` with `n` at least 1.
+fn parse_arguments(
+    mut arguments: impl Iterator<Item = std::ffi::OsString>,
+) -> Option<(PathBuf, Option<u64>)> {
     if arguments.next()?.to_str()? != "--log" {
         return None;
     }
     let path = PathBuf::from(arguments.next()?);
-    arguments.next().is_none().then_some(path)
+    let utterance_ms = match arguments.next() {
+        None => None,
+        Some(option) if option.to_str()? == "--utterance-ms" => {
+            let milliseconds = arguments.next()?.to_str()?.parse::<u64>().ok()?;
+            if milliseconds == 0 {
+                return None;
+            }
+            Some(milliseconds)
+        }
+        Some(_) => return None,
+    };
+    arguments.next().is_none().then_some((path, utterance_ms))
 }
 
 // --- HTTP peers ------------------------------------------------------------------------------
@@ -326,22 +345,30 @@ fn pcm16_wav(sample_rate_hz: u32, channels: u16, sample_count: usize, sample: i1
 
 // --- transcription peer ------------------------------------------------------------------------
 
-async fn serve_websocket(listener: TcpListener, log: PeerLog) {
+async fn serve_websocket(listener: TcpListener, log: PeerLog, utterance_ms: Option<u64>) {
     loop {
         let Ok((stream, address)) = listener.accept().await else {
             return;
         };
         let log = log.clone();
         tokio::spawn(async move {
-            let _ = transcribe(stream, address, log).await;
+            let _ = transcribe(stream, address, log, utterance_ms).await;
         });
     }
 }
 
 /// The accepted OpenAI streaming transcription exchange: announce the session, confirm the
-/// client's `session.update` verbatim, then answer the first uploaded audio with a final
-/// transcript. Later appends are still read so the socket never back-pressures the adapter.
-async fn transcribe(stream: TcpStream, _address: SocketAddr, log: PeerLog) -> Result<(), ()> {
+/// client's `session.update` verbatim, then answer uploaded audio with a final transcript.
+/// Without `utterance_ms` the first append is answered, as an utterance ending at 1 ms; with it,
+/// the first append that brings the audio to `utterance_ms` of 24 kHz 16-bit mono is answered,
+/// as an utterance from 0 to `utterance_ms`. Later appends are still read so the socket never
+/// back-pressures the adapter.
+async fn transcribe(
+    stream: TcpStream,
+    _address: SocketAddr,
+    log: PeerLog,
+    utterance_ms: Option<u64>,
+) -> Result<(), ()> {
     use tokio_tungstenite::tungstenite::handshake::server::{
         Callback, ErrorResponse, Request, Response,
     };
@@ -404,6 +431,8 @@ async fn transcribe(stream: TcpStream, _address: SocketAddr, log: PeerLog) -> Re
         .map_err(|_| ())?;
 
     let mut appended = 0_u64;
+    let mut audio_bytes = 0_u64;
+    let mut answered = false;
     while let Some(Ok(message)) = socket.next().await {
         match message {
             Message::Text(text) => {
@@ -412,16 +441,26 @@ async fn transcribe(stream: TcpStream, _address: SocketAddr, log: PeerLog) -> Re
                     continue;
                 }
                 appended += 1;
+                let encoded = payload["audio"].as_str().unwrap_or_default();
+                audio_bytes += decoded_len(encoded);
                 log.record(json!({
                     "peer": "recognition",
                     "event": "input_audio_buffer.append",
                     "append_index": appended,
                     // The encoded audio itself never reaches the log.
-                    "audio_base64_bytes": payload["audio"].as_str().map_or(0, str::len),
+                    "audio_base64_bytes": encoded.len(),
                 }))
                 .await;
-                if appended == 1 {
-                    for event in final_transcript_events() {
+                let end_ms = match utterance_ms {
+                    None => Some(1),
+                    Some(milliseconds) => {
+                        let needed = milliseconds.saturating_mul(AUDIO_BYTES_PER_MS);
+                        (audio_bytes >= needed).then_some(milliseconds)
+                    }
+                };
+                if let (false, Some(end_ms)) = (answered, end_ms) {
+                    answered = true;
+                    for event in final_transcript_events(end_ms) {
                         socket
                             .send(Message::Text(event.to_string().into()))
                             .await
@@ -442,10 +481,21 @@ async fn transcribe(stream: TcpStream, _address: SocketAddr, log: PeerLog) -> Re
     Ok(())
 }
 
-fn final_transcript_events() -> [Value; 4] {
+/// The length of standard padded base64 once decoded, without decoding it.
+fn decoded_len(encoded: &str) -> u64 {
+    let padding = encoded
+        .bytes()
+        .rev()
+        .take(2)
+        .filter(|&byte| byte == b'=')
+        .count();
+    ((encoded.len() / 4 * 3).saturating_sub(padding)) as u64
+}
+
+fn final_transcript_events(end_ms: u64) -> [Value; 4] {
     [
         json!({"type":"input_audio_buffer.speech_started","item_id":"scripted-A","audio_start_ms":0}),
-        json!({"type":"input_audio_buffer.speech_stopped","item_id":"scripted-A","audio_end_ms":1}),
+        json!({"type":"input_audio_buffer.speech_stopped","item_id":"scripted-A","audio_end_ms":end_ms}),
         json!({"type":"input_audio_buffer.committed","item_id":"scripted-A","previous_item_id":null}),
         json!({
             "type":"conversation.item.input_audio_transcription.completed",

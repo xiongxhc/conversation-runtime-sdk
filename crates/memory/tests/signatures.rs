@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use conversation_memory::{
-    EnrolmentRunId, MemoryStoreErrorKind, NewPerson, PeopleStore, PersonName, SignatureKey,
-    SignatureModel, SignatureRole, SignatureSource, SqliteMemoryStore, VoiceSignatureDraft,
-    MAX_SIGNATURES_PER_PERSON,
+    EnrolmentBatch, EnrolmentRunId, EnrolmentSubject, MemoryStoreErrorKind, NewPerson, PeopleStore,
+    PersonMaturity, PersonName, SignatureKey, SignatureModel, SignatureRole, SignatureSource,
+    SqliteMemoryStore, VoiceSignatureDraft, MAX_SIGNATURES_PER_PERSON,
 };
 use conversation_protocol::{PersonId, SessionId, UnixTimestampMillis};
 use rusqlite::Connection;
@@ -175,14 +175,68 @@ fn wrong_key_is_refused_rather_than_reading_empty() {
 }
 
 #[test]
-fn first_key_used_is_the_only_key_accepted() {
+fn a_store_with_no_signature_is_bound_again_to_the_key_supplied() {
     let (_temporary, _database, store) = store();
     store.verify_signature_key(&key_a()).unwrap();
+    store.verify_signature_key(&key_b()).unwrap();
     store.verify_signature_key(&key_a()).unwrap();
+}
+
+#[test]
+fn once_a_signature_is_stored_under_one_key_the_other_key_is_refused() {
+    let (_temporary, _database, store) = store();
+    let jack = person(&store, "Jack");
+    store.verify_signature_key(&key_a()).unwrap();
+    store.verify_signature_key(&key_b()).unwrap();
+    store.add_signature(&key_b(), jack, draft(&[1.0])).unwrap();
+
+    let mismatch = MemoryStoreErrorKind::KeyMismatch;
+    assert_eq!(
+        store.verify_signature_key(&key_a()).unwrap_err().kind(),
+        mismatch
+    );
+    assert_eq!(
+        store.signatures(&key_a(), &ecapa()).unwrap_err().kind(),
+        mismatch
+    );
+    assert_eq!(
+        store
+            .add_signature(&key_a(), jack, draft(&[2.0]))
+            .unwrap_err()
+            .kind(),
+        mismatch
+    );
+    let batch = EnrolmentBatch {
+        subject: EnrolmentSubject::Existing {
+            person: jack,
+            expected_signatures: 1,
+            expected_maturity: PersonMaturity::Provisional,
+        },
+        samples: vec![draft(&[3.0])],
+        mark_mature: false,
+        mark_for_review: false,
+    };
+    assert_eq!(
+        store.apply_enrolment(&key_a(), batch).unwrap_err().kind(),
+        mismatch
+    );
+    assert_eq!(store.signatures(&key_b(), &ecapa()).unwrap().len(), 1);
+}
+
+#[test]
+fn deleting_the_last_signature_frees_the_key_again() {
+    let (_temporary, _database, store) = store();
+    let jack = person(&store, "Jack");
+    store.add_signature(&key_a(), jack, draft(&[1.0])).unwrap();
     assert_eq!(
         store.verify_signature_key(&key_b()).unwrap_err().kind(),
         MemoryStoreErrorKind::KeyMismatch
     );
+
+    store.delete_person(jack).unwrap();
+
+    store.verify_signature_key(&key_b()).unwrap();
+    assert!(store.signatures(&key_b(), &ecapa()).unwrap().is_empty());
 }
 
 #[test]
@@ -393,6 +447,19 @@ fn signatures_per_person_are_bounded() {
         .add_signature(&key_a(), jack, draft(&[1.0]))
         .unwrap_err();
     assert_eq!(error.kind(), MemoryStoreErrorKind::LimitExceeded);
+    let eres2net = draft_for(model("eres2net", "1"), SignatureRole::Enrolment, &[1.0]);
+    store.add_signature(&key_a(), jack, eres2net).unwrap();
+    assert_eq!(
+        store
+            .signatures(&key_a(), &model("eres2net", "1"))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        store.signatures(&key_a(), &ecapa()).unwrap().len(),
+        MAX_SIGNATURES_PER_PERSON
+    );
     let other = person(&store, "Chris");
     store.add_signature(&key_a(), other, draft(&[1.0])).unwrap();
 }
@@ -443,9 +510,11 @@ fn resetting_voice_signatures_lets_a_new_key_start_over() {
 
     store.verify_signature_key(&key_b()).unwrap();
     assert!(store.signatures(&key_b(), &ecapa()).unwrap().is_empty());
+    store.add_signature(&key_b(), jack, draft(&[2.0])).unwrap();
     assert_eq!(
         store.verify_signature_key(&key_a()).unwrap_err().kind(),
         MemoryStoreErrorKind::KeyMismatch
     );
+    assert_eq!(store.signatures(&key_b(), &ecapa()).unwrap().len(), 1);
     assert_eq!(store.person(jack).unwrap().display_name(), Some("Jack"));
 }

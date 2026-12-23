@@ -7,8 +7,9 @@ use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::{MemoryStoreError, MemoryStoreErrorKind, MemoryStoreResult};
 
-/// The most voice signatures one person holds. Enrolment and refinement both add samples,
-/// so the bound keeps one voice from growing storage forever.
+/// The most voice signatures one person holds of one model and version. Enrolment and
+/// refinement both add samples, so the bound keeps one voice from growing storage forever;
+/// it counts one model so that a change of model leaves room to enrol the person again.
 pub const MAX_SIGNATURES_PER_PERSON: usize = 64;
 
 const KEY_HEX_LEN: usize = 64;
@@ -338,7 +339,7 @@ pub(crate) fn signature_aad(
 pub(crate) const fn key_mismatch_error() -> MemoryStoreError {
     MemoryStoreError::new(
         MemoryStoreErrorKind::KeyMismatch,
-        "voice signature key does not match the key this store was first used with",
+        "voice signature key does not match the key this store's voice signatures were stored with",
     )
 }
 

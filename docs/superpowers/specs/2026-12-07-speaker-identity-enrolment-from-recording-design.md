@@ -333,16 +333,22 @@ override any of them.
    default. The gateway does not need it. `enrol` refuses without it.
 5. **Windows.** The repository has no speech detector outside the macOS
    sidecar, so the command has its own: an energy gate over 20 ms frames, the
-   speech it finds joined and cut into windows of 5 s. The gate's constants are
+   speech it finds cut into windows of 5 s within each stretch between removed
+   pauses (plan 3's change; see decision 12). The gate's constants are
    unmeasured; plan 3's measurement may change them. A clip longer than 10
    minutes is refused.
 6. **The owner is never marked mature.** The identity engine trusts the owner
    without it (`crates/runtime/src/speaker_identity.rs`, `is_trusted`). The
    owner's first file stores an anchor and enrolment samples; a later file adds
    refinement samples.
+   (2026-12-14) Plan 3 holds the owner's first file to the minimum a clip
+   needs to make a person mature on its own: one that keeps too few windows or
+   too little speech is refused as short of maturity and stores nothing.
 7. **"No voice yet" means no sample from the current model.** A provisional
    person who holds only another model's samples is enrolled as a person with
    no voice. Those older samples still count toward the per-person limit.
+   (2026-12-14) Plan 3 made the limit per model: only samples of the current
+   model count toward it.
 8. **A window is judged against the anchor alone,** not against an average that
    grows as windows are accepted, so the result does not depend on the order of
    the windows. "Matches no other known person better" means no known person
@@ -365,9 +371,9 @@ override any of them.
     The owner is the exception: the store cannot mark the owner for review and
     a wrong owner enrolment has no undo until plan 5, so for the owner such a
     clip is refused and the report names the person it matched.
-12. **A window can hold more than one stretch of speech, and a live sample
-    cannot.** The cutter joins speech across the pauses it removes, so a window
-    may span several separate stretches. The live path takes a sample only from
+12. **A window could hold more than one stretch of speech; a live sample
+    cannot.** The cutter as first built joined speech across the pauses it
+    removes, so a window could span several separate stretches. The live path takes a sample only from
     a single-segment turn, because a joined turn may hold two voices. A clip in
     which two people alternate every few seconds therefore puts both voices in
     every window, the windows agree with each other, and the one-voice check,
@@ -376,7 +382,9 @@ override any of them.
     answer it before `file_min_kept_share` is set. With that data the owner
     chooses between the cutter as built, windows that never span a removed
     pause, and a minimum number of windows before one clip can make a person
-    mature.
+    mature. Plan 3 chose windows that never span a removed pause: each stretch
+    of speech between removed pauses is cut on its own, and a stretch too short
+    for a window is dropped and counted in `dropped-ms`.
 13. **A name given on the command line is cleaned as a spoken name is.** It is
     trimmed, and a name holding a control character is refused.
 

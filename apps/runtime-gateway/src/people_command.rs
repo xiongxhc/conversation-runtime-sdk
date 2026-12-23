@@ -21,7 +21,7 @@ use conversation_runtime::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{voice_embedding_model_unavailable, GatewayConfig};
+use crate::config::GatewayConfig;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PeopleCommand {
@@ -120,6 +120,7 @@ enum Failure {
     ReportNotWritten,
     NoSpeakerIdentity,
     NoKeptShare,
+    NoMatureWindows,
     AudioTooLong,
     AudioUnreadable,
     AudioFormat,
@@ -141,6 +142,9 @@ impl fmt::Display for PeopleCommandError {
             }
             Failure::NoKeptShare => {
                 formatter.write_str("people enrol requires file_min_kept_share")
+            }
+            Failure::NoMatureWindows => {
+                formatter.write_str("people enrol requires file_min_mature_windows")
             }
             Failure::AudioTooLong => formatter.write_str("the audio is longer than 10 minutes"),
             Failure::AudioUnreadable => formatter.write_str("the audio file could not be read"),
@@ -220,11 +224,17 @@ pub async fn run_people_command(
             let min_kept_share = settings
                 .file_min_kept_share
                 .ok_or(PeopleCommandError(Failure::NoKeptShare))?;
-            let embedder = embedder.ok_or_else(|| {
-                PeopleCommandError(Failure::Configuration(
-                    voice_embedding_model_unavailable().to_string(),
-                ))
-            })?;
+            let min_mature_windows = settings
+                .file_min_mature_windows
+                .ok_or(PeopleCommandError(Failure::NoMatureWindows))?;
+            // The configured model, read, checked against its digest and loaded, unless a
+            // test supplies its stand-in.
+            let embedder = match embedder {
+                Some(embedder) => embedder,
+                None => settings.load_embedder().map_err(|error| {
+                    PeopleCommandError(Failure::Configuration(error.to_string()))
+                })?,
+            };
             // A name that cannot be stored is refused before the audio is opened, with the
             // report the run itself would give.
             if let FileEnrolmentTarget::NewPerson { display } = &target {
@@ -258,6 +268,7 @@ pub async fn run_people_command(
                 embedder,
                 policy: settings.policy,
                 min_kept_share,
+                min_mature_windows,
             };
             let report = enrolment
                 .run(
@@ -380,19 +391,7 @@ fn named(store: &dyn PeopleStore, person: PersonId) -> String {
 }
 
 const fn reason(refusal: EnrolmentRefusal) -> &'static str {
-    match refusal {
-        EnrolmentRefusal::NoSpeech => "no-speech",
-        EnrolmentRefusal::InvalidName => "invalid-name",
-        EnrolmentRefusal::NameTaken => "name-taken",
-        EnrolmentRefusal::UnknownPerson => "unknown-person",
-        EnrolmentRefusal::MatureWithoutCurrentModel => "mature-without-current-model",
-        EnrolmentRefusal::MatchesAnotherPerson(_) => "matches-another-person",
-        EnrolmentRefusal::NotOneVoice => "not-one-voice",
-        EnrolmentRefusal::DoesNotMatchTarget { .. } => "does-not-match-target",
-        EnrolmentRefusal::NoRoom => "no-room",
-        EnrolmentRefusal::PeopleLimit => "people-limit",
-        EnrolmentRefusal::StoreChanged => "store-changed",
-    }
+    refusal.code()
 }
 
 const fn maturity(maturity: PersonMaturity) -> &'static str {

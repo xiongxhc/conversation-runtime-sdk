@@ -2,18 +2,22 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use conversation_memory::{MemoryStore, NeverCancelled, SqliteMemoryStore};
+use conversation_memory::{
+    MemoryStore, NeverCancelled, PeopleStore, SignatureKey, SignatureModel, SignatureRole,
+    SignatureSource, SqliteMemoryStore, VoiceSignatureDraft,
+};
 use conversation_model_adapters::{GenerationLanguageModel, GenerationLanguageRequest};
 use conversation_protocol::{
     encode_gateway_message_for_version, GatewayMessage, GenerationId, MemoryConfidence,
     MemoryDraft, MemoryKind, MemoryProvenance, MemoryProvenanceKind, MemoryRetention,
-    MemoryRetrievalRequest, SessionId, TurnId, UnixTimestampMillis,
+    MemoryRetrievalRequest, PersonId, SessionId, TurnId, UnixTimestampMillis,
     DEFAULT_CLIENT_PROTOCOL_VERSION as CLIENT_PROTOCOL_VERSION,
 };
 use conversation_runtime_gateway::{
     GatewayAdapters, GatewayConfig, GatewayDeploymentConfig, LanguageDeployment,
     MemoryExtractionSettings, ProviderEnvironmentPolicy, ProviderHost, ProviderHostOwnership,
 };
+use conversation_speaker_embedding::speaker_model_digest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -2527,20 +2531,43 @@ fn the_online_profile_constructs_remote_adapters_without_a_local_fallback() {
 }
 
 // ---------------------------------------------------------------------------
-// [speaker_identity]: validated completely, then refused, because this build
-// has no voice embedding model.
+// [speaker_identity]: validated completely, then the named voice embedding
+// model is read, checked against its digest, loaded and run once.
 // ---------------------------------------------------------------------------
 
 /// Deliberately fake signature keys: 64 hexadecimal characters, nothing more.
 const SPEAKER_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const OTHER_SPEAKER_KEY: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-const MISSING_VOICE_MODEL: &str =
-    "speaker identity needs a voice embedding model, which this build does not include";
+const TOY_MODEL_KIND: &str = "wespeaker-fbank-v1";
 
-/// A complete section naming `key_env`. The values follow the runtime's own test policy.
-fn speaker_identity_section(key_env: &str) -> String {
+/// One of the engine's toy model files, made for the tests: a real model's shape, no weights.
+fn toy_model(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/speaker-embedding/tests/fixtures/speaker-embedding")
+        .join(name)
+        .canonicalize()
+        .unwrap()
+}
+
+fn file_digest(path: &Path) -> String {
+    speaker_model_digest(&std::fs::read(path).unwrap())
+}
+
+/// The three model lines naming `path` with `sha256`.
+fn model_lines(path: &Path, sha256: &str) -> String {
     format!(
-        "\n[speaker_identity]\nkey_env = \"{key_env}\"\nwait_ms = 1000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 5000\nrefinement_cap = 3\n"
+        "model = \"{TOY_MODEL_KIND}\"\nmodel_path = \"{}\"\nmodel_sha256 = \"{sha256}\"\n",
+        toml_path(path)
+    )
+}
+
+/// A complete section naming `key_env` and the toy model. The values follow the runtime's own
+/// test policy.
+fn speaker_identity_section(key_env: &str) -> String {
+    let model = toy_model("toy-speaker.onnx");
+    format!(
+        "\n[speaker_identity]\nkey_env = \"{key_env}\"\nwait_ms = 1000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 5000\nrefinement_cap = 3\n{}",
+        model_lines(&model, &file_digest(&model))
     )
 }
 
@@ -2549,6 +2576,31 @@ fn initialized_database(directory: &Path) -> PathBuf {
     let database = directory.join("runtime.sqlite3");
     SqliteMemoryStore::initialize(&database).unwrap();
     database
+}
+
+fn ecapa() -> SignatureModel {
+    SignatureModel::new("ecapa", "1").unwrap()
+}
+
+/// Stores one voice signature for the owner under `key_hex`, which binds the store to it.
+fn store_a_signature(database: &Path, key_hex: &str) {
+    let draft = VoiceSignatureDraft::new(
+        ecapa(),
+        SignatureRole::Enrolment,
+        vec![1.0, 0.5],
+        1_800,
+        UnixTimestampMillis::new(1_000).unwrap(),
+        SignatureSource::Conversation(SessionId::new(7)),
+    )
+    .unwrap();
+    SqliteMemoryStore::open(database)
+        .unwrap()
+        .add_signature(
+            &SignatureKey::from_hex(key_hex).unwrap(),
+            PersonId::OWNER,
+            draft,
+        )
+        .unwrap();
 }
 
 /// Schema 3, offline, with `[memory]` on `database` and a complete `[speaker_identity]`.
@@ -2561,6 +2613,21 @@ fn speaker_identity_config(database: &Path, key_env: &str) -> String {
     )
 }
 
+/// The same configuration with the model lines naming `path` and `sha256` instead.
+fn speaker_identity_config_with_model(
+    database: &Path,
+    key_env: &str,
+    path: &Path,
+    sha256: &str,
+) -> String {
+    let toy = toy_model("toy-speaker.onnx");
+    speaker_identity_config(database, key_env).replacen(
+        &model_lines(&toy, &file_digest(&toy)),
+        &model_lines(path, sha256),
+        1,
+    )
+}
+
 fn validate_error(path: &Path) -> String {
     GatewayConfig::validate(path).unwrap_err().to_string()
 }
@@ -2569,21 +2636,30 @@ fn load_error(path: &Path) -> String {
     GatewayConfig::load(path).unwrap_err().to_string()
 }
 
+/// `validate` and `load` both stop with `expected`, which names no path, digest or key.
+fn assert_startup_stops(path: &Path, expected: &str, model: &Path, sha256: &str) {
+    for error in [validate_error(path), load_error(path)] {
+        assert_eq!(error, expected);
+        assert!(!error.contains(&model.display().to_string()), "{error}");
+        assert!(!error.contains(sha256), "{error}");
+        assert!(!error.contains(SPEAKER_KEY), "{error}");
+    }
+}
+
 #[test]
-fn a_complete_speaker_identity_section_stops_only_at_the_missing_voice_model() {
+fn a_configuration_naming_a_model_file_starts() {
     let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_COMPLETE";
     std::env::set_var(key_env, SPEAKER_KEY);
     let fixture = tempfile::tempdir().unwrap();
     let database = initialized_database(fixture.path());
     let path = write_config(fixture.path(), &speaker_identity_config(&database, key_env));
 
-    assert_eq!(validate_error(&path), MISSING_VOICE_MODEL);
-    assert_eq!(load_error(&path), MISSING_VOICE_MODEL);
-
-    // Neither the key's value nor the database path reaches the message.
-    let error = validate_error(&path);
-    assert!(!error.contains(SPEAKER_KEY));
-    assert!(!error.contains(&database.display().to_string()));
+    GatewayConfig::validate(&path).unwrap();
+    let adapters = GatewayConfig::load(&path).unwrap();
+    let identity = adapters.speaker_identity.expect("speaker identity");
+    let model = identity.embedder.model();
+    assert_eq!(model.id(), TOY_MODEL_KIND);
+    assert_eq!(model.version(), file_digest(&toy_model("toy-speaker.onnx")));
 
     // The same file without the section is an ordinary, loadable deployment.
     let without = write_config(
@@ -2594,10 +2670,237 @@ fn a_complete_speaker_identity_section_stops_only_at_the_missing_voice_model() {
             .unwrap(),
     );
     GatewayConfig::validate(&without).unwrap();
-    assert!(GatewayConfig::load(&without)
-        .unwrap()
-        .memory_store
-        .is_some());
+    let adapters = GatewayConfig::load(&without).unwrap();
+    assert!(adapters.memory_store.is_some());
+    assert!(adapters.speaker_identity.is_none());
+}
+
+#[test]
+fn a_missing_model_file_stops_startup() {
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_MISSING_MODEL";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let sha256 = file_digest(&toy_model("toy-speaker.onnx"));
+    let expected = "speaker identity model file could not be read";
+
+    let missing = fixture.path().join("absent.onnx");
+    let path = write_config(
+        fixture.path(),
+        &speaker_identity_config_with_model(&database, key_env, &missing, &sha256),
+    );
+    assert_startup_stops(&path, expected, &missing, &sha256);
+
+    let directory = fixture.path().join("a-directory.onnx");
+    std::fs::create_dir(&directory).unwrap();
+    let path = write_config(
+        fixture.path(),
+        &speaker_identity_config_with_model(&database, key_env, &directory, &sha256),
+    );
+    assert_startup_stops(&path, expected, &directory, &sha256);
+}
+
+#[test]
+fn a_model_file_with_another_digest_stops_startup() {
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_OTHER_DIGEST";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let model = toy_model("toy-speaker.onnx");
+    let zeros = "0".repeat(64);
+    let path = write_config(
+        fixture.path(),
+        &speaker_identity_config_with_model(&database, key_env, &model, &zeros),
+    );
+
+    assert_startup_stops(
+        &path,
+        "speaker identity model file does not match model_sha256",
+        &model,
+        &zeros,
+    );
+    // Nor does the file's own digest reach the message.
+    assert!(!validate_error(&path).contains(&file_digest(&model)));
+}
+
+#[test]
+fn a_file_that_is_not_a_model_stops_startup() {
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_NOT_A_MODEL";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let not_a_model = fixture.path().join("not-a-model.onnx");
+    std::fs::write(&not_a_model, vec![0x5A_u8; 1_024]).unwrap();
+    let sha256 = file_digest(&not_a_model);
+    let path = write_config(
+        fixture.path(),
+        &speaker_identity_config_with_model(&database, key_env, &not_a_model, &sha256),
+    );
+
+    assert_startup_stops(
+        &path,
+        "speaker identity model could not be loaded",
+        &not_a_model,
+        &sha256,
+    );
+}
+
+#[test]
+fn a_model_that_gives_no_vector_stops_startup() {
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_NO_VECTOR";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let model = toy_model("toy-no-vector.onnx");
+    let sha256 = file_digest(&model);
+    let path = write_config(
+        fixture.path(),
+        &speaker_identity_config_with_model(&database, key_env, &model, &sha256),
+    );
+
+    assert_startup_stops(
+        &path,
+        "speaker identity model did not give a voice signature for the test input",
+        &model,
+        &sha256,
+    );
+}
+
+#[test]
+fn the_model_keys_are_checked_for_form_before_any_file_is_opened() {
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_MODEL_FORM";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let model = toy_model("toy-speaker.onnx");
+    let sha256 = file_digest(&model);
+    let complete = speaker_identity_config(&database, key_env);
+
+    let kind = write_config(
+        fixture.path(),
+        &complete.replacen(
+            &format!("model = \"{TOY_MODEL_KIND}\""),
+            "model = \"ecapa\"",
+            1,
+        ),
+    );
+    let expected = "speaker identity model must be a supported kind";
+    assert_eq!(validate_error(&kind), expected);
+    assert_eq!(load_error(&kind), expected);
+
+    // A relative path is refused for its form, though no file by that name exists.
+    let relative = Path::new("models/voice.onnx");
+    let path = write_config(
+        fixture.path(),
+        &speaker_identity_config_with_model(&database, key_env, relative, &sha256),
+    );
+    let expected = "speaker identity model_path must be an absolute path";
+    assert_eq!(validate_error(&path), expected);
+    assert_eq!(load_error(&path), expected);
+
+    let expected = "speaker identity model_sha256 must be 64 hexadecimal characters";
+    for malformed in [sha256[..63].to_owned(), format!("{}g", &sha256[..63])] {
+        // Against a path that does not exist, so the form is all that is checked.
+        let path = write_config(
+            fixture.path(),
+            &speaker_identity_config_with_model(
+                &database,
+                key_env,
+                &fixture.path().join("absent.onnx"),
+                &malformed,
+            ),
+        );
+        assert_eq!(validate_error(&path), expected, "{malformed}");
+        assert_eq!(load_error(&path), expected, "{malformed}");
+        assert!(!validate_error(&path).contains(&malformed));
+    }
+
+    // The values are checked before the model keys.
+    let path = write_config(
+        fixture.path(),
+        &complete
+            .replacen("wait_ms = 1000", "wait_ms = 99", 1)
+            .replacen(
+                &format!("model = \"{TOY_MODEL_KIND}\""),
+                "model = \"ecapa\"",
+                1,
+            ),
+    );
+    assert_eq!(
+        validate_error(&path),
+        "speaker identity wait_ms must be within 100..=5000"
+    );
+
+    // An upper-case digest names the same file.
+    let path = write_config(
+        fixture.path(),
+        &speaker_identity_config_with_model(
+            &database,
+            key_env,
+            &model,
+            &sha256.to_ascii_uppercase(),
+        ),
+    );
+    GatewayConfig::validate(&path).unwrap();
+    GatewayConfig::load(&path).unwrap();
+}
+
+#[test]
+fn the_turn_audio_record_path_is_optional_absolute_and_in_an_existing_directory() {
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_TURN_AUDIO_RECORD";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let complete = speaker_identity_config(&database, key_env);
+    let with_record =
+        |record: &Path| format!("{complete}turn_audio_record = \"{}\"\n", toml_path(record));
+
+    // Optional: the complete section has no record and starts.
+    GatewayConfig::validate(&write_config(fixture.path(), &complete)).unwrap();
+
+    // An absolute path in an existing directory starts, and nothing is created until a
+    // session begins.
+    let record = fixture.path().join("turn-audio.tsv");
+    let path = write_config(fixture.path(), &with_record(&record));
+    GatewayConfig::validate(&path).unwrap();
+    GatewayConfig::load(&path).unwrap();
+    assert!(!record.exists());
+
+    let expected =
+        "speaker identity turn_audio_record must be an absolute path in an existing directory";
+    let a_file = fixture.path().join("a-file");
+    std::fs::write(&a_file, b"").unwrap();
+    for refused in [
+        PathBuf::from("records/turn-audio.tsv"),
+        PathBuf::from("turn-audio.tsv"),
+        fixture.path().join("absent").join("turn-audio.tsv"),
+        a_file.join("turn-audio.tsv"),
+        PathBuf::from("/"),
+    ] {
+        let path = write_config(fixture.path(), &with_record(&refused));
+        for error in [validate_error(&path), load_error(&path)] {
+            assert_eq!(error, expected, "{}", refused.display());
+            assert!(!error.contains("turn-audio.tsv"), "{error}");
+            assert!(
+                !error.contains(&fixture.path().display().to_string()),
+                "{error}"
+            );
+        }
+    }
+
+    // Checked after the model keys.
+    let path = write_config(
+        fixture.path(),
+        &with_record(Path::new("turn-audio.tsv")).replacen(
+            &format!("model = \"{TOY_MODEL_KIND}\""),
+            "model = \"ecapa\"",
+            1,
+        ),
+    );
+    assert_eq!(
+        validate_error(&path),
+        "speaker identity model must be a supported kind"
+    );
 }
 
 #[test]
@@ -2729,12 +3032,13 @@ fn a_different_speaker_identity_key_is_refused_for_a_store_already_bound() {
     let database = initialized_database(fixture.path());
     let path = write_config(fixture.path(), &speaker_identity_config(&database, key_env));
 
-    // The first use binds the fresh store to this key.
+    // A signature stored under this key binds the store to it for good.
     std::env::set_var(key_env, SPEAKER_KEY);
-    assert_eq!(validate_error(&path), MISSING_VOICE_MODEL);
+    GatewayConfig::validate(&path).unwrap();
+    store_a_signature(&database, SPEAKER_KEY);
 
     let mismatch =
-        "speaker identity key does not match the key this memory store was first used with";
+        "speaker identity key does not match the key this memory store's voice signatures were stored with";
     std::env::set_var(key_env, OTHER_SPEAKER_KEY);
     assert_eq!(validate_error(&path), mismatch);
     assert_eq!(load_error(&path), mismatch);
@@ -2747,8 +3051,38 @@ fn a_different_speaker_identity_key_is_refused_for_a_store_already_bound() {
 
     std::env::set_var(key_env, SPEAKER_KEY);
     let path = write_config(fixture.path(), &speaker_identity_config(&database, key_env));
-    assert_eq!(validate_error(&path), MISSING_VOICE_MODEL);
-    assert_eq!(load_error(&path), MISSING_VOICE_MODEL);
+    GatewayConfig::validate(&path).unwrap();
+    assert!(GatewayConfig::load(&path)
+        .unwrap()
+        .speaker_identity
+        .is_some());
+}
+
+#[test]
+fn a_mistyped_key_on_a_new_store_is_corrected_by_supplying_the_right_key() {
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_CORRECTED";
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let path = write_config(fixture.path(), &speaker_identity_config(&database, key_env));
+
+    // Both keys pass the key check, and the configuration starts with each.
+    std::env::set_var(key_env, OTHER_SPEAKER_KEY);
+    GatewayConfig::validate(&path).unwrap();
+    std::env::set_var(key_env, SPEAKER_KEY);
+    GatewayConfig::validate(&path).unwrap();
+    assert!(GatewayConfig::load(&path)
+        .unwrap()
+        .speaker_identity
+        .is_some());
+
+    store_a_signature(&database, SPEAKER_KEY);
+    let store = SqliteMemoryStore::open(&database).unwrap();
+    let signatures = store
+        .signatures(&SignatureKey::from_hex(SPEAKER_KEY).unwrap(), &ecapa())
+        .unwrap();
+    assert_eq!(signatures.len(), 1);
+    assert_eq!(signatures[0].person(), PersonId::OWNER);
+    assert_eq!(signatures[0].embedding(), &[1.0, 0.5]);
 }
 
 #[test]
@@ -2769,6 +3103,15 @@ fn speaker_identity_values_are_required_and_bounded() {
         "min_sample_ms = 1500".to_owned(),
         "maturity_speech_ms = 5000".to_owned(),
         "refinement_cap = 3".to_owned(),
+        format!("model = \"{TOY_MODEL_KIND}\""),
+        format!(
+            "model_path = \"{}\"",
+            toml_path(&toy_model("toy-speaker.onnx"))
+        ),
+        format!(
+            "model_sha256 = \"{}\"",
+            file_digest(&toy_model("toy-speaker.onnx"))
+        ),
     ] {
         assert!(complete.contains(&format!("\n{line}\n")), "{line}");
         let path = write_config(
@@ -2794,7 +3137,7 @@ fn speaker_identity_values_are_required_and_bounded() {
             fixture.path(),
             &complete.replacen("wait_ms = 1000", wait, 1),
         );
-        assert_eq!(validate_error(&path), MISSING_VOICE_MODEL, "{wait}");
+        GatewayConfig::validate(&path).unwrap_or_else(|error| panic!("{wait}: {error}"));
     }
 
     let thresholds_error = "speaker identity thresholds are not valid";

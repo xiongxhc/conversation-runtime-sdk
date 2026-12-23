@@ -2752,7 +2752,8 @@ async fn an_identity_store_failure_refuses_the_session() {
         fixture.embedder.clone(),
         fixture.claims.clone(),
     ));
-    // The store was first used with another key, so starting the engine fails.
+    // The store's voice signatures were stored with another key, so starting the engine
+    // fails.
     fixture.person("Chris", &support::speaker_fakes::CHRIS);
     let (_input, input_receiver) = mpsc::channel(32);
     let output = Arc::new(MockContinuousAudioOutput::new());

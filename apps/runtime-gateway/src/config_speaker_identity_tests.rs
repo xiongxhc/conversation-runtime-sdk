@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use conversation_memory::{
-    MemoryStoreErrorKind, PeopleStore, SignatureKey, SignatureModel, SqliteMemoryStore,
+    PeopleStore, SignatureKey, SignatureModel, SignatureRole, SignatureSource, SqliteMemoryStore,
+    VoiceSignatureDraft,
 };
-use conversation_protocol::RuntimeError;
+use conversation_protocol::{PersonId, RuntimeError, SessionId, UnixTimestampMillis};
 use conversation_runtime::{IdentityPolicy, SpeakerFuture, VoiceEmbedder};
 use tokio_util::sync::CancellationToken;
 
@@ -15,10 +16,14 @@ use super::{GatewayConfig, SpeakerIdentityConfig};
 const SPEAKER_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const OTHER_SPEAKER_KEY: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
-/// Values from the runtime's own test policy.
+/// An absolute model path that names no file, so only a test embedder lets the section load.
+const MISSING_MODEL_PATH: &str = "/nonexistent/speaker-identity-test/voice-model.onnx";
+
+/// Values from the runtime's own test policy, and a model file that does not exist.
 fn section(key_env: &str) -> String {
     format!(
-        "key_env = \"{key_env}\"\nwait_ms = 1000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 5000\nrefinement_cap = 3\n"
+        "key_env = \"{key_env}\"\nwait_ms = 1000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 5000\nrefinement_cap = 3\nmodel = \"wespeaker-fbank-v1\"\nmodel_path = \"{MISSING_MODEL_PATH}\"\nmodel_sha256 = \"{}\"\n",
+        "0".repeat(64)
     )
 }
 
@@ -27,6 +32,27 @@ fn initialized_store(directory: &Path) -> (PathBuf, SqliteMemoryStore) {
     SqliteMemoryStore::initialize(&database).unwrap();
     let store = SqliteMemoryStore::open(&database).unwrap();
     (database, store)
+}
+
+/// Stores one voice signature for the owner under `key_hex`, which binds the store to it.
+fn store_a_signature(database: &Path, key_hex: &str) {
+    let store = SqliteMemoryStore::open(database).unwrap();
+    let draft = VoiceSignatureDraft::new(
+        SignatureModel::new("ecapa", "1").unwrap(),
+        SignatureRole::Enrolment,
+        vec![1.0, 0.5],
+        1_800,
+        UnixTimestampMillis::new(1_000).unwrap(),
+        SignatureSource::Conversation(SessionId::new(7)),
+    )
+    .unwrap();
+    store
+        .add_signature(
+            &SignatureKey::from_hex(key_hex).unwrap(),
+            PersonId::OWNER,
+            draft,
+        )
+        .unwrap();
 }
 
 /// Schema 3, offline, with `[memory]` on `database` and a complete `[speaker_identity]`.
@@ -79,7 +105,7 @@ maximum_bytes = 4096
     )
 }
 
-/// Stands in for the voice embedding model this build does not include.
+/// Stands in for the configured voice embedding model, whose file these tests do not supply.
 struct StandInEmbedder {
     model: SignatureModel,
 }
@@ -132,17 +158,14 @@ fn settings_carry_the_key_the_policy_and_the_wait() {
     store
         .verify_signature_key(&SignatureKey::from_hex(SPEAKER_KEY).unwrap())
         .unwrap();
-    assert_eq!(
-        store
-            .verify_signature_key(&SignatureKey::from_hex(OTHER_SPEAKER_KEY).unwrap())
-            .unwrap_err()
-            .kind(),
-        MemoryStoreErrorKind::KeyMismatch
-    );
+    // Another key is accepted while the store holds no signature.
+    store
+        .verify_signature_key(&SignatureKey::from_hex(OTHER_SPEAKER_KEY).unwrap())
+        .unwrap();
 }
 
 #[test]
-fn a_test_voice_embedder_lets_the_section_load() {
+fn a_test_voice_embedder_stands_in_for_the_model_file() {
     let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_EMBEDDER";
     std::env::set_var(key_env, SPEAKER_KEY);
     let fixture = tempfile::tempdir().unwrap();
@@ -150,9 +173,8 @@ fn a_test_voice_embedder_lets_the_section_load() {
     let path = fixture.path().join("gateway.toml");
     std::fs::write(&path, config(&database, key_env)).unwrap();
 
-    // Without an embedder the section stops at the missing voice model.
-    let expected =
-        "speaker identity needs a voice embedding model, which this build does not include";
+    // Without an embedder the configured model file is read, and it does not exist.
+    let expected = "speaker identity model file could not be read";
     assert_eq!(
         GatewayConfig::load(&path).unwrap_err().to_string(),
         expected
@@ -162,7 +184,10 @@ fn a_test_voice_embedder_lets_the_section_load() {
         GatewayConfig::load_with_test_voice_embedder(&path, stand_in_embedder()).unwrap();
     assert!(adapters.memory_store.is_some());
 
-    // The stand-in removes only the last check; every earlier one still applies.
+    // The stand-in replaces only the model load; every earlier check still applies, to both
+    // loaders. A store
+    // that holds a signature keeps its key.
+    store_a_signature(&database, SPEAKER_KEY);
     let other = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_EMBEDDER_OTHER";
     std::env::set_var(other, OTHER_SPEAKER_KEY);
     std::fs::write(&path, config(&database, other)).unwrap();
@@ -170,7 +195,11 @@ fn a_test_voice_embedder_lets_the_section_load() {
         GatewayConfig::load_with_test_voice_embedder(&path, stand_in_embedder())
             .unwrap_err()
             .to_string(),
-        "speaker identity key does not match the key this memory store was first used with"
+        "speaker identity key does not match the key this memory store's voice signatures were stored with"
+    );
+    assert_eq!(
+        GatewayConfig::load(&path).unwrap_err().to_string(),
+        "speaker identity key does not match the key this memory store's voice signatures were stored with"
     );
     std::fs::write(
         &path,
@@ -181,6 +210,10 @@ fn a_test_voice_embedder_lets_the_section_load() {
         GatewayConfig::load_with_test_voice_embedder(&path, stand_in_embedder())
             .unwrap_err()
             .to_string(),
+        "speaker identity wait_ms must be within 100..=5000"
+    );
+    assert_eq!(
+        GatewayConfig::load(&path).unwrap_err().to_string(),
         "speaker identity wait_ms must be within 100..=5000"
     );
 }
@@ -364,5 +397,94 @@ fn file_min_kept_share_is_optional_and_checked_when_present() {
             .err()
             .map(|error| error.to_string()),
         Some("speaker identity file_min_kept_share must be above 0 and at most 1".to_owned())
+    );
+}
+
+#[test]
+fn file_min_mature_windows_is_optional_and_checked_when_present() {
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_MATURE_WINDOWS";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    let fixture = tempfile::tempdir().unwrap();
+    let (_, store) = initialized_store(fixture.path());
+    let with_windows =
+        |value: &str| format!("{}file_min_mature_windows = {value}\n", section(key_env));
+
+    let absent: SpeakerIdentityConfig = toml::from_str(&section(key_env)).unwrap();
+    assert_eq!(
+        absent.settings(&store).unwrap().file_min_mature_windows,
+        None
+    );
+
+    for (value, expected) in [("1", 1), ("4", 4)] {
+        let present: SpeakerIdentityConfig = toml::from_str(&with_windows(value)).unwrap();
+        assert_eq!(
+            present.settings(&store).unwrap().file_min_mature_windows,
+            Some(expected)
+        );
+    }
+
+    let zero: SpeakerIdentityConfig = toml::from_str(&with_windows("0")).unwrap();
+    assert_eq!(
+        zero.settings(&store).err().map(|error| error.to_string()),
+        Some("speaker identity file_min_mature_windows must be at least 1".to_owned())
+    );
+
+    // With `refinement_cap = 3`, a file run can store at most 64 - 3 = 61 samples.
+    let most: SpeakerIdentityConfig = toml::from_str(&with_windows("61")).unwrap();
+    assert_eq!(
+        most.settings(&store).unwrap().file_min_mature_windows,
+        Some(61)
+    );
+    let beyond: SpeakerIdentityConfig = toml::from_str(&with_windows("62")).unwrap();
+    assert_eq!(
+        beyond.settings(&store).err().map(|error| error.to_string()),
+        Some(
+            "speaker identity file_min_mature_windows must leave room within a person's sample limit"
+                .to_owned()
+        )
+    );
+
+    for value in ["-1", "1.5", "\"two\"", "true"] {
+        assert!(
+            toml::from_str::<SpeakerIdentityConfig>(&with_windows(value)).is_err(),
+            "{value}"
+        );
+    }
+
+    // The gateway starts without it, and its own loaders refuse 0 the same way.
+    let database = fixture.path().join("runtime.sqlite3");
+    let path = fixture.path().join("gateway.toml");
+    std::fs::write(&path, config(&database, key_env)).unwrap();
+    assert!(GatewayConfig::load_with_test_voice_embedder(&path, stand_in_embedder()).is_ok());
+    std::fs::write(
+        &path,
+        config(&database, key_env) + "file_min_mature_windows = 0\n",
+    )
+    .unwrap();
+    assert_eq!(
+        GatewayConfig::load_with_test_voice_embedder(&path, stand_in_embedder())
+            .err()
+            .map(|error| error.to_string()),
+        Some("speaker identity file_min_mature_windows must be at least 1".to_owned())
+    );
+    assert_eq!(
+        GatewayConfig::people_access(&path)
+            .err()
+            .map(|error| error.to_string()),
+        Some("speaker identity file_min_mature_windows must be at least 1".to_owned())
+    );
+    std::fs::write(
+        &path,
+        config(&database, key_env) + "file_min_mature_windows = 62\n",
+    )
+    .unwrap();
+    assert_eq!(
+        GatewayConfig::people_access(&path)
+            .err()
+            .map(|error| error.to_string()),
+        Some(
+            "speaker identity file_min_mature_windows must leave room within a person's sample limit"
+                .to_owned()
+        )
     );
 }

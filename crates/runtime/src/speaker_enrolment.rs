@@ -60,13 +60,37 @@ pub enum EnrolmentRefusal {
     InvalidName,
     NameTaken,
     UnknownPerson,
-    MatureWithoutCurrentModel,
+    /// A mature person or the owner with no voice from the current model, and a clip whose
+    /// kept speech is under `maturity_speech_ms` or whose kept windows are fewer than the
+    /// run's minimum for maturity.
+    ShortOfMaturity,
     MatchesAnotherPerson(PersonId),
     NotOneVoice,
-    DoesNotMatchTarget { closest: Option<PersonId> },
+    DoesNotMatchTarget {
+        closest: Option<PersonId>,
+    },
     NoRoom,
     PeopleLimit,
     StoreChanged,
+}
+
+impl EnrolmentRefusal {
+    /// The fixed word a report prints for the refusal.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::NoSpeech => "no-speech",
+            Self::InvalidName => "invalid-name",
+            Self::NameTaken => "name-taken",
+            Self::UnknownPerson => "unknown-person",
+            Self::ShortOfMaturity => "short-of-maturity",
+            Self::MatchesAnotherPerson(_) => "matches-another-person",
+            Self::NotOneVoice => "not-one-voice",
+            Self::DoesNotMatchTarget { .. } => "does-not-match-target",
+            Self::NoRoom => "no-room",
+            Self::PeopleLimit => "people-limit",
+            Self::StoreChanged => "store-changed",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -329,6 +353,9 @@ pub struct FileEnrolment {
     pub policy: IdentityPolicy,
     /// The share of a clip's windows that must be kept for the run to store anything.
     pub min_kept_share: f32,
+    /// The kept windows one clip needs before it can make a person mature, or give the
+    /// owner a first voice from the current model.
+    pub min_mature_windows: usize,
 }
 
 pub struct FileEnrolmentRequest {
@@ -358,7 +385,7 @@ pub struct FileEnrolmentReport {
     pub kept: usize,
     pub not_matching: usize,
     pub over_limit: usize,
-    /// Speech at the end of the clip too short to make a window.
+    /// Speech at the end of each stretch too short to make a window, summed.
     pub dropped_ms: u32,
     /// Speech of the kept windows; zero for a refused run.
     pub stored_speech_ms: u32,
@@ -419,6 +446,11 @@ impl FileEnrolment {
                 "speaker identity file kept share must be above 0 and at most 1",
             ));
         }
+        if self.min_mature_windows == 0 {
+            return Err(configuration_error(
+                "speaker identity file mature windows must be at least 1",
+            ));
+        }
 
         // 2. The target, before any audio is processed.
         let target = match &request.target {
@@ -461,9 +493,10 @@ impl FileEnrolment {
         let trusted = owner || maturity == PersonMaturity::Mature;
         let existing_maturity = person.map(|_| maturity);
 
-        // 3. What the store holds. The count is read before the signatures: a sample added
-        // between the two reads is then judged against but not counted, so the write sees a
-        // changed count and refuses, rather than storing against a voice the rules never saw.
+        // 3. What the store holds. The count, of every model, is read before the signatures:
+        // a sample added between the two reads is then judged against but not counted, so the
+        // write sees a changed count and refuses, rather than storing against a voice the
+        // rules never saw.
         let held = match person {
             None => 0,
             Some(person) => self
@@ -477,20 +510,21 @@ impl FileEnrolment {
         let signatures = self.store.signatures(&self.key, model)?;
         let directory =
             VoiceDirectory::new(&signatures).map_err(SpeakerIdentityError::Configuration)?;
+        let held_of_model = person.map_or(0, |person| {
+            signatures
+                .iter()
+                .filter(|sample| sample.person() == person)
+                .count()
+        });
+        // A target with no sample from the current model, a mature person or the owner
+        // included, has no voice: after a change of model they are enrolled again as such.
         let voice = match person {
-            Some(person) if signatures.iter().any(|sample| sample.person() == person) => {
+            Some(person) if held_of_model > 0 => {
                 if trusted {
                     TargetVoice::Trusted(person)
                 } else {
                     TargetVoice::Provisional(person)
                 }
-            }
-            Some(person) if !owner && maturity == PersonMaturity::Mature => {
-                return Ok(FileEnrolmentReport::refused(
-                    Some(person),
-                    existing_maturity,
-                    EnrolmentRefusal::MatureWithoutCurrentModel,
-                ));
             }
             _ => TargetVoice::None,
         };
@@ -506,8 +540,8 @@ impl FileEnrolment {
         )
         .await?;
 
-        // 5. Room. Samples of every model count toward the per-person limit.
-        let free = MAX_SIGNATURES_PER_PERSON.saturating_sub(held);
+        // 5. Room. The per-person limit bounds the samples of one model.
+        let free = MAX_SIGNATURES_PER_PERSON.saturating_sub(held_of_model);
         let cap = self.policy.refinement_cap;
         let room = match voice {
             TargetVoice::Trusted(person) => EnrolmentRoom {
@@ -550,14 +584,27 @@ impl FileEnrolment {
             return Ok(refused(EnrolmentRefusal::MatchesAnotherPerson(resembled)));
         }
 
-        // 7. Maturity. The owner is never marked mature.
+        // 7. Maturity. One clip makes a person mature only from enough kept windows. The
+        // owner is never marked mature, and a mature person is never made provisional: one
+        // with no voice from the current model is enrolled again only from a clip whose kept
+        // speech and windows reach maturity on their own. The owner, trusted without
+        // maturity, gets a first voice from the current model only from such a clip too.
         let kept_speech_ms: u64 = decision
             .kept
             .iter()
             .map(|kept| u64::from(windows[kept.index].speech_ms))
             .sum();
+        let enough_windows = decision.kept.len() >= self.min_mature_windows;
+        let enrolled_again = person.is_some() && !owner && voice == TargetVoice::None;
+        let owners_first_voice = owner && voice == TargetVoice::None;
+        if ((enrolled_again && maturity == PersonMaturity::Mature) || owners_first_voice)
+            && (kept_speech_ms < u64::from(self.policy.maturity_speech_ms) || !enough_windows)
+        {
+            return Ok(refused(EnrolmentRefusal::ShortOfMaturity));
+        }
         let stored_speech_ms = person.map_or(0, |person| directory.speech_ms(person));
         let mark_mature = !trusted
+            && enough_windows
             && stored_speech_ms + kept_speech_ms >= u64::from(self.policy.maturity_speech_ms);
 
         // 8. Write once, or not at all.
@@ -614,6 +661,9 @@ impl FileEnrolment {
             subject,
             samples,
             mark_mature,
+            // A person with no voice from the current model whose clip also sounds like
+            // someone known. A new person carries the same flag in `NewPerson`.
+            mark_for_review: enrolled_again && decision.resembles.is_some(),
         };
         match self.store.apply_enrolment(&self.key, batch) {
             Ok(stored) => {

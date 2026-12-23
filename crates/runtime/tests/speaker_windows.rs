@@ -31,15 +31,46 @@ fn a_last_window_under_the_minimum_is_dropped_and_counted() {
 }
 
 #[test]
-fn a_long_silence_is_removed() {
+fn a_removed_pause_separates_windows() {
     let mut clip = s(0.5, 2);
     clip.extend(s(0.0, 1));
     clip.extend(s(0.5, 2));
-    assert_eq!(lengths(&clip).0, [64_000]);
+    assert_eq!(lengths(&clip).0, [32_000, 32_000]);
+}
+
+#[test]
+fn a_stretch_too_short_on_each_side_of_a_pause_is_dropped_and_counted() {
+    let mut clip = s(0.5, 1);
+    clip.extend(s(0.0, 1));
+    clip.extend(s(0.5, 1));
+    let (lens, _, dropped) = lengths(&clip);
+    assert!(lens.is_empty());
+    assert_eq!(dropped, 2000);
+}
+
+#[test]
+fn kept_and_dropped_speech_add_up_to_the_speech_of_every_stretch() {
+    // 6 s, a removed pause, 7 s: each stretch keeps one full window; the 1 s
+    // and 2 s tails are cut apart, the first dropped and the second kept.
+    let mut clip = s(0.5, 6);
+    clip.extend(s(0.0, 1));
+    clip.extend(s(0.5, 7));
+    let (lens, ms, dropped) = lengths(&clip);
+    assert_eq!(lens, [80_000, 80_000, 32_000]);
+    assert_eq!(ms.iter().sum::<u32>() + dropped, 13_000);
+    assert_eq!(dropped, 1000);
 }
 
 #[test]
 fn a_short_pause_stays_in_the_speech() {
+    let mut clip = s(0.5, 2);
+    clip.extend(vec![0.0; 3_200]);
+    clip.extend(s(0.5, 2));
+    assert_eq!(lengths(&clip).0, [67_200]);
+}
+
+#[test]
+fn a_bridged_pause_does_not_separate_windows() {
     let mut clip = s(0.5, 2);
     clip.extend(vec![0.0; 3_200]);
     clip.extend(s(0.5, 2));
@@ -123,7 +154,7 @@ fn a_pause_of_fourteen_frames_is_bridged() {
 
 #[test]
 fn a_pause_of_fifteen_frames_is_removed() {
-    assert_eq!(lengths(&with_pause(15 * 320)).0, [64_000]);
+    assert_eq!(lengths(&with_pause(15 * 320)).0, [32_000, 32_000]);
 }
 
 #[test]

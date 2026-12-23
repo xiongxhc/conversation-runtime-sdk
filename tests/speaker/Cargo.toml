@@ -1,0 +1,25 @@
+[package]
+name = "conversation-speaker-probe"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "conversation-speaker-probe"
+path = "src/main.rs"
+
+[dependencies]
+conversation-memory.workspace = true
+conversation-model-adapters.workspace = true
+conversation-protocol.workspace = true
+conversation-runtime.workspace = true
+conversation-speaker-embedding.workspace = true
+ring.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

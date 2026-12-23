@@ -81,6 +81,7 @@ fn new_batch(display: &str, samples: Vec<VoiceSignatureDraft>) -> EnrolmentBatch
         subject: EnrolmentSubject::New(new_person(display)),
         samples,
         mark_mature: false,
+        mark_for_review: false,
     }
 }
 
@@ -98,6 +99,7 @@ fn existing_batch(
         },
         samples,
         mark_mature: false,
+        mark_for_review: false,
     }
 }
 
@@ -161,6 +163,7 @@ fn a_new_person_is_created_with_the_review_flag_as_given() {
         )),
         samples: file_samples(1),
         mark_mature: false,
+        mark_for_review: false,
     };
 
     let jack = store.apply_enrolment(&key_a(), batch).unwrap();
@@ -368,7 +371,7 @@ fn more_samples_than_a_person_may_hold_are_refused() {
 }
 
 #[test]
-fn the_sample_limit_counts_samples_of_every_model() {
+fn the_sample_limit_bounds_samples_of_one_model() {
     let (_temporary, store) = store();
     let jack = person(&store, "Jack");
     for index in 0..MAX_SIGNATURES_PER_PERSON - 1 {
@@ -376,26 +379,105 @@ fn the_sample_limit_counts_samples_of_every_model() {
             .add_signature(&key_a(), jack, conversation_sample(index as f32))
             .unwrap();
     }
-    let other_model = vec![
-        sample_of(model("eres2net"), RUN, 1.0),
-        sample_of(model("eres2net"), RUN, 2.0),
-    ];
+    let eres2net = |count: usize| -> Vec<VoiceSignatureDraft> {
+        (0..count)
+            .map(|index| sample_of(model("eres2net"), RUN, index as f32))
+            .collect()
+    };
 
+    store
+        .apply_enrolment(
+            &key_a(),
+            existing_batch(
+                jack,
+                MAX_SIGNATURES_PER_PERSON - 1,
+                PersonMaturity::Provisional,
+                eres2net(2),
+            ),
+        )
+        .unwrap();
+    assert_eq!(embeddings(&store, &model("eres2net")).len(), 2);
+
+    store
+        .add_signature(&key_a(), jack, conversation_sample(99.0))
+        .unwrap();
+    let held = MAX_SIGNATURES_PER_PERSON + 2;
     assert_refused(
         &store,
         &key_a(),
-        existing_batch(
-            jack,
-            MAX_SIGNATURES_PER_PERSON - 1,
-            PersonMaturity::Provisional,
-            other_model,
-        ),
+        existing_batch(jack, held, PersonMaturity::Provisional, file_samples(1)),
         MemoryStoreErrorKind::LimitExceeded,
     );
-    assert!(store
-        .signatures(&key_a(), &model("eres2net"))
-        .unwrap()
-        .is_empty());
+    // One model over the limit refuses the whole batch, whatever else it carries.
+    let mut mixed = eres2net(1);
+    mixed.push(file_sample(100.0));
+    assert_refused(
+        &store,
+        &key_a(),
+        existing_batch(jack, held, PersonMaturity::Provisional, mixed),
+        MemoryStoreErrorKind::LimitExceeded,
+    );
+    assert_eq!(
+        embeddings(&store, &ecapa()).len(),
+        MAX_SIGNATURES_PER_PERSON
+    );
+
+    store
+        .apply_enrolment(
+            &key_a(),
+            existing_batch(
+                jack,
+                held,
+                PersonMaturity::Provisional,
+                eres2net(MAX_SIGNATURES_PER_PERSON - 2),
+            ),
+        )
+        .unwrap();
+    assert_eq!(
+        embeddings(&store, &ecapa()).len(),
+        MAX_SIGNATURES_PER_PERSON
+    );
+    assert_eq!(
+        embeddings(&store, &model("eres2net")).len(),
+        MAX_SIGNATURES_PER_PERSON
+    );
+}
+
+#[test]
+fn an_existing_person_is_marked_for_review_in_the_same_write() {
+    let (_temporary, store) = store();
+    let jack = person(&store, "Jack");
+    store
+        .add_signature(&key_a(), jack, conversation_sample(9.0))
+        .unwrap();
+    store.mark_mature(jack).unwrap();
+
+    let mut stale = existing_batch(jack, 0, PersonMaturity::Mature, file_samples(1));
+    stale.mark_for_review = true;
+    assert_refused(&store, &key_a(), stale, MemoryStoreErrorKind::Conflict);
+    assert!(!store.person(jack).unwrap().needs_review());
+
+    let mut batch = existing_batch(jack, 1, PersonMaturity::Mature, file_samples(2));
+    batch.mark_for_review = true;
+    let after = store.apply_enrolment(&key_a(), batch).unwrap();
+
+    assert!(after.needs_review());
+    assert_eq!(after.maturity(), PersonMaturity::Mature);
+    assert_eq!(store.person(jack).unwrap(), after);
+    assert_eq!(embeddings(&store, &ecapa()).len(), 3);
+}
+
+#[test]
+fn marking_the_owner_for_review_is_refused_and_stores_nothing() {
+    let (_temporary, store) = store();
+    let owner = store.person(PersonId::OWNER).unwrap();
+    let mut batch = existing_batch(PersonId::OWNER, 0, owner.maturity(), file_samples(1));
+    batch.mark_for_review = true;
+
+    assert_refused(&store, &key_a(), batch, MemoryStoreErrorKind::Conflict);
+
+    assert!(!store.person(PersonId::OWNER).unwrap().needs_review());
+    assert!(store.signature_source_counts().unwrap().is_empty());
 }
 
 #[test]

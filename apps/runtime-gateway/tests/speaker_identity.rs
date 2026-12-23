@@ -5,6 +5,10 @@
 //! vector for any audio, so a turn whose audio arrives is that person's and a turn without
 //! audio is late.
 //!
+//! `ConfiguredGateway` instead builds the session from one schema 3 configuration file as `main`
+//! does, with a toy voice model file and a person enrolled from a generated clip by
+//! `people enrol`; its fake sidecar sends a generated voice as the turn's audio.
+//!
 //! The fake sidecar takes its scenario from a process environment variable it inherits at
 //! spawn, so every sidecar start in this file sets it under one lock, as
 //! `tests/voice/tests/sidecar_process.rs` does.
@@ -13,6 +17,7 @@
 mod support;
 
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -21,17 +26,21 @@ use conversation_memory::{
     SignatureSource, SqliteMemoryStore, VoiceSignatureDraft,
 };
 use conversation_model_adapters::{
-    AdapterError, AdapterFuture, AudioFrame, GenerationLanguageModel, GenerationLanguageRequest,
-    GenerationTextDelta, MacOsVoiceSidecar, MacOsVoiceSidecarConfig, PcmFormat, PcmSampleFormat,
-    SidecarTurnAudio, StreamingSpeechRequest, StreamingSpeechSynthesizer, SystemDevice,
-    VoiceIoFactory, VoiceIoSession,
+    synthetic_voice, AdapterError, AdapterFuture, AudioFrame, GenerationLanguageModel,
+    GenerationLanguageRequest, GenerationTextDelta, MacOsVoiceSidecar, MacOsVoiceSidecarConfig,
+    PcmFormat, PcmSampleFormat, SidecarTurnAudio, StreamingSpeechRequest,
+    StreamingSpeechSynthesizer, SystemDevice, VoiceIoFactory, VoiceIoSession,
 };
 use conversation_protocol::{PersonId, SessionId, UnixTimestampMillis, MAX_CLIENT_FRAME_BYTES};
-use conversation_runtime::{IdentityPolicy, SpeakerFuture, TextTurnRuntime, VoiceEmbedder};
-use conversation_runtime_gateway::{
-    attach_speaker_identity, FrameReader, GatewayConfig, GatewaySession, GatewaySpeakerIdentity,
-    SpeakerIdentitySettings,
+use conversation_runtime::{
+    FileEnrolmentTarget, IdentityPolicy, SpeakerFuture, TextTurnRuntime, VoiceEmbedder,
 };
+use conversation_runtime_gateway::{
+    attach_speaker_identity, run_people_command, FrameReader, GatewayAdapters, GatewayConfig,
+    GatewaySession, GatewaySpeakerIdentity, PeopleCommand, SpeakerIdentitySettings,
+    TurnAudioRecord, VoiceModelSettings,
+};
+use conversation_speaker_embedding::{speaker_model_digest, SpeakerEmbeddingKind};
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::io::{duplex, AsyncWriteExt, DuplexStream};
@@ -60,6 +69,32 @@ async fn a_sidecar_voice_turn_reports_its_speaker() {
     assert!(speaker < terminal, "the speaker comes before the turn ends");
 
     gateway.stop().await;
+}
+
+#[tokio::test]
+async fn a_voice_session_writes_the_turn_audio_record() {
+    let records = tempfile::tempdir().unwrap();
+    let path = records.path().join("turn-audio.tsv");
+    let turn_audio = SidecarTurnAudio::observed(Arc::new(TurnAudioRecord::new(path.clone())));
+    let mut gateway =
+        Gateway::start_with_turn_audio("turn-audio", Duration::from_secs(5), turn_audio).await;
+    gateway.start_voice().await;
+    gateway.voice_events_through_turn_terminal(1).await;
+    gateway.stop().await;
+
+    let record = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<Vec<&str>> = record
+        .lines()
+        .map(|line| line.split('\t').collect())
+        .collect();
+    let kinds: Vec<(&str, &str)> = lines.iter().map(|line| (line[2], line[3])).collect();
+    assert_eq!(
+        kinds,
+        [("hypothesis", "4"), ("final", "4"), ("turn-audio", "4")],
+        "{record}"
+    );
+    assert!(record.ends_with("\t1\t16000\t600\t0\n"), "{record}");
+    assert!(lines.iter().all(|line| line[0] == lines[0][0]), "{record}");
 }
 
 #[tokio::test]
@@ -287,6 +322,95 @@ async fn a_turn_covering_part_of_a_sidecar_turn_is_never_identified_from_all_of_
     gateway.stop().await;
 }
 
+#[tokio::test]
+async fn a_person_enrolled_from_a_clip_is_reported_as_the_speaker_of_a_sidecar_turn() {
+    let fixture = ConfiguredGateway::new("ENROLLED").await;
+    let report = fixture.enrol(jack_by_name()).await;
+    let lines: Vec<&str> = report.lines().collect();
+    assert!(lines.contains(&"outcome\tstored"), "{report}");
+    assert!(lines.contains(&"maturity\tmature"), "{report}");
+    let list = fixture.list().await;
+    assert!(
+        list.lines()
+            .any(|line| line == "2\tperson\tmature\t-\tconversation=0\tfile=2\tJack"),
+        "{list}"
+    );
+
+    // Without the voice configuration's turn-audio handle the sidecar session runs at
+    // version 1, no turn audio arrives, and the turn is reported late instead.
+    let mut gateway = fixture.start("turn-audio-generated").await;
+    gateway.start_voice().await;
+    let events = gateway.voice_events_through_turn_terminal(1).await;
+    let speaker = position(&events, "voice_speaker").expect("the turn's speaker was reported");
+    assert_eq!(
+        events[speaker]["person_id"],
+        jack().get().to_string(),
+        "{events:?}"
+    );
+    assert_eq!(events[speaker]["confirmed"], true, "{events:?}");
+    assert!(
+        position(&events, "voice_identity_late").is_none(),
+        "{events:?}"
+    );
+    let terminal = turn_terminal(&events).expect("the turn ended");
+    assert!(speaker < terminal, "the speaker comes before the turn ends");
+
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn another_generated_voice_is_not_named() {
+    let fixture = ConfiguredGateway::new("OTHER_VOICE").await;
+    fixture.enrol(jack_by_name()).await;
+
+    let mut gateway = fixture.start("turn-audio-generated-other").await;
+    gateway.start_voice().await;
+    let events = gateway.voice_events_through_turn_terminal(1).await;
+    let speaker = position(&events, "voice_speaker").expect("the turn's speaker was reported");
+    assert_ne!(
+        events[speaker]["person_id"],
+        jack().get().to_string(),
+        "{events:?}"
+    );
+    assert_ne!(events[speaker]["confirmed"], true, "{events:?}");
+
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn a_person_enrolled_with_another_model_file_is_someone_new_until_enrolled_again() {
+    let fixture = ConfiguredGateway::new("OTHER_MODEL").await;
+    fixture.enrol(jack_by_name()).await;
+
+    // Jack's samples are from toy-speaker.onnx: under another model file he has no voice.
+    fixture.use_model("toy-speaker-b.onnx");
+    let mut gateway = fixture.start("turn-audio-generated").await;
+    gateway.start_voice().await;
+    let events = gateway.voice_events_through_turn_terminal(1).await;
+    let speaker = position(&events, "voice_speaker").expect("the turn's speaker was reported");
+    assert_eq!(events[speaker]["person_id"], Value::Null, "{events:?}");
+    assert_eq!(events[speaker]["confirmed"], false, "{events:?}");
+    gateway.stop().await;
+
+    let report = fixture.enrol(FileEnrolmentTarget::Person(jack())).await;
+    assert!(
+        report.lines().any(|line| line == "outcome\tstored"),
+        "{report}"
+    );
+
+    let mut gateway = fixture.start("turn-audio-generated").await;
+    gateway.start_voice().await;
+    let events = gateway.voice_events_through_turn_terminal(1).await;
+    let speaker = position(&events, "voice_speaker").expect("the turn's speaker was reported");
+    assert_eq!(
+        events[speaker]["person_id"],
+        jack().get().to_string(),
+        "{events:?}"
+    );
+    assert_eq!(events[speaker]["confirmed"], true, "{events:?}");
+    gateway.stop().await;
+}
+
 /// The index of the first voice event of `kind`.
 fn position(events: &[Value], kind: &str) -> Option<usize> {
     events.iter().position(|event| event["type"] == kind)
@@ -309,13 +433,22 @@ struct Gateway {
     output: FrameReader<DuplexStream>,
     session: JoinHandle<()>,
     jack: PersonId,
-    _directory: TempDir,
+    _directory: Option<TempDir>,
 }
 
 impl Gateway {
     /// A protocol-4 gateway session whose voice lane runs the fake sidecar in `scenario`, with
     /// speaker identity bounded by `wait`.
     async fn start(scenario: &'static str, wait: Duration) -> Self {
+        Self::start_with_turn_audio(scenario, wait, SidecarTurnAudio::new()).await
+    }
+
+    /// The same, with the sidecar speaking into `turn_audio`.
+    async fn start_with_turn_audio(
+        scenario: &'static str,
+        wait: Duration,
+        turn_audio: SidecarTurnAudio,
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let model_path = directory.path().join("asr-model");
         std::fs::create_dir(&model_path).unwrap();
@@ -331,9 +464,8 @@ impl Gateway {
 
         // The configuration's sidecar and speech provider are replaced by the fake sidecar,
         // speaking version 2 into one turn audio handle, and an in-process speech fake.
-        let turn_audio = SidecarTurnAudio::new();
         voice.io = Arc::new(ScenarioSidecar {
-            sidecar: MacOsVoiceSidecar::new(
+            sidecar: Arc::new(MacOsVoiceSidecar::new(
                 MacOsVoiceSidecarConfig::new(
                     support::fake_sidecar_binary(),
                     &model_path,
@@ -344,7 +476,7 @@ impl Gateway {
                 )
                 .unwrap()
                 .with_turn_audio(turn_audio.clone()),
-            ),
+            )),
             scenario,
         });
         voice.speech = Arc::new(OneFrameSpeech);
@@ -372,6 +504,14 @@ impl Gateway {
                     policy: policy(),
                     wait,
                     file_min_kept_share: None,
+                    file_min_mature_windows: None,
+                    // Never loaded: the stand-in below is the embedder.
+                    model: VoiceModelSettings {
+                        kind: SpeakerEmbeddingKind::WeSpeaker,
+                        path: PathBuf::from("/nonexistent/speaker-identity-test/voice-model.onnx"),
+                        sha256: [0; 32],
+                    },
+                    turn_audio_record: None,
                 },
                 embedder: Arc::new(StandInEmbedder {
                     model: model(),
@@ -383,6 +523,11 @@ impl Gateway {
             sidecar_turn_audio,
         );
 
+        Self::serve(session, jack, Some(directory)).await
+    }
+
+    /// Runs `session` over in-memory pipes and reads its `ready`.
+    async fn serve(session: GatewaySession, jack: PersonId, directory: Option<TempDir>) -> Self {
         let (input, reader) = duplex(MAX_CLIENT_FRAME_BYTES * 2);
         let (writer, output) = duplex(MAX_CLIENT_FRAME_BYTES * 2);
         let session = tokio::spawn(async move {
@@ -480,6 +625,158 @@ impl Gateway {
     }
 }
 
+/// One schema 3 offline configuration file with a voice lane on the fake sidecar and a
+/// `[speaker_identity]` naming a toy model file, a memory store, and Jack's clip. Each session is
+/// built from what `GatewayConfig::load` returns, as `main` builds it; only the speech
+/// synthesizer and the language model are replaced.
+struct ConfiguredGateway {
+    directory: TempDir,
+    config: PathBuf,
+    key_env: String,
+}
+
+impl ConfiguredGateway {
+    /// `name` makes the key's environment variable this test's own: tests in one process share
+    /// the environment.
+    async fn new(name: &str) -> Self {
+        let key_env = format!("CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_{name}");
+        {
+            let _lock = environment_lock().lock().await;
+            std::env::set_var(&key_env, FAKE_KEY);
+        }
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir(directory.path().join("asr-model")).unwrap();
+        SqliteMemoryStore::initialize(directory.path().join("memory.sqlite3")).unwrap();
+        let samples: Vec<i16> = synthetic_voice(300.0, 16_000, 177_600, 2)
+            .iter()
+            .map(|&sample| (sample * 32_767.0).round() as i16)
+            .collect();
+        std::fs::write(directory.path().join("jack.wav"), wav(&samples)).unwrap();
+        let fixture = Self {
+            config: directory.path().join("gateway.toml"),
+            directory,
+            key_env,
+        };
+        fixture.use_model("toy-speaker.onnx");
+        fixture
+    }
+
+    /// Writes the configuration file, its `[speaker_identity]` naming the toy model `file`.
+    fn use_model(&self, file: &str) {
+        let model = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/speaker-embedding/tests/fixtures/speaker-embedding")
+            .join(file)
+            .canonicalize()
+            .unwrap();
+        let digest = speaker_model_digest(&std::fs::read(&model).unwrap());
+        let contents = support::schema_v3_offline_config_contents(
+            "http://127.0.0.1:9",
+            &self.directory.path().join("memory.sqlite3"),
+        ) + &support::schema_v3_voice_lane_config_contents(
+            &self.directory.path().join("asr-model"),
+            "http://127.0.0.1:9",
+        ) + &format!(
+            "\n[speaker_identity]\nkey_env = \"{}\"\nwait_ms = 2000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 5000\nrefinement_cap = 3\nfile_min_kept_share = 0.75\nfile_min_mature_windows = 2\nmodel = \"wespeaker-fbank-v1\"\nmodel_path = \"{}\"\nmodel_sha256 = \"{digest}\"\n",
+            self.key_env,
+            model.display()
+        );
+        std::fs::write(&self.config, contents).unwrap();
+    }
+
+    /// `people enrol` of Jack's clip for `target`, with the configured model; its report.
+    async fn enrol(&self, target: FileEnrolmentTarget) -> String {
+        let (report, result) = self
+            .people(PeopleCommand::Enrol {
+                target,
+                audio: self.directory.path().join("jack.wav"),
+                check: false,
+            })
+            .await;
+        result.unwrap_or_else(|error| panic!("{error}: {report}"));
+        report
+    }
+
+    async fn list(&self) -> String {
+        let (output, result) = self.people(PeopleCommand::List).await;
+        result.unwrap();
+        output
+    }
+
+    async fn people(&self, command: PeopleCommand) -> (String, Result<(), String>) {
+        let mut output = Vec::new();
+        let result = run_people_command(&self.config, command, None, &mut output)
+            .await
+            .map_err(|error| error.to_string());
+        (String::from_utf8(output).unwrap(), result)
+    }
+
+    /// A protocol-4 session built from the loaded configuration, its sidecar in `scenario`.
+    async fn start(&self, scenario: &'static str) -> Gateway {
+        let GatewayAdapters {
+            context,
+            voice,
+            memory_store,
+            speaker_identity,
+            status,
+            ..
+        } = GatewayConfig::load(&self.config).unwrap();
+        let mut voice = voice.expect("the voice lane is configured");
+        let sidecar_turn_audio = voice.sidecar_turn_audio.clone();
+        voice.io = Arc::new(ScenarioSidecar {
+            sidecar: Arc::clone(&voice.io),
+            scenario,
+        });
+        voice.speech = Arc::new(OneFrameSpeech);
+
+        let language: Arc<dyn GenerationLanguageModel> = Arc::new(AnsweringLanguage);
+        let runtime = TextTurnRuntime::new(context, Arc::clone(&language));
+        let session = GatewaySession::new(runtime, status)
+            .with_v4_control()
+            .with_voice(voice, Arc::clone(&language));
+        let session = attach_speaker_identity(
+            session,
+            speaker_identity.expect("speaker identity is configured"),
+            memory_store.expect("the memory store is configured"),
+            language,
+            sidecar_turn_audio,
+        );
+        Gateway::serve(session, jack(), None).await
+    }
+}
+
+/// Jack is the first person after the owner.
+fn jack() -> PersonId {
+    PersonId::new(2).unwrap()
+}
+
+fn jack_by_name() -> FileEnrolmentTarget {
+    FileEnrolmentTarget::NewPerson {
+        display: "Jack".to_owned(),
+    }
+}
+
+/// A 16 kHz mono 16-bit WAV file of `samples`.
+fn wav(samples: &[i16]) -> Vec<u8> {
+    let data_bytes = u32::try_from(samples.len() * 2).unwrap();
+    let mut bytes = Vec::with_capacity(44 + samples.len() * 2);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&32_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&2_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_bytes.to_le_bytes());
+    for sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    bytes
+}
+
 fn model() -> SignatureModel {
     SignatureModel::new("ecapa", "1").unwrap()
 }
@@ -531,9 +828,9 @@ fn mature_person(
     person
 }
 
-/// The real sidecar adapter, started with the fake sidecar's scenario in its environment.
+/// A sidecar adapter, started with the fake sidecar's scenario in its environment.
 struct ScenarioSidecar {
-    sidecar: MacOsVoiceSidecar,
+    sidecar: Arc<dyn VoiceIoFactory>,
     scenario: &'static str,
 }
 
@@ -577,8 +874,7 @@ impl Drop for ScopedScenario {
     }
 }
 
-/// Stands in for the voice embedding model this build does not include: every voice is the
-/// one it was given.
+/// Stands in for the configured voice embedding model: every voice is the one it was given.
 struct StandInEmbedder {
     model: SignatureModel,
     voice: Vec<f32>,

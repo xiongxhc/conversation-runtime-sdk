@@ -14,7 +14,8 @@ pub const SPEECH_BRIDGE_FRAMES: usize = 15;
 
 const SAMPLES_PER_MS: usize = 16;
 
-/// One stretch of joined speech frames, at most `SPEECH_WINDOW_SAMPLES` long.
+/// Consecutive speech frames from one stretch of speech, at most
+/// `SPEECH_WINDOW_SAMPLES` long.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpeechWindow {
     pub samples: Vec<f32>,
@@ -26,8 +27,8 @@ pub struct SpeechWindow {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpeechWindows {
     pub windows: Vec<SpeechWindow>,
-    /// Milliseconds of the last window when it was shorter than `min_sample_ms`.
-    /// Silence removed from the clip is not counted.
+    /// Milliseconds of the last window of each stretch that was shorter than
+    /// `min_sample_ms`, summed. Silence removed from the clip is not counted.
     pub dropped_ms: u32,
 }
 
@@ -44,13 +45,15 @@ fn is_finite_frame(frame: &[f32]) -> bool {
     frame.iter().all(|sample| sample.is_finite())
 }
 
-/// Cuts `samples` (16 kHz mono) into consecutive windows of speech.
+/// Cuts `samples` (16 kHz mono) into windows of speech.
 ///
-/// Only the last window can be shorter than `SPEECH_WINDOW_SAMPLES`; it is kept
-/// when it holds at least `min_sample_ms` milliseconds and otherwise dropped, its
-/// length reported as `dropped_ms`. A frame holding a non-finite sample has level
-/// 0 and is never part of a window, even inside a bridged pause. Samples are not
-/// clamped or otherwise validated.
+/// A pause of at least `SPEECH_BRIDGE_FRAMES` quiet frames is removed and ends a
+/// stretch of speech; each stretch is cut into windows on its own, so no window
+/// spans a removed pause. Only a stretch's last window can be shorter than
+/// `SPEECH_WINDOW_SAMPLES`; it is kept when it holds at least `min_sample_ms`
+/// milliseconds and otherwise dropped, its length added to `dropped_ms`. A frame
+/// holding a non-finite sample has level 0 and is never part of a window, even
+/// inside a bridged pause. Samples are not clamped or otherwise validated.
 pub fn speech_windows(samples: &[f32], min_sample_ms: u32) -> SpeechWindows {
     let frames: Vec<&[f32]> = samples.chunks_exact(SPEECH_FRAME_SAMPLES).collect();
     let finite: Vec<bool> = frames.iter().map(|frame| is_finite_frame(frame)).collect();
@@ -88,14 +91,23 @@ pub fn speech_windows(samples: &[f32], min_sample_ms: u32) -> SpeechWindows {
         previous_loud = Some(index);
     }
 
-    let joined: Vec<f32> = frames
-        .iter()
-        .zip(speech.iter().zip(&finite))
-        .filter(|(_, (&keep, &ok))| keep && ok)
-        .flat_map(|(frame, _)| frame.iter().copied())
-        .collect();
+    // A stretch is a run of speech frames between two removed pauses; a bridged
+    // pause and a left-out non-finite frame inside it do not end it.
+    let mut stretch: Vec<f32> = Vec::new();
+    for (index, frame) in frames.iter().enumerate() {
+        if speech[index] && finite[index] {
+            stretch.extend_from_slice(frame);
+        }
+        if !speech[index] || index + 1 == frames.len() {
+            cut_stretch(&stretch, min_sample_ms, &mut result);
+            stretch.clear();
+        }
+    }
+    result
+}
 
-    for chunk in joined.chunks(SPEECH_WINDOW_SAMPLES) {
+fn cut_stretch(stretch: &[f32], min_sample_ms: u32, result: &mut SpeechWindows) {
+    for chunk in stretch.chunks(SPEECH_WINDOW_SAMPLES) {
         let speech_ms = millis(chunk.len());
         if chunk.len() == SPEECH_WINDOW_SAMPLES || speech_ms >= min_sample_ms {
             result.windows.push(SpeechWindow {
@@ -103,8 +115,7 @@ pub fn speech_windows(samples: &[f32], min_sample_ms: u32) -> SpeechWindows {
                 speech_ms,
             });
         } else {
-            result.dropped_ms = speech_ms;
+            result.dropped_ms += speech_ms;
         }
     }
-    result
 }

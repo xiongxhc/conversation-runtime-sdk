@@ -4,11 +4,13 @@ members = [
     "crates/memory",
     "crates/protocol",
     "crates/runtime",
+    "crates/speaker-embedding",
     "apps/runtime-gateway",
     "apps/desktop/src-tauri",
     "tests/latency",
     "tests/memory",
     "tests/ollama",
+    "tests/speaker",
     "tests/tts",
     "tests/voice",
 ]
@@ -23,6 +25,7 @@ conversation-model-adapters = { path = "crates/model-adapters" }
 conversation-memory = { path = "crates/memory" }
 conversation-protocol = { path = "crates/protocol" }
 conversation-runtime = { path = "crates/runtime" }
+conversation-speaker-embedding = { path = "crates/speaker-embedding" }
 command-fds = "0.3.3"
 libc = "0.2"
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
@@ -39,12 +42,19 @@ rustls-pemfile = "2"
 # Chinese names are compared by sound, so 昊辰 and 浩晨 match. Only the toneless table is
 # built; the crate has no dependencies of its own.
 pinyin = { version = "0.11", default-features = false, features = ["plain"] }
+# The filterbank's FFT. `tract-core` 0.23.11, which loads the voice models, already depends on
+# rustfft "6.1", so both lock the same version.
+rustfft = "6"
 rusqlite = { version = "0.40.1", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 toml = "0.8"
+# Loads and runs the voice embedding models. No build or startup downloads a model or a
+# native library; tract-linalg builds its bundled kernels with the C compiler at build time.
+# Pinned to the version the load check ran, with no added feature.
+tract-onnx = "=0.23.11"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -52,3 +62,39 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 dbg_macro = "deny"
 todo = "deny"
+
+# The voice embedding library is large when built without optimisation: it more than doubled
+# the size of every debug binary that links it, and macOS verifies a freshly built or copied
+# binary on its first launch in time that grows with its size, which the process-deadline
+# tests feel. Building only these dependencies optimised keeps debug binaries small; the
+# workspace's own crates stay unoptimised and debuggable.
+[profile.dev.package.tract-core]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-data]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-extra]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-hir]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-linalg]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-nnef]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-onnx]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-onnx-opl]
+opt-level = "s"
+debug = false
+[profile.dev.package.tract-transformers]
+opt-level = "s"
+debug = false
+[profile.dev.package.ndarray]
+opt-level = "s"
+debug = false

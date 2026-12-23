@@ -20,6 +20,7 @@ Run all of these before calling a change done:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+cargo test -p conversation-runtime-gateway --features scripted-providers --test scripted_provider_entry --locked
 npm ci
 npm run build --workspaces
 npm test --workspaces
@@ -34,7 +35,7 @@ tests; see `docs/HUMAN-CHECKLIST.md` for the virtual-environment setup.
 | Capability | Where |
 |---|---|
 | Gateway host, framed stdio protocol, sessions | `apps/runtime-gateway/src/session.rs`, `framing.rs` |
-| Strict gateway configuration and local/API toggle | `apps/runtime-gateway/src/config.rs`, `configs/gateway.toggle.example.toml` |
+| Strict gateway configuration and local/API toggle, including the `[speaker_identity]` voice model keys (`model`, `model_path`, `model_sha256`) | `apps/runtime-gateway/src/config.rs`, `configs/gateway.toggle.example.toml` |
 | Provider-host supervision (`[[provider_hosts]]`) | `apps/runtime-gateway/src/provider_supervisor.rs` |
 | Media server, leases, admission | `apps/runtime-gateway/src/media_server.rs`, `docs/media-protocol-v2.md` |
 | Encrypted timed recording and recovery | `crates/runtime/src/session_recording.rs`, `docs/recording-format-v3.md`, `docs/finalized-recording-recovery.md` |
@@ -49,6 +50,7 @@ tests; see `docs/HUMAN-CHECKLIST.md` for the virtual-environment setup.
 | Memory candidate extraction | `apps/runtime-gateway/src/memory_extraction.rs` |
 | People command (list, delete, enrol a voice from a recording) | `apps/runtime-gateway/src/people_command.rs`, `crates/runtime/src/speaker_enrolment.rs`, `docs/people-command.md` |
 | Speech level that follows the microphone's floor | `platform/macos/voice-sidecar/Sources/VoiceSidecarCore/AdaptiveSpeechLevel.swift` |
+| Voice embedding engine and speaker probe | `crates/speaker-embedding/src/speaker_embedding.rs`, `speaker_fbank.rs`, `speaker_embedder.rs`, `tests/speaker`, `docs/speaker-identity-evaluation.md` |
 | Desktop guided setup commands | `apps/desktop/src-tauri/src/runtime_setup.rs` |
 | Public SDK | `packages/typescript/src/` |
 
@@ -69,8 +71,9 @@ replace it.
 - **`processText` refuses oversized input rather than chunking it.** One call
   answers one schema; merging several answers is the caller's job.
 - **Diarization labels are anonymous.** A provider's own speaker label never
-  reaches a client; clusters are `cluster-N`. Naming a person from a voice is not
-  implemented (see `docs/HUMAN-CHECKLIST.md`).
+  reaches a client; clusters are `cluster-N` and stay anonymous. Naming a person
+  from a voice is done by speaker identity, not by diarization (see
+  `docs/people-command.md`).
 - **Recording is never degraded by an optional consumer.** Recognition,
   provider or playback failures must not stop or corrupt a recording.
 - **No personal settings in the repository.** Personal persona values, model

@@ -13,14 +13,27 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
+use conversation_memory::{
+    MemoryClock, PersonMaturity, SignatureKey, SqliteMemoryStore, SystemMemoryClock,
+};
+use conversation_model_adapters::{resample_24k_to_16k, synthetic_voice};
+use conversation_protocol::PersonId;
+use conversation_runtime::{
+    FileEnrolment, FileEnrolmentOutcome, FileEnrolmentRequest, FileEnrolmentTarget, IdentityPolicy,
+};
 use conversation_runtime_gateway::{FrameReader, GatewayConfig};
+use conversation_speaker_embedding::{
+    speaker_model_digest, ModelVoiceEmbedder, SpeakerEmbeddingEngine, SpeakerEmbeddingKind,
+};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
 const BRIDGE: &str = "bridge-independent";
@@ -37,6 +50,9 @@ const CREDENTIAL_ENV: &str = "CONVERSATION_SCRIPTED_ENTRY_CREDENTIAL";
 const CREDENTIAL: &str = "fake-not-a-real-credential-0000";
 const KEY_ENV: &str = "CONVERSATION_SCRIPTED_ENTRY_RECORDING_KEY";
 const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+const SPEAKER_KEY_ENV: &str = "CONVERSATION_SCRIPTED_ENTRY_SPEAKER_KEY";
+/// A deliberately fake voice signature key, distinct from the recording key.
+const SPEAKER_KEY: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
 
 // --- media-v3 wire -----------------------------------------------------------------------------
 
@@ -130,6 +146,11 @@ fn frame_span(index: u64) -> (u64, u64) {
 }
 
 fn frame_packet(session_id: u64, index: u64) -> Vec<u8> {
+    frame_packet_with(session_id, index, &frame_pcm())
+}
+
+/// Frame `index` carrying `pcm`, one frame of the declared capture format.
+fn frame_packet_with(session_id: u64, index: u64, pcm: &[u8]) -> Vec<u8> {
     let (host_start_ns, host_end_ns) = frame_span(index);
     let timing = provenance(
         index + 1,
@@ -142,9 +163,8 @@ fn frame_packet(session_id: u64, index: u64) -> Vec<u8> {
     body.extend(CAPTURE_RATE_HZ.to_be_bytes());
     body.extend(1_u16.to_be_bytes());
     body.extend_from_slice(&timing);
-    let pcm = frame_pcm();
     body.extend((pcm.len() as u32).to_be_bytes());
-    body.extend_from_slice(&pcm);
+    body.extend_from_slice(pcm);
     med3(2, &body)
 }
 
@@ -176,10 +196,16 @@ struct ScriptedPeers {
 
 impl ScriptedPeers {
     async fn start(directory: &Path) -> Self {
+        Self::start_with(directory, &[]).await
+    }
+
+    /// The peers with `options` after `--log <path>`.
+    async fn start_with(directory: &Path, options: &[&str]) -> Self {
         let log = directory.join("scripted-peers.jsonl");
         let mut child = Command::new(env!("CARGO_BIN_EXE_conversation-runtime-scripted-peers"))
             .arg("--log")
             .arg(&log)
+            .args(options)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -227,6 +253,7 @@ struct GatewayProcess {
     stdin: Option<ChildStdin>,
     stdout: FrameReader<tokio::process::ChildStdout>,
     stderr: std::sync::Arc<tokio::sync::Mutex<String>>,
+    stderr_reader: tokio::task::JoinHandle<()>,
 }
 
 impl GatewayProcess {
@@ -238,6 +265,7 @@ impl GatewayProcess {
             .arg("4")
             .env(CREDENTIAL_ENV, CREDENTIAL)
             .env(KEY_ENV, KEY)
+            .env(SPEAKER_KEY_ENV, SPEAKER_KEY)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -249,7 +277,7 @@ impl GatewayProcess {
         let mut child_stderr = child.stderr.take().expect("gateway stderr");
         let stderr = std::sync::Arc::new(tokio::sync::Mutex::new(String::new()));
         let collected = std::sync::Arc::clone(&stderr);
-        tokio::spawn(async move {
+        let stderr_reader = tokio::spawn(async move {
             let mut bytes = Vec::new();
             let _ = child_stderr.read_to_end(&mut bytes).await;
             *collected.lock().await = String::from_utf8_lossy(&bytes).into_owned();
@@ -259,6 +287,7 @@ impl GatewayProcess {
             stdin: Some(stdin),
             stdout: FrameReader::new(stdout),
             stderr,
+            stderr_reader,
         }
     }
 
@@ -330,9 +359,18 @@ impl GatewayProcess {
         }
     }
 
-    async fn close(mut self) {
+    /// Closes stdin and waits for the process to exit, killing it if it does not; returns
+    /// everything it wrote to stderr.
+    async fn close(mut self) -> String {
         self.stdin.take();
-        let _ = timeout(CONTROL_TIMEOUT, self.child.wait()).await;
+        if timeout(CONTROL_TIMEOUT, self.child.wait()).await.is_err() {
+            let _ = self.child.kill().await;
+        }
+        timeout(CONTROL_TIMEOUT, &mut self.stderr_reader)
+            .await
+            .expect("gateway stderr closed")
+            .expect("gateway stderr reader finished");
+        self.diagnostics().await
     }
 }
 
@@ -546,6 +584,140 @@ fn is_accepted(message: &Value, request_id: &str) -> bool {
     message_type(message) == "command_accepted" && message["request_id"] == request_id
 }
 
+// --- the session steps ---------------------------------------------------------------------------
+
+/// Starts a drainable timed session on the pinned `online` profile and connects a media-v3
+/// producer to its lease, epoch and clock pair sent; frames are the caller's.
+async fn start_media_session(gateway: &mut GatewayProcess) -> (Producer, u64) {
+    // The client pins `online`; admission is accepted unchanged.
+    gateway
+        .write(&json!({
+            "protocol_version": 4,
+            "type": "start_drainable_timed_voice_session",
+            "request_id": "scripted-start",
+            "bridge_session_id": BRIDGE,
+            "profile": "online",
+            "response_mode": "external_gate",
+        }))
+        .await;
+    let started = gateway
+        .read_until(|message| message_type(message) == "timed_voice_session_started")
+        .await;
+    assert!(started
+        .iter()
+        .any(|message| is_accepted(message, "scripted-start")));
+    let lease = started.last().unwrap()["media_lease"].clone();
+    assert_eq!(lease["media_protocol_version"], 3);
+    assert_eq!(lease["capture_format"], "pcm_s16le/24000/1/20ms");
+    let session_id: u64 = lease["session_id"].as_str().unwrap().parse().unwrap();
+    let endpoint: SocketAddr = lease["connect_endpoint"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("tcp://")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let credential = lease["credential"].as_str().unwrap().to_owned();
+
+    let mut producer = Producer::connect(endpoint, session_id, &credential).await;
+    producer.write(&med3(6, &epoch_body(session_id))).await;
+    producer
+        .write(&med3(
+            7,
+            &pair_body(session_id, 1, 900_000_000, 2_000_000_000),
+        ))
+        .await;
+    (producer, session_id)
+}
+
+/// Sends one frame of each `pcm`, from frame 0, at the capture rate as a bridge does.
+/// Recognition is a lossy branch of capture with a short queue, so a burst can overflow it and
+/// end the recognition session before the transcription peer's final transcript arrives.
+async fn send_frames(
+    producer: &mut Producer,
+    session_id: u64,
+    pcm: impl IntoIterator<Item = Vec<u8>>,
+) {
+    for (index, pcm) in (0_u64..).zip(pcm) {
+        producer
+            .write(&frame_packet_with(session_id, index, &pcm))
+            .await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Reads until the transcription peer's final transcript; everything observed on the way.
+async fn read_final_transcript(gateway: &mut GatewayProcess) -> Vec<Value> {
+    let transcripts = gateway
+        .read_until(|message| {
+            message["event"]["type"] == "voice_transcript_final"
+                || message_type(message) == "voice_transcript_final"
+        })
+        .await;
+    let final_transcript = transcripts.last().unwrap();
+    assert!(
+        final_transcript.to_string().contains("agenda item"),
+        "the transcription peer's final transcript never reached control: {final_transcript}"
+    );
+    transcripts
+}
+
+/// Authorises the externally gated turn; everything observed until the gate accepted it.
+async fn authorize_turn(gateway: &mut GatewayProcess, session_id: u64) -> Vec<Value> {
+    // The final-silence window must elapse before the external gate accepts an authorization.
+    tokio::time::sleep(Duration::from_millis(850)).await;
+    gateway
+        .write(&json!({
+            "protocol_version": 4,
+            "type": "authorize_voice_response",
+            "request_id": "scripted-authorize",
+            "session_id": session_id.to_string(),
+            "segment_id": "1",
+            "context_exchanges": [{"user": "prior", "assistant": "context"}],
+        }))
+        .await;
+    gateway
+        .read_until(|message| message.to_string().contains("response_authorized"))
+        .await
+}
+
+/// The exact capture finish after `frames` frames, acknowledged by the recorder barrier, then
+/// the session stopped. Playback still arriving is acknowledged on the way.
+async fn finish_capture_and_stop(
+    gateway: &mut GatewayProcess,
+    mut producer: Producer,
+    session_id: u64,
+    frames: u64,
+) {
+    let boundary = finish_body(session_id, frames, frames * u64::from(SAMPLES_PER_FRAME), 1);
+    producer.write(&med3(FINISH_KIND, &boundary)).await;
+    let acknowledgement = loop {
+        match producer.read_packet().await {
+            MediaPacket::FinishAcknowledgement(body) => break body,
+            MediaPacket::Playback { sequence, .. } => {
+                producer.acknowledge_playback(session_id, sequence).await;
+            }
+        }
+    };
+    assert_eq!(
+        acknowledgement, boundary,
+        "the acknowledgement must echo the declared boundary"
+    );
+    assert_eq!(med3(11, &acknowledgement).len(), ACK_BYTES);
+    producer.stream.shutdown().await.unwrap();
+
+    gateway
+        .write(&json!({
+            "protocol_version": 4,
+            "type": "stop_voice_session",
+            "request_id": "scripted-stop",
+        }))
+        .await;
+    gateway
+        .read_until(|message| is_accepted(message, "scripted-stop"))
+        .await;
+}
+
 // --- the proof -----------------------------------------------------------------------------------
 
 /// The Meeting-shaped online flow, inside this repository, against scripted loopback peers:
@@ -585,75 +757,16 @@ async fn scripted_entry_runs_an_online_meeting_turn_through_real_engine_paths() 
         .iter()
         .any(|capability| capability == "voice_session"));
 
-    // The client pins `online`; admission is accepted unchanged.
-    gateway
-        .write(&json!({
-            "protocol_version": 4,
-            "type": "start_drainable_timed_voice_session",
-            "request_id": "scripted-start",
-            "bridge_session_id": BRIDGE,
-            "profile": "online",
-            "response_mode": "external_gate",
-        }))
-        .await;
-    let started = gateway
-        .read_until(|message| message_type(message) == "timed_voice_session_started")
-        .await;
-    assert!(started
-        .iter()
-        .any(|message| is_accepted(message, "scripted-start")));
-    let lease = started.last().unwrap()["media_lease"].clone();
-    assert_eq!(lease["media_protocol_version"], 3);
-    assert_eq!(lease["capture_format"], "pcm_s16le/24000/1/20ms");
-    let session_id: u64 = lease["session_id"].as_str().unwrap().parse().unwrap();
-    let endpoint: SocketAddr = lease["connect_endpoint"]
-        .as_str()
-        .unwrap()
-        .strip_prefix("tcp://")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let credential = lease["credential"].as_str().unwrap().to_owned();
+    let (mut producer, session_id) = start_media_session(&mut gateway).await;
+    send_frames(
+        &mut producer,
+        session_id,
+        (0..FRAME_COUNT).map(|_| frame_pcm()),
+    )
+    .await;
 
-    let mut producer = Producer::connect(endpoint, session_id, &credential).await;
-    producer.write(&med3(6, &epoch_body(session_id))).await;
-    producer
-        .write(&med3(
-            7,
-            &pair_body(session_id, 1, 900_000_000, 2_000_000_000),
-        ))
-        .await;
-    for index in 0..FRAME_COUNT {
-        producer.write(&frame_packet(session_id, index)).await;
-    }
-
-    let transcripts = gateway
-        .read_until(|message| {
-            message["event"]["type"] == "voice_transcript_final"
-                || message_type(message) == "voice_transcript_final"
-        })
-        .await;
-    let final_transcript = transcripts.last().unwrap();
-    assert!(
-        final_transcript.to_string().contains("agenda item"),
-        "the transcription peer's final transcript never reached control: {final_transcript}"
-    );
-
-    // The final-silence window must elapse before the external gate accepts an authorization.
-    tokio::time::sleep(Duration::from_millis(850)).await;
-    gateway
-        .write(&json!({
-            "protocol_version": 4,
-            "type": "authorize_voice_response",
-            "request_id": "scripted-authorize",
-            "session_id": session_id.to_string(),
-            "segment_id": "1",
-            "context_exchanges": [{"user": "prior", "assistant": "context"}],
-        }))
-        .await;
-    gateway
-        .read_until(|message| message.to_string().contains("response_authorized"))
-        .await;
+    read_final_transcript(&mut gateway).await;
+    authorize_turn(&mut gateway, session_id).await;
 
     // The language peer answered and the speech peer's clip reached the producer as playback.
     let MediaPacket::Playback { sequence, payload } = producer.read_packet().await else {
@@ -668,39 +781,7 @@ async fn scripted_entry_runs_an_online_meeting_turn_through_real_engine_paths() 
         })
         .await;
 
-    // The exact capture finish, acknowledged by the recorder barrier.
-    let boundary = finish_body(
-        session_id,
-        FRAME_COUNT,
-        FRAME_COUNT * u64::from(SAMPLES_PER_FRAME),
-        1,
-    );
-    producer.write(&med3(FINISH_KIND, &boundary)).await;
-    let acknowledgement = loop {
-        match producer.read_packet().await {
-            MediaPacket::FinishAcknowledgement(body) => break body,
-            MediaPacket::Playback { sequence, .. } => {
-                producer.acknowledge_playback(session_id, sequence).await;
-            }
-        }
-    };
-    assert_eq!(
-        acknowledgement, boundary,
-        "the acknowledgement must echo the declared boundary"
-    );
-    assert_eq!(med3(11, &acknowledgement).len(), ACK_BYTES);
-    producer.stream.shutdown().await.unwrap();
-
-    gateway
-        .write(&json!({
-            "protocol_version": 4,
-            "type": "stop_voice_session",
-            "request_id": "scripted-stop",
-        }))
-        .await;
-    gateway
-        .read_until(|message| is_accepted(message, "scripted-stop"))
-        .await;
+    finish_capture_and_stop(&mut gateway, producer, session_id, FRAME_COUNT).await;
 
     gateway
         .write(&json!({
@@ -818,6 +899,188 @@ async fn scripted_entry_runs_an_online_meeting_turn_through_real_engine_paths() 
         "the peer log quoted a transcript"
     );
     peers.stop().await;
+}
+
+/// The voice model file the tests generate; no real model is in the repository.
+fn toy_speaker_model() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/speaker-embedding/tests/fixtures/speaker-embedding/toy-speaker.onnx")
+        .canonicalize()
+        .unwrap()
+}
+
+fn digest_bytes(hex: &str) -> [u8; 32] {
+    let mut bytes = [0_u8; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap();
+    }
+    bytes
+}
+
+/// The values `[speaker_identity]` gives the gateway, for the test's own enrolment.
+fn identity_policy() -> IdentityPolicy {
+    IdentityPolicy {
+        confident_score: 0.80,
+        possible_score: 0.60,
+        margin: 0.10,
+        anchor_score: 0.85,
+        min_sample_ms: 1_500,
+        maturity_speech_ms: 5_000,
+        refinement_cap: 3,
+    }
+}
+
+/// `[memory]` on `database` and `[speaker_identity]` naming `model`, with the policy above. Jack's
+/// generated 11.1 s clip gives two kept windows, so maturity from one clip takes two.
+fn speaker_identity_sections(database: &Path, model: &Path, digest: &str) -> String {
+    format!(
+        "\n[memory]\ndatabase = \"{}\"\nmaximum_items = 4\nmaximum_bytes = 4096\n\n[speaker_identity]\nkey_env = \"{SPEAKER_KEY_ENV}\"\nwait_ms = 2000\nconfident_score = 0.80\npossible_score = 0.60\nmargin = 0.10\nanchor_score = 0.85\nmin_sample_ms = 1500\nmaturity_speech_ms = 5000\nrefinement_cap = 3\nfile_min_kept_share = 0.75\nfile_min_mature_windows = 2\nmodel = \"wespeaker-fbank-v1\"\nmodel_path = \"{}\"\nmodel_sha256 = \"{digest}\"\n",
+        database.display(),
+        model.display(),
+    )
+}
+
+/// A generated voice at 24 kHz as signed 16-bit samples.
+fn voice_24k(samples: usize, seed: u32) -> Vec<i16> {
+    synthetic_voice(300.0, 24_000, samples, seed)
+        .iter()
+        .map(|&sample| (sample * 32_767.0).round() as i16)
+        .collect()
+}
+
+/// Enrols Jack into `database` from a 24 kHz generated voice resampled as the gateway resamples
+/// media-bridge audio, with the code `people enrol` runs; Jack's identifier.
+async fn enrol_jack(database: &Path, model: &Path, digest: &str) -> PersonId {
+    let store = Arc::new(SqliteMemoryStore::initialize(database).unwrap());
+    let engine = SpeakerEmbeddingEngine::load(
+        SpeakerEmbeddingKind::WeSpeaker,
+        model,
+        &digest_bytes(digest),
+    )
+    .unwrap();
+    let report = FileEnrolment {
+        store,
+        key: Arc::new(SignatureKey::from_hex(SPEAKER_KEY).unwrap()),
+        embedder: Arc::new(ModelVoiceEmbedder::new(engine).unwrap()),
+        policy: identity_policy(),
+        min_kept_share: 0.75,
+        min_mature_windows: 2,
+    }
+    .run(
+        FileEnrolmentRequest {
+            target: FileEnrolmentTarget::NewPerson {
+                display: "Jack".to_owned(),
+            },
+            samples: resample_24k_to_16k(&voice_24k(266_400, 2)),
+            at: SystemMemoryClock.now().unwrap(),
+            check: false,
+        },
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, FileEnrolmentOutcome::Stored, "{report:?}");
+    assert_eq!(report.maturity, Some(PersonMaturity::Mature), "{report:?}");
+    report.person.expect("Jack was created")
+}
+
+/// From one configuration file to a reported speaker over the media-bridge path: Jack is
+/// enrolled beforehand with the runtime's own code and the toy model; the gateway process,
+/// started from the file, loads that model, cuts the final transcript's capture range out of
+/// the media-bridge audio, and reports Jack as the turn's speaker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_configured_model_identifies_a_media_bridge_turn() {
+    const UTTERANCE_MS: &str = "2000";
+    /// Three seconds of 20 ms frames: the 2 s utterance and audio after it.
+    const VOICE_FRAMES: u64 = 150;
+
+    let directory = tempfile::tempdir().unwrap();
+    let recordings = directory.path().join("recordings");
+    std::fs::create_dir(&recordings).unwrap();
+    let database = directory.path().join("memory.sqlite3");
+    let model = toy_speaker_model();
+    let digest = speaker_model_digest(&std::fs::read(&model).unwrap());
+    let jack = enrol_jack(&database, &model, &digest).await;
+
+    let peers =
+        ScriptedPeers::start_with(directory.path(), &["--utterance-ms", UTTERANCE_MS]).await;
+    let config = directory.path().join("scripted-online.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "{}{}{}",
+            online_deployment(&recordings),
+            speaker_identity_sections(&database, &model, &digest),
+            scripted_table(&peers)
+        ),
+    )
+    .unwrap();
+
+    let mut gateway = GatewayProcess::start(
+        env!("CARGO_BIN_EXE_conversation-runtime-gateway-scripted"),
+        &config,
+    )
+    .await;
+    let ready = gateway.read().await;
+    assert_eq!(ready["status"]["profile"], "online", "{ready}");
+
+    let (mut producer, session_id) = start_media_session(&mut gateway).await;
+    let voice = voice_24k(
+        usize::try_from(VOICE_FRAMES).unwrap() * SAMPLES_PER_FRAME as usize,
+        5,
+    );
+    send_frames(
+        &mut producer,
+        session_id,
+        voice.chunks_exact(SAMPLES_PER_FRAME as usize).map(|piece| {
+            piece
+                .iter()
+                .flat_map(|sample| sample.to_le_bytes())
+                .collect()
+        }),
+    )
+    .await;
+
+    let mut observed = read_final_transcript(&mut gateway).await;
+    observed.extend(authorize_turn(&mut gateway, session_id).await);
+    let is_identity = |message: &Value| {
+        matches!(
+            voice_event_type(message),
+            "voice_speaker" | "voice_identity_late"
+        )
+    };
+    if !observed.iter().any(is_identity) {
+        observed.extend(gateway.read_until(is_identity).await);
+    }
+    let identity = observed
+        .iter()
+        .find(|message| is_identity(message))
+        .map(voice_event)
+        .unwrap();
+    assert_eq!(
+        identity["type"], "voice_speaker",
+        "the turn was reported late, not identified: {identity}"
+    );
+    assert_eq!(identity["person_id"], jack.get().to_string(), "{identity}");
+    assert_eq!(identity["confirmed"], true, "{identity}");
+
+    finish_capture_and_stop(&mut gateway, producer, session_id, VOICE_FRAMES).await;
+    let stderr = gateway.close().await;
+    peers.stop().await;
+    for private in [
+        "Jack".to_owned(),
+        directory.path().display().to_string(),
+        model.display().to_string(),
+        env!("CARGO_MANIFEST_DIR").to_owned(),
+        SPEAKER_KEY.to_owned(),
+        KEY.to_owned(),
+        CREDENTIAL.to_owned(),
+    ] {
+        assert!(
+            !stderr.contains(&private),
+            "standard error quoted a name, a path, a key or a credential: {stderr}"
+        );
+    }
 }
 
 /// The production binary refuses the scripted file: `[scripted_providers]` is an unknown key to

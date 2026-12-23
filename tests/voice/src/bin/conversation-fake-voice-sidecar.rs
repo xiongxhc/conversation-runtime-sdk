@@ -9,6 +9,13 @@ use std::time::Duration;
 
 use serde_json::json;
 
+// The adapters crate's own generator, compiled in here rather than linked: the fake sidecar
+// needs this one function and links no workspace crate, which keeps it small and quick to
+// start.
+#[path = "../../../../crates/model-adapters/src/synthetic_voice.rs"]
+mod synthetic_voice;
+use synthetic_voice::synthetic_voice;
+
 const PROTOCOL_VERSION: u16 = 1;
 const TURN_AUDIO_PROTOCOL_VERSION: u16 = 2;
 const HEADER_BYTES: usize = 8;
@@ -270,7 +277,7 @@ fn run() -> Result<(), String> {
                 } else if scenario == "partial-final"
                     || scenario.starts_with("partial-final-hold-")
                     || scenario == "partial-final-render-under-partial-pressure"
-                    || scenario == "turn-audio"
+                    || turn_audio_samples(&scenario).is_some()
                 {
                     write_json_frame(
                         &mut stdout,
@@ -310,8 +317,9 @@ fn run() -> Result<(), String> {
                             "at_ms": 20
                         }),
                     )?;
-                    if scenario == "turn-audio" && session_version() == TURN_AUDIO_PROTOCOL_VERSION
-                    {
+                    let samples = turn_audio_samples(&scenario)
+                        .filter(|_| session_version() == TURN_AUDIO_PROTOCOL_VERSION);
+                    if let Some(samples) = samples {
                         write_turn_audio_frame(
                             &mut stdout,
                             session_version(),
@@ -320,7 +328,7 @@ fn run() -> Result<(), String> {
                                 segment: 4,
                                 final_segments: 1,
                                 playback_overlap: false,
-                                samples: &[1000; 16_000],
+                                samples: &samples,
                             },
                         )?;
                     }
@@ -907,6 +915,23 @@ fn write_header_at(
         .and_then(|()| writer.write_all(&kind.to_be_bytes()))
         .and_then(|()| writer.write_all(&length.to_be_bytes()))
         .map_err(|_| "failed to write fake frame header".to_owned())
+}
+
+/// The turn audio a `turn-audio` scenario ends its one turn with: a constant level, or 2 s of
+/// a generated voice.
+fn turn_audio_samples(scenario: &str) -> Option<Vec<i16>> {
+    let generated = |tone_hz| {
+        synthetic_voice(tone_hz, 16_000, 32_000, 5)
+            .iter()
+            .map(|&sample| (sample * 32_767.0).round() as i16)
+            .collect()
+    };
+    match scenario {
+        "turn-audio" => Some(vec![1000; 16_000]),
+        "turn-audio-generated" => Some(generated(300.0)),
+        "turn-audio-generated-other" => Some(generated(3000.0)),
+        _ => None,
+    }
 }
 
 struct TurnAudio<'a> {

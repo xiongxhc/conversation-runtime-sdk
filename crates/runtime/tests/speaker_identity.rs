@@ -994,3 +994,64 @@ fn someone_confirmed_this_session_is_not_asked_about_again() {
     assert_eq!(coughing.question, None);
     assert_eq!(coughing.memory_subject, None);
 }
+
+#[test]
+fn a_claim_to_the_name_of_a_mature_person_with_no_voice_reaches_none_of_their_memories() {
+    let fixture = Fixture::new();
+    // Jack is mature, with samples of another model only: after a change of model he has
+    // no voice the session can match.
+    let jack = fixture
+        .store
+        .create_person(NewPerson::new(
+            PersonName::new("Jack", "jack").unwrap(),
+            false,
+            at(),
+        ))
+        .unwrap()
+        .id();
+    let older = SignatureModel::new("older", "1").unwrap();
+    for role in [SignatureRole::Anchor, SignatureRole::Enrolment] {
+        fixture
+            .store
+            .add_signature(
+                &fixture.key,
+                jack,
+                VoiceSignatureDraft::new(
+                    older.clone(),
+                    role,
+                    JACK.to_vec(),
+                    5_000,
+                    at(),
+                    SignatureSource::Conversation(SessionId::new(1)),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    fixture.store.mark_mature(jack).unwrap();
+    let mut session = fixture.session(2);
+
+    let asked = session
+        .observe(turn("I'm Jack", Some("Jack"), Some(&NEW), 2_000))
+        .unwrap();
+    assert_eq!(asked.memory_subject, None);
+    assert_eq!(
+        asked.question,
+        Some(IdentityQuestion::IsNamed {
+            name: "Jack".to_owned()
+        })
+    );
+
+    let confirmed = session.observe(answer("yes")).unwrap();
+
+    let jacks = fixture.named("jack");
+    assert_eq!(jacks.len(), 2);
+    let second = *jacks.iter().find(|&&person| person != jack).unwrap();
+    assert!(fixture.store.person(second).unwrap().needs_review());
+    assert_eq!(confirmed.memory_subject, Some(second));
+    assert_ne!(confirmed.memory_subject, Some(jack));
+    assert_eq!(
+        fixture.store.person(jack).unwrap().maturity(),
+        PersonMaturity::Mature
+    );
+}

@@ -4,20 +4,24 @@
 //! window; the test embedder maps a window's first sample to a fixed voice. Embeddings have
 //! five axes: Chris on the first, Jack on the second, a stranger nobody has stored on the
 //! fifth. The policy is the rules' own, except that maturity takes three windows (15 s)
-//! so that one window short of it is a whole window.
+//! so that one window short of it is a whole window. One clip can make a person mature from
+//! one kept window, so that only speech decides maturity; the tests of the window minimum
+//! raise it.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use conversation_memory::{
-    EnrolmentBatch, MemoryStoreError, MemoryStoreErrorKind, MemoryStoreResult, NewPerson,
-    PeopleStore, Person, PersonMaturity, PersonName, SignatureId, SignatureKey, SignatureModel,
-    SignatureRole, SignatureSource, SignatureSourceCounts, SqliteMemoryStore, VoiceSignature,
-    VoiceSignatureDraft,
+    EnrolmentBatch, MemoryStore, MemoryStoreError, MemoryStoreErrorKind, MemoryStoreResult,
+    NewPerson, PeopleStore, Person, PersonMaturity, PersonName, SignatureId, SignatureKey,
+    SignatureModel, SignatureRole, SignatureSource, SignatureSourceCounts, SqliteMemoryStore,
+    VoiceSignature, VoiceSignatureDraft,
 };
 use conversation_memory::{EnrolmentRunId, MAX_NAMES_PER_PERSON, MAX_SIGNATURES_PER_PERSON};
 use conversation_protocol::{
-    PersonId, RuntimeError, RuntimeErrorKind, RuntimeStage, SessionId, UnixTimestampMillis,
+    MemoryConfidence, MemoryDraft, MemoryId, MemoryKind, MemoryProvenance, MemoryProvenanceKind,
+    MemoryRetention, PersonId, RuntimeError, RuntimeErrorKind, RuntimeStage, SessionId,
+    UnixTimestampMillis,
 };
 use conversation_runtime::{embed_speech_windows, enrolment_name, speech_windows, WindowVoice};
 use conversation_runtime::{
@@ -31,6 +35,7 @@ use tokio_util::sync::CancellationToken;
 use SignatureRole::{Anchor, Enrolment, Refinement};
 
 const SHARE: f32 = 0.75;
+const MATURE_WINDOWS: usize = 1;
 const WINDOW: usize = 80_000;
 
 // Levels a clip's stretches are made of; each names the voice the embedder returns.
@@ -97,6 +102,13 @@ fn clip(levels: &[f32]) -> Vec<f32> {
         .collect()
 }
 
+/// `count` 2 s stretches of `level`, each followed by 1 s of silence: one 2 s window each.
+fn short_windows(level: f32, count: usize) -> Vec<f32> {
+    (0..count)
+        .flat_map(|_| std::iter::repeat_n(level, 32_000).chain(std::iter::repeat_n(0.0, 16_000)))
+        .collect()
+}
+
 fn new_person(name: &str) -> FileEnrolmentTarget {
     FileEnrolmentTarget::NewPerson {
         display: name.to_owned(),
@@ -152,6 +164,7 @@ struct Fixture {
     store: Arc<SqliteMemoryStore>,
     key: Arc<SignatureKey>,
     embedder: Arc<TableEmbedder>,
+    mature_windows: usize,
 }
 
 impl Fixture {
@@ -170,6 +183,15 @@ impl Fixture {
                 fail: AtomicBool::new(false),
                 cancel_on: Mutex::new(None),
             }),
+            mature_windows: MATURE_WINDOWS,
+        }
+    }
+
+    /// One clip needs `mature_windows` kept windows to make a person mature.
+    fn needing(mature_windows: usize) -> Self {
+        Self {
+            mature_windows,
+            ..Self::new()
         }
     }
 
@@ -184,6 +206,7 @@ impl Fixture {
             embedder: self.embedder.clone(),
             policy: policy(),
             min_kept_share: SHARE,
+            min_mature_windows: self.mature_windows,
         }
     }
 
@@ -417,6 +440,68 @@ async fn a_second_file_for_a_provisional_person_is_checked_against_the_first_and
 }
 
 #[tokio::test]
+async fn a_clip_with_enough_speech_but_too_few_windows_leaves_the_person_provisional() {
+    let fixture = Fixture::needing(4);
+
+    // Three 5 s windows reach the 15 s of maturity but not the four windows.
+    let report = fixture.run(new_person("Jack"), clip(&[JACK; 3])).await;
+
+    let jack = only_person_named(&fixture, "jack");
+    assert_eq!(report, stored(jack, 3, PersonMaturity::Provisional));
+    assert_eq!(fixture.maturity(jack), PersonMaturity::Provisional);
+    assert_eq!(fixture.roles(jack), [Anchor, Enrolment, Enrolment]);
+}
+
+#[tokio::test]
+async fn a_second_clip_can_then_mature_them() {
+    let fixture = Fixture::needing(4);
+    fixture.run(new_person("Jack"), clip(&[JACK; 3])).await;
+    let jack = only_person_named(&fixture, "jack");
+    assert_eq!(fixture.maturity(jack), PersonMaturity::Provisional);
+
+    // Four 2 s windows: 8 s is short of maturity on its own, and the 15 s the first clip
+    // stored counts towards it as before.
+    let report = fixture
+        .run(FileEnrolmentTarget::Person(jack), short_windows(JACK, 4))
+        .await;
+
+    assert_eq!(
+        report,
+        FileEnrolmentReport {
+            stored_speech_ms: 8_000,
+            ..stored(jack, 4, PersonMaturity::Mature)
+        }
+    );
+    assert_eq!(fixture.maturity(jack), PersonMaturity::Mature);
+    assert_eq!(
+        fixture.roles(jack),
+        [Anchor, Enrolment, Enrolment, Enrolment, Enrolment, Enrolment, Enrolment]
+    );
+}
+
+#[tokio::test]
+async fn windows_are_counted_per_run_not_across_runs() {
+    let fixture = Fixture::needing(4);
+    fixture.run(new_person("Jack"), clip(&[JACK; 3])).await;
+    let jack = only_person_named(&fixture, "jack");
+
+    // Three windows and then two more: five across the runs, never four in one. The speech,
+    // 15 s and then 4 s, is enough.
+    let report = fixture
+        .run(FileEnrolmentTarget::Person(jack), short_windows(JACK, 2))
+        .await;
+
+    assert_eq!(
+        report,
+        FileEnrolmentReport {
+            stored_speech_ms: 4_000,
+            ..stored(jack, 2, PersonMaturity::Provisional)
+        }
+    );
+    assert_eq!(fixture.maturity(jack), PersonMaturity::Provisional);
+}
+
+#[tokio::test]
 async fn a_file_for_a_mature_person_adds_refinement_up_to_the_cap() {
     let fixture = Fixture::new();
     let chris = fixture.mature("Chris", CHRIS);
@@ -471,10 +556,95 @@ async fn the_owners_first_file_stores_an_anchor_and_never_marks_the_owner_mature
 }
 
 #[tokio::test]
+async fn the_owners_first_clip_too_short_is_refused_and_stores_nothing() {
+    // Three windows of 15 s against a minimum of four windows; two windows of 10 s against
+    // the 15 s of maturity. Either way the clip would not mature an ordinary person.
+    let cases = [(4, [CHRIS; 3].as_slice()), (1, [CHRIS; 2].as_slice())];
+    for (mature_windows, levels) in cases {
+        // The owner's first voice ever, and the owner's first voice after a change of model.
+        for earlier_model in [false, true] {
+            for target in [
+                FileEnrolmentTarget::Owner,
+                FileEnrolmentTarget::Person(PersonId::OWNER),
+            ] {
+                let case = format!("{mature_windows} {levels:?} {earlier_model} {target:?}");
+                let fixture = Fixture::needing(mature_windows);
+                if earlier_model {
+                    fixture.add(PersonId::OWNER, Anchor, CHRIS, other_model());
+                    fixture.add(PersonId::OWNER, Enrolment, CHRIS, other_model());
+                }
+                let before = fixture.snapshot();
+
+                let report = fixture.run(target, clip(levels)).await;
+
+                assert_eq!(
+                    report,
+                    FileEnrolmentReport {
+                        windows: levels.len(),
+                        maturity: Some(PersonMaturity::Provisional),
+                        ..refused_before_audio(
+                            Some(PersonId::OWNER),
+                            EnrolmentRefusal::ShortOfMaturity
+                        )
+                    },
+                    "{case}"
+                );
+                assert_eq!(fixture.snapshot(), before, "{case}");
+                assert!(fixture.samples(PersonId::OWNER).is_empty(), "{case}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_owners_first_clip_meeting_both_minimums_is_stored() {
+    // Exactly three windows and exactly the 15 s of maturity.
+    let fixture = Fixture::needing(3);
+
+    let report = fixture
+        .run(FileEnrolmentTarget::Owner, clip(&[CHRIS; 3]))
+        .await;
+
+    assert_eq!(
+        report,
+        stored(PersonId::OWNER, 3, PersonMaturity::Provisional)
+    );
+    assert_eq!(
+        fixture.roles(PersonId::OWNER),
+        [Anchor, Enrolment, Enrolment]
+    );
+    assert_eq!(
+        fixture.maturity(PersonId::OWNER),
+        PersonMaturity::Provisional
+    );
+}
+
+#[tokio::test]
+async fn an_owner_who_already_has_a_voice_is_unchanged_by_the_minimum() {
+    let fixture = Fixture::needing(4);
+    fixture.add(PersonId::OWNER, Anchor, CHRIS, model());
+    fixture.add(PersonId::OWNER, Enrolment, CHRIS, model());
+
+    // One window of 5 s: short of both minimums, and kept as refinement all the same.
+    let report = fixture
+        .run(FileEnrolmentTarget::Owner, clip(&[CHRIS]))
+        .await;
+
+    assert_eq!(
+        report,
+        stored(PersonId::OWNER, 1, PersonMaturity::Provisional)
+    );
+    assert_eq!(
+        fixture.roles(PersonId::OWNER),
+        [Anchor, Enrolment, Refinement]
+    );
+}
+
+#[tokio::test]
 async fn the_owners_second_file_adds_refinement_only() {
     let fixture = Fixture::new();
     fixture
-        .run(FileEnrolmentTarget::Owner, clip(&[CHRIS; 2]))
+        .run(FileEnrolmentTarget::Owner, clip(&[CHRIS; 3]))
         .await;
 
     let report = fixture
@@ -491,7 +661,7 @@ async fn the_owners_second_file_adds_refinement_only() {
     );
     assert_eq!(
         fixture.roles(PersonId::OWNER),
-        [Anchor, Enrolment, Refinement, Refinement, Refinement]
+        [Anchor, Enrolment, Enrolment, Refinement, Refinement, Refinement]
     );
     assert_eq!(
         fixture.maturity(PersonId::OWNER),
@@ -655,8 +825,71 @@ async fn an_unknown_person_is_refused() {
     assert_eq!(fixture.snapshot(), before);
 }
 
+/// A memory about `person`, stored as any memory is.
+fn remember(fixture: &Fixture, person: PersonId) -> MemoryId {
+    fixture
+        .store
+        .create(
+            MemoryDraft::new(
+                MemoryKind::Semantic,
+                "likes tea",
+                MemoryProvenance::new(
+                    MemoryProvenanceKind::UserProvided,
+                    "settings",
+                    at(),
+                    "local-user",
+                    None::<String>,
+                )
+                .unwrap(),
+                MemoryConfidence::new(800).unwrap(),
+                at(),
+                MemoryRetention::UntilDeleted,
+            )
+            .unwrap()
+            .with_subject(person),
+        )
+        .unwrap()
+        .id()
+}
+
+fn subject_of(fixture: &Fixture, memory: MemoryId) -> PersonId {
+    fixture.store.inspect(memory, at()).unwrap().subject()
+}
+
+/// The person's samples of `other_model()`.
+fn other_model_samples(fixture: &Fixture, person: PersonId) -> Vec<VoiceSignature> {
+    fixture
+        .store
+        .signatures(&fixture.key, &other_model())
+        .unwrap()
+        .into_iter()
+        .filter(|signature| signature.person() == person)
+        .collect()
+}
+
 #[tokio::test]
-async fn a_mature_person_with_no_sample_from_this_model_is_refused() {
+async fn a_mature_person_with_no_voice_from_this_model_is_enrolled_again_and_stays_mature() {
+    let fixture = Fixture::new();
+    let jack = fixture.person("Jack", JACK, other_model(), true);
+    let memory = remember(&fixture, jack);
+    let person_before = fixture.store.person(jack).unwrap();
+    let old_samples = other_model_samples(&fixture, jack);
+
+    // Three 5 s windows reach the policy's 15 s of maturity.
+    let report = fixture
+        .run(FileEnrolmentTarget::Person(jack), clip(&[JACK; 3]))
+        .await;
+
+    assert_eq!(report, stored(jack, 3, PersonMaturity::Mature));
+    assert_eq!(fixture.roles(jack), [Anchor, Enrolment, Enrolment]);
+    assert_eq!(fixture.store.person(jack).unwrap(), person_before);
+    assert_eq!(fixture.maturity(jack), PersonMaturity::Mature);
+    assert_eq!(other_model_samples(&fixture, jack), old_samples);
+    assert_eq!(subject_of(&fixture, memory), jack);
+}
+
+#[tokio::test]
+async fn a_clip_short_of_maturity_is_refused_for_a_mature_person_with_no_voice() {
     let fixture = Fixture::new();
     let jack = fixture.person("Jack", JACK, other_model(), true);
     let before = fixture.snapshot();
@@ -668,12 +901,138 @@ async fn a_mature_person_with_no_sample_from_this_model_is_refused() {
     assert_eq!(
         report,
         FileEnrolmentReport {
+            windows: 2,
             maturity: Some(PersonMaturity::Mature),
-            ..refused_before_audio(Some(jack), EnrolmentRefusal::MatureWithoutCurrentModel)
+            ..refused_before_audio(Some(jack), EnrolmentRefusal::ShortOfMaturity)
         }
     );
-    assert_eq!(fixture.calls(), 0);
     assert_eq!(fixture.snapshot(), before);
+    assert_eq!(fixture.maturity(jack), PersonMaturity::Mature);
+}
+
+#[tokio::test]
+async fn a_mature_person_enrolled_again_from_too_few_windows_is_refused() {
+    let fixture = Fixture::needing(4);
+    let jack = fixture.person("Jack", JACK, other_model(), true);
+    let before = fixture.snapshot();
+
+    // 15 s of speech is enough; three windows are not.
+    let report = fixture
+        .run(FileEnrolmentTarget::Person(jack), clip(&[JACK; 3]))
+        .await;
+
+    assert_eq!(
+        report,
+        FileEnrolmentReport {
+            windows: 3,
+            maturity: Some(PersonMaturity::Mature),
+            ..refused_before_audio(Some(jack), EnrolmentRefusal::ShortOfMaturity)
+        }
+    );
+    assert_eq!(fixture.snapshot(), before);
+    assert_eq!(fixture.maturity(jack), PersonMaturity::Mature);
+}
+
+#[tokio::test]
+async fn the_owner_with_no_voice_from_this_model_is_enrolled_again() {
+    for target in [
+        FileEnrolmentTarget::Owner,
+        FileEnrolmentTarget::Person(PersonId::OWNER),
+    ] {
+        let fixture = Fixture::new();
+        fixture.add(PersonId::OWNER, Anchor, CHRIS, other_model());
+        fixture.add(PersonId::OWNER, Enrolment, CHRIS, other_model());
+        let memory = remember(&fixture, PersonId::OWNER);
+
+        // A clip that would mature an ordinary person; the owner is still not marked mature.
+        let report = fixture.run(target.clone(), clip(&[CHRIS; 3])).await;
+
+        assert_eq!(
+            report,
+            stored(PersonId::OWNER, 3, PersonMaturity::Provisional),
+            "{target:?}"
+        );
+        assert_eq!(
+            fixture.roles(PersonId::OWNER),
+            [Anchor, Enrolment, Enrolment],
+            "{target:?}"
+        );
+        assert_eq!(
+            fixture.maturity(PersonId::OWNER),
+            PersonMaturity::Provisional,
+            "{target:?}"
+        );
+        assert_eq!(
+            other_model_samples(&fixture, PersonId::OWNER).len(),
+            2,
+            "{target:?}"
+        );
+        assert_eq!(subject_of(&fixture, memory), PersonId::OWNER, "{target:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_person_enrolled_again_from_a_clip_resembling_someone_is_marked_for_review() {
+    for mature in [true, false] {
+        let fixture = Fixture::new();
+        let chris = fixture.mature("Chris", CHRIS);
+        let jack = fixture.person("Jack", JACK, other_model(), mature);
+
+        // Three windows reach maturity, so a provisional person matures as well.
+        let report = fixture
+            .run(FileEnrolmentTarget::Person(jack), clip(&[LIKE_CHRIS; 3]))
+            .await;
+
+        assert_eq!(
+            report,
+            FileEnrolmentReport {
+                resembles: Some(chris),
+                ..stored(jack, 3, PersonMaturity::Mature)
+            },
+            "mature {mature}"
+        );
+        assert!(
+            fixture.store.person(jack).unwrap().needs_review(),
+            "mature {mature}"
+        );
+        assert!(!fixture.store.person(chris).unwrap().needs_review());
+    }
+}
+
+#[tokio::test]
+async fn a_person_enrolled_again_from_a_clip_resembling_nobody_is_not_marked_for_review() {
+    let fixture = Fixture::new();
+    fixture.mature("Chris", CHRIS);
+    let jack = fixture.person("Jack", JACK, other_model(), true);
+
+    let report = fixture
+        .run(FileEnrolmentTarget::Person(jack), clip(&[JACK; 3]))
+        .await;
+
+    assert_eq!(report.outcome, FileEnrolmentOutcome::Stored);
+    assert_eq!(report.resembles, None);
+    assert!(!fixture.store.person(jack).unwrap().needs_review());
+}
+
+#[tokio::test]
+async fn room_counts_only_samples_of_the_current_model() {
+    let fixture = Fixture::new();
+    let jack = fixture.person("Jack", JACK, other_model(), false);
+    for _ in 2..MAX_SIGNATURES_PER_PERSON {
+        fixture.add(jack, Enrolment, JACK, other_model());
+    }
+    assert_eq!(
+        other_model_samples(&fixture, jack).len(),
+        MAX_SIGNATURES_PER_PERSON
+    );
+
+    let report = fixture
+        .run(FileEnrolmentTarget::Person(jack), clip(&[JACK; 2]))
+        .await;
+
+    assert_eq!(report, stored(jack, 2, PersonMaturity::Provisional));
+    assert_eq!(report.kept, 2);
+    assert_eq!(fixture.roles(jack), [Anchor, Enrolment]);
 }
 
 #[tokio::test]
@@ -1370,6 +1729,26 @@ async fn an_invalid_share_is_a_configuration_error() {
             "{share}"
         );
     }
+    // So is a minimum of no windows.
+    let enrolment = FileEnrolment {
+        min_mature_windows: 0,
+        ..fixture.enrolment()
+    };
+    let result = enrolment
+        .run(
+            FileEnrolmentRequest {
+                target: new_person("Jack"),
+                samples: clip(&[JACK; 2]),
+                at: at(),
+                check: false,
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(SpeakerIdentityError::Configuration(_))
+    ));
     // An invalid policy is refused the same way.
     let enrolment = FileEnrolment {
         policy: IdentityPolicy {

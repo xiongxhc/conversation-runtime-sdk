@@ -3394,6 +3394,103 @@ mod timing_domain_tests {
         }
     }
 
+    fn legacy_authentication(lease: &MediaLease) -> Vec<u8> {
+        let mut auth = b"MED1\x01\x01".to_vec();
+        auth.extend(lease.session_id().get().to_be_bytes());
+        auth.push(lease.credential().len() as u8);
+        auth.extend(lease.credential().as_bytes());
+        auth
+    }
+
+    /// An interruption cancels playback whose frame is part-way onto a slow socket. The
+    /// connection must keep carrying capture afterwards.
+    #[tokio::test]
+    async fn cancelled_playback_during_its_write_keeps_the_capture_connection() {
+        use conversation_model_adapters::{
+            CaptureEvent, NetworkVoiceIoFactory, VoiceInputEvent, VoiceIoFactory,
+        };
+        let server = MediaServer::bind(MediaServerConfig::loopback())
+            .await
+            .unwrap();
+        let id = SessionId::new(43);
+        let lease = server.reserve(id).await.unwrap();
+        let cancellation = CancellationToken::new();
+        let factory = NetworkVoiceIoFactory::new(server.hub(), id);
+        let io = factory.start(id, cancellation.clone()).await.unwrap();
+        let mut recording = io.input.start(id, cancellation.clone()).await.unwrap();
+        let _recognition = factory
+            .recognition_capture()
+            .start(id, cancellation.clone())
+            .await
+            .unwrap();
+        let (mut bridge, stream) = tokio::io::duplex(64);
+        let task = tokio::spawn(serve_connection(stream, server.inner.clone()));
+        bridge
+            .write_all(&legacy_authentication(&lease))
+            .await
+            .unwrap();
+        while !server.inner.sessions.lock().await[&id.get()].active {
+            tokio::task::yield_now().await;
+        }
+
+        let format = PcmFormat::new(24000, 1, PcmSampleFormat::Signed16LittleEndian).unwrap();
+        let payload = vec![0_u8; 960];
+        let interruption = CancellationToken::new();
+        let playback = tokio::spawn({
+            let hub = server.hub();
+            let frame = frame_for_network_capture(1, format, payload.clone()).unwrap();
+            let interruption = interruption.clone();
+            async move {
+                loop {
+                    let result = hub
+                        .enqueue_playback(id, frame.clone(), interruption.clone())
+                        .await;
+                    // The transport attaches just after admission.
+                    if interruption.is_cancelled() {
+                        return result;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }
+        });
+        let mut first = [0_u8; 8];
+        bridge.read_exact(&mut first).await.unwrap();
+        assert!(first.starts_with(b"MED1\x01\x02\x02"));
+        interruption.cancel();
+        assert!(playback.await.unwrap().is_err());
+
+        let mut capture = b"MED1\x01\x02\x01".to_vec();
+        capture.extend(id.get().to_be_bytes());
+        capture.extend(1_u64.to_be_bytes());
+        capture.extend(1_000_u64.to_be_bytes());
+        capture.push(1);
+        capture.extend(24_000_u32.to_be_bytes());
+        capture.extend(1_u16.to_be_bytes());
+        capture.extend(4_u32.to_be_bytes());
+        capture.extend(b"kept");
+        let (mut from_server, mut to_server) = tokio::io::split(bridge);
+        let drain =
+            tokio::spawn(
+                async move { tokio::io::copy(&mut from_server, &mut tokio::io::sink()).await },
+            );
+        to_server.write_all(&capture).await.unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(5), recording.recv())
+            .await
+            .expect("capture never arrived")
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&event, VoiceInputEvent::Capture(CaptureEvent::Frame(frame)) if frame.bytes() == b"kept"),
+            "the interruption dropped the bridge: {event:?}"
+        );
+        assert!(!task.is_finished());
+        cancellation.cancel();
+        io.completion.await.unwrap().unwrap();
+        server.shutdown().await;
+        assert!(task.await.unwrap().is_ok());
+        drain.await.unwrap().unwrap();
+    }
+
     /// A playback acknowledgement split across the moment the outbound
     /// playback branch wins the connection `select!`. The bytes already
     /// consumed before the stall must still belong to that acknowledgement.

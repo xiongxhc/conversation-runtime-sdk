@@ -732,10 +732,10 @@ impl NetworkMediaHub {
         let session = sessions
             .get_mut(&session_id.get())
             .ok_or_else(|| AdapterError::new("network media session is not reserved"))?;
-        let pending = session
-            .pending_playback
-            .get_mut(&sequence)
-            .ok_or_else(|| AdapterError::new("network media playback write was unknown"))?;
+        // An interruption or timeout removes the entry while its frame is still being written.
+        let Some(pending) = session.pending_playback.get_mut(&sequence) else {
+            return Ok(());
+        };
         if pending.connection_id != Some(connection_id) {
             return Err(AdapterError::new(
                 "network media playback write connection did not match",

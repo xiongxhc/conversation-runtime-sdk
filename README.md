@@ -140,7 +140,8 @@ npm run chat --workspace conversation-node-chat -- \
 The client prints the local-only privacy status, keeps one gateway process
 alive across turns, and streams `text_delta` content. During an active turn
 the first `SIGINT` requests interruption. A second `SIGINT`, an idle `SIGINT`,
-or end-of-input closes the client and gateway.
+or end-of-input closes the client and gateway. Piped input is answered line by
+line before the client closes.
 
 ### Desktop app
 

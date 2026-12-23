@@ -19,7 +19,7 @@ export interface SignalSource {
 }
 
 export interface ChatIo {
-  readonly input: Readable;
+  readonly input: Readable & { readonly isTTY?: boolean };
   readonly output: Writable;
   readonly diagnostics: Writable;
   readonly signals: SignalSource;
@@ -92,7 +92,8 @@ export async function runChat(
     stop();
   };
   const onInputEnd = (): void => {
-    if (active || startPending) {
+    // Piped input has usually ended before its replies arrive, so its lines are answered first.
+    if (io.input.isTTY && (active || startPending)) {
       stop();
     }
   };

@@ -14,10 +14,11 @@
   },
   "types": "./dist/src/index.d.ts",
   "files": [
-    "dist"
+    "dist/src"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
     "test": "npm run build && node --test --test-concurrency=1 --test-timeout=60000 dist/test/*.test.js"
   }
 }

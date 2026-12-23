@@ -72,6 +72,7 @@ export {
   type VoiceActivity,
   type VoiceResponseMode,
   type VoiceSessionEvent,
+  type VoiceSessionEventForVersion,
   type VersionFourVoiceSessionEvent,
   type VersionFourVoiceTranscriptFinalEvent,
   type RecordingLimit,

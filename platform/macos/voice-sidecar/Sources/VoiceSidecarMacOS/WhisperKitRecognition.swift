@@ -1,6 +1,7 @@
 import Foundation
 import NaturalLanguage
 import VoiceSidecarCore
+import os
 @preconcurrency import WhisperKit
 
 struct UnicodeTokenSplitter {
@@ -683,15 +684,19 @@ public struct RecognitionStateSnapshot: Equatable, Sendable {
     public let currentText: String
     public let confirmedSegments: [RecognitionSegmentSnapshot]
     public let unconfirmedSegments: [RecognitionSegmentSnapshot]
+    /// The size of the audio buffer the latest pass started on.
+    public let lastBufferSize: Int
 
     public init(
         currentText: String = "",
         confirmedSegments: [RecognitionSegmentSnapshot] = [],
-        unconfirmedSegments: [RecognitionSegmentSnapshot] = []
+        unconfirmedSegments: [RecognitionSegmentSnapshot] = [],
+        lastBufferSize: Int = 0
     ) {
         self.currentText = currentText
         self.confirmedSegments = confirmedSegments
         self.unconfirmedSegments = unconfirmedSegments
+        self.lastBufferSize = lastBufferSize
     }
 }
 
@@ -778,6 +783,50 @@ public struct RecognitionMapper: Sendable {
                 + max(0, state.unconfirmedSegments.count - 1)
                 + 1
         )
+    }
+}
+
+/// Maps one transcriber's state changes, in order, without the progress that
+/// reaches the state after its pass confirmed a segment. WhisperKit hands
+/// progress on through unordered low-priority tasks; published late, it is a
+/// partial of a next segment nobody spoke, and the turn waits for its final.
+struct RecognitionChangeFilter: Sendable {
+    private let mapper: RecognitionMapper
+    /// The last confirmed segment and the pass that confirmed it, until a
+    /// later pass produced text of its own.
+    private var confirmed: (text: String, bufferSize: Int)?
+
+    init(mapper: RecognitionMapper) {
+        self.mapper = mapper
+    }
+
+    mutating func changes(
+        from oldState: RecognitionStateSnapshot,
+        to newState: RecognitionStateSnapshot
+    ) -> [RecognitionHypothesis] {
+        if newState.confirmedSegments.count > oldState.confirmedSegments.count,
+            let last = newState.confirmedSegments.last
+        {
+            confirmed = (trimmed(last.text), newState.lastBufferSize)
+        }
+        return mapper.changes(from: oldState, to: newState).filter { hypothesis in
+            guard !hypothesis.engineFinal, let confirmed else {
+                return true
+            }
+            // No pass has started since, or the text says nothing the
+            // confirmed segment did not.
+            guard newState.lastBufferSize != confirmed.bufferSize,
+                !confirmed.text.hasPrefix(trimmed(hypothesis.text))
+            else {
+                return false
+            }
+            self.confirmed = nil
+            return true
+        }
+    }
+
+    private func trimmed(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -1376,7 +1425,8 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             },
             unconfirmedSegments: state.unconfirmedSegments.map {
                 RecognitionSegmentSnapshot(id: $0.id, text: $0.text)
-            }
+            },
+            lastBufferSize: state.lastBufferSize
         )
     }
 
@@ -1387,7 +1437,10 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         mapper: RecognitionMapper,
         pipeline: OrderedRecognitionBatchPipeline
     ) -> AudioStreamTranscriber {
-        AudioStreamTranscriber(
+        let filter = OSAllocatedUnfairLock(
+            initialState: RecognitionChangeFilter(mapper: mapper)
+        )
+        return AudioStreamTranscriber(
             audioEncoder: components.audioEncoder,
             featureExtractor: components.featureExtractor,
             segmentSeeker: components.segmentSeeker,
@@ -1397,10 +1450,11 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             decodingOptions: transcriptionDecodingOptions(language: language),
             requiredSegmentsForConfirmation: 0,
             stateChangeCallback: { oldState, newState in
-                let hypotheses = mapper.changes(
-                    from: snapshot(oldState),
-                    to: snapshot(newState)
-                )
+                let old = snapshot(oldState)
+                let new = snapshot(newState)
+                let hypotheses = filter.withLock {
+                    $0.changes(from: old, to: new)
+                }
                 guard !hypotheses.isEmpty else {
                     return
                 }

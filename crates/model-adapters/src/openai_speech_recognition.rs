@@ -14,6 +14,8 @@ use crate::{
 };
 
 const SEGMENT_CHANNEL_CAPACITY: usize = 1;
+/// Undelivered events the recognizer holds before it stops reading the provider.
+const MAX_PENDING_EVENTS: usize = 32;
 const DEFAULT_SAMPLE_RATE_HZ: u32 = 24_000;
 const MAX_MODEL_BYTES: usize = 256;
 const MAX_LANGUAGE_BYTES: usize = 64;
@@ -337,11 +339,26 @@ enum RecognitionOutput {
 }
 
 impl RecognitionOutput {
-    async fn send_activity(&self, event: RecognitionEvent) -> Result<(), ()> {
+    /// Hands over the oldest pending event. Cancel safe: an event leaves the
+    /// queue only once the consumer has room for it.
+    async fn deliver(&self, events: &mut VecDeque<PendingEvent>) -> Result<(), ()> {
         match self {
-            Self::Segments(_) => Ok(()),
-            Self::Events(sender) => sender.send(Ok(event)).await.map_err(|_| ()),
+            Self::Segments(sender) => {
+                let permit = sender.reserve().await.map_err(|_| ())?;
+                if let Some(PendingEvent::Segment(segment)) = events.pop_front() {
+                    permit.send(Ok(segment));
+                }
+            }
+            Self::Events(sender) => {
+                let permit = sender.reserve().await.map_err(|_| ())?;
+                match events.pop_front() {
+                    Some(PendingEvent::Activity(event)) => permit.send(Ok(event)),
+                    Some(PendingEvent::Segment(segment)) => permit.send(finalized(segment)),
+                    None => {}
+                }
+            }
         }
+        Ok(())
     }
 
     async fn closed(&self) {
@@ -351,20 +368,74 @@ impl RecognitionOutput {
         }
     }
 
-    async fn send(&self, result: Result<OnlineRecognitionSegment, AdapterError>) -> Result<(), ()> {
-        match self {
-            Self::Segments(sender) => sender.send(result).await.map_err(|_| ()),
-            Self::Events(sender) => {
-                let event = result.and_then(|segment| {
-                    FinalizedUtterance::new(segment.segment_index, segment.text)
-                        .and_then(|utterance| {
-                            utterance.with_capture_evidence(segment.capture_evidence)
-                        })
-                        .map(RecognitionEvent::FinalizedUtterance)
-                });
-                sender.send(event).await.map_err(|_| ())
-            }
+    async fn send_error(&self, error: AdapterError) {
+        let _ = match self {
+            Self::Segments(sender) => sender.send(Err(error)).await.map_err(|_| ()),
+            Self::Events(sender) => sender.send(Err(error)).await.map_err(|_| ()),
+        };
+    }
+}
+
+fn finalized(segment: OnlineRecognitionSegment) -> Result<RecognitionEvent, AdapterError> {
+    FinalizedUtterance::new(segment.segment_index, segment.text)
+        .and_then(|utterance| utterance.with_capture_evidence(segment.capture_evidence))
+        .map(RecognitionEvent::FinalizedUtterance)
+}
+
+enum PendingEvent {
+    Activity(RecognitionEvent),
+    Segment(OnlineRecognitionSegment),
+}
+
+/// Events waiting for the consumer, delivered beside capture so a busy consumer
+/// does not stop the recognizer from draining audio.
+struct Delivery<'a> {
+    output: &'a RecognitionOutput,
+    stall_timeout: Duration,
+    events: VecDeque<PendingEvent>,
+    /// When the oldest event must have been taken.
+    deadline: tokio::time::Instant,
+}
+
+impl<'a> Delivery<'a> {
+    fn new(output: &'a RecognitionOutput, stall_timeout: Duration) -> Self {
+        Self {
+            output,
+            stall_timeout,
+            events: VecDeque::new(),
+            deadline: tokio::time::Instant::now(),
         }
+    }
+
+    /// The provider is not read while this is full, so events stay bounded.
+    fn has_room(&self) -> bool {
+        self.events.len() < MAX_PENDING_EVENTS
+    }
+
+    fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    fn push(&mut self, event: PendingEvent) {
+        if matches!(
+            (self.output, &event),
+            (RecognitionOutput::Segments(_), PendingEvent::Activity(_))
+        ) {
+            return;
+        }
+        if self.events.is_empty() {
+            self.deadline = tokio::time::Instant::now() + self.stall_timeout;
+        }
+        self.events.push_back(event);
+    }
+
+    async fn next(&mut self) -> Result<(), AdapterError> {
+        tokio::time::timeout_at(self.deadline, self.output.deliver(&mut self.events))
+            .await
+            .map_err(|_| wire::protocol_error("event delivery deadline expired"))?
+            .map_err(|_| wire::protocol_error("event receiver closed"))?;
+        self.deadline = tokio::time::Instant::now() + self.stall_timeout;
+        Ok(())
     }
 }
 
@@ -394,7 +465,7 @@ impl RecognitionSession {
                 _ = self.cancellation.cancelled() => {},
                 _ = self.sender.closed() => {},
                 _ = tokio::time::sleep(self.config.stall_timeout) => {},
-                _ = self.sender.send(Err(error.clone().with_stage(RuntimeStage::SpeechRecognizer))) => {},
+                _ = self.sender.send_error(error.clone().with_stage(RuntimeStage::SpeechRecognizer)) => {},
             }
             return Err(error.with_stage(RuntimeStage::SpeechRecognizer));
         }
@@ -403,7 +474,19 @@ impl RecognitionSession {
 
     async fn exchange(
         &self,
+        captures: mpsc::Receiver<Result<CaptureEvent, AdapterError>>,
+    ) -> Result<(), AdapterError> {
+        let mut delivery = Delivery::new(&self.sender, self.config.stall_timeout);
+        let result = self.stream(captures, &mut delivery).await;
+        // Events recognized before a failure are delivered before it.
+        while !delivery.is_empty() && delivery.next().await.is_ok() {}
+        result
+    }
+
+    async fn stream(
+        &self,
         mut captures: mpsc::Receiver<Result<CaptureEvent, AdapterError>>,
+        delivery: &mut Delivery<'_>,
     ) -> Result<(), AdapterError> {
         let deadline = self.startup_deadline;
         if tokio::time::Instant::now() >= deadline {
@@ -446,15 +529,13 @@ impl RecognitionSession {
                     provider_end_ms: completed.end_ms,
                     capture_evidence: completed.capture,
                 };
-                tokio::time::timeout(self.config.stall_timeout, self.sender.send(Ok(segment)))
-                    .await
-                    .map_err(|_| wire::protocol_error("final delivery deadline expired"))?
-                    .map_err(|_| wire::protocol_error("final receiver closed"))?;
+                delivery.push(PendingEvent::Segment(segment));
             }
-            if !capture_open && backlog.is_empty() && outbound.is_empty() {
+            if !capture_open && backlog.is_empty() && outbound.is_empty() && delivery.is_empty() {
                 return Err(capture_ended());
             }
             let deadline = items.deadline();
+            let provider_room = delivery.has_room();
             tokio::select! {
                 _ = async {
                     match deadline {
@@ -462,11 +543,12 @@ impl RecognitionSession {
                         None => std::future::pending().await,
                     }
                 } => {},
+                delivered = delivery.next(), if !delivery.is_empty() => delivered?,
                 event = captures.recv(), if capture_open && backlog.has_room() => {
                     capture_open = backlog.accept(event, self.config.input_format)?;
                 }
                 sent = outbound.sent() => { if let Some(frame) = sent? { items.submitted(&frame)?; } }
-                event = reader.next() => {
+                event = reader.next(), if provider_room => {
                     match event {
                         Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(_))) => outbound.request_flush(),
                         Some(Ok(tokio_tungstenite::tungstenite::Message::Pong(_))) => {},
@@ -479,10 +561,7 @@ impl RecognitionSession {
                             }
                             let event = wire::parse_json(&text)?;
                             if let Some(activity) = items.apply(&event, tokio::time::Instant::now())? {
-                                tokio::time::timeout(self.config.stall_timeout, self.sender.send_activity(activity))
-                                    .await
-                                    .map_err(|_| wire::protocol_error("activity delivery deadline expired"))?
-                                    .map_err(|_| wire::protocol_error("activity receiver closed"))?;
+                                delivery.push(PendingEvent::Activity(activity));
                             }
                         }
                         _ => return Err(wire::protocol_error("socket closed")),

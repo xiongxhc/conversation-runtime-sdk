@@ -96,7 +96,9 @@ whole touched source-frame span (or equally authoritative finer producer evidenc
 
 One connection holds 32 unresolved items/edges, 64 retired item identities,
 256-byte provider IDs, 16 KiB candidate/completed text, 128 KiB WS frames/messages,
-16 outbound frames and 1 MiB raw PCM, and 4096 submitted metadata spans. Early-known
+16 outbound frames and 1 MiB raw PCM, and 4096 submitted metadata spans. Events
+wait beside capture for a busy consumer, at most 5 s each; the provider is not read
+while 32 or more wait. Early-known
 long speech folds evicted prefixes; a late boundary outside that ring is unknown.
 No full recording/audio ledger or unbounded index is retained.
 

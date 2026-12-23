@@ -2101,7 +2101,7 @@ describe("desktop app", () => {
 
       fireEvent.click(within(recovery).getByRole("button", { name: resumedAction }));
       expect(await screen.findByRole("button", { name: "Connect local runtime" })).toBeTruthy();
-      expect(session.close).toHaveBeenCalledTimes(resumedAction === "Reconnect local runtime" ? 1 : 0);
+      expect(session.close).toHaveBeenCalledOnce();
     },
   );
 
@@ -2334,6 +2334,20 @@ describe("desktop app", () => {
     expect(session.interrupt).toHaveBeenCalledOnce();
     expect(screen.queryByText("Needs attention")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("closes the runtime before returning to setup", async () => {
+    const session = new FakeSession(streamingReply());
+    session.interrupt.mockRejectedValueOnce(new Error("native stop detail"));
+    render(<App connectSession={vi.fn(async () => session)} storage={memoryStorage()} />);
+    connectWithAbsolutePaths();
+    await screen.findByText("Working");
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Return to setup" }));
+
+    expect(await screen.findByRole("button", { name: "Connect local runtime" })).toBeTruthy();
+    expect(session.close).toHaveBeenCalledOnce();
   });
 
   it("catches Close rejection and allows an explicit return to setup", async () => {

@@ -815,8 +815,9 @@ export function Workspace({
         : "Review the preserved setup paths, then reconnect the local runtime.",
     );
   };
-  const returnToSetup = () => {
+  const returnToSetup = async () => {
     if (historyReconciliationPendingRef.current) return;
+    await session.close().catch(() => undefined);
     onClosed(operationError ?? "Runtime disconnected");
   };
   const memoryExtractionAnnouncement = memoryExtractedNotice ? (
@@ -989,7 +990,7 @@ export function Workspace({
       }
       : {
         reconnect: { enabled: true, onInvoke: () => void reconnect() },
-        returnToSetup: { enabled: true, onInvoke: returnToSetup },
+        returnToSetup: { enabled: true, onInvoke: () => void returnToSetup() },
       },
   };
   const operationFailure = runtimeNeedsAttention ? failedConversationOperation : undefined;

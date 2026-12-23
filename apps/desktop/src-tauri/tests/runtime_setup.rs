@@ -760,12 +760,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         self.rfile.read(length)
         open(benchmark_started, "w", encoding="utf-8").write("started")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/x-ndjson")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.flush()
-        while self.connection.recv(1024):
+        # A client that leaves before reading the headers resets the connection.
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.flush()
+            while self.connection.recv(1024):
+                pass
+        except OSError:
             pass
         open(benchmark_dropped, "w", encoding="utf-8").write("dropped")
     def log_message(self, format, *args):

@@ -1,0 +1,25 @@
+[package]
+name = "conversation-call-server"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+axum.workspace = true
+conversation-model-adapters.workspace = true
+conversation-protocol.workspace = true
+conversation-runtime.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tokio-tungstenite.workspace = true
+
+[lints]
+workspace = true

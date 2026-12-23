@@ -1,0 +1,14 @@
+{
+  "name": "browser-call-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node --check server.js && node --check page.js",
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@conversation/runtime": "0.1.0"
+  }
+}

@@ -10,6 +10,13 @@
     "./browser": {
       "types": "./dist/src/browser.d.ts",
       "import": "./dist/src/browser.js"
+    },
+    "./call": {
+      "types": "./dist/src/call.d.ts",
+      "import": "./dist/src/call.js"
+    },
+    "./call-worklet": {
+      "import": "./dist/src/call-worklet.js"
     }
   },
   "types": "./dist/src/index.d.ts",

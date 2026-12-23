@@ -4,6 +4,7 @@ mod base64;
 mod buffered_streaming_speech;
 mod capture;
 mod capture_timing;
+mod clip_speech_recognition;
 mod continuous_audio_output;
 mod credential;
 mod diarization;
@@ -23,6 +24,7 @@ mod openai_speech_recognition;
 mod recognition;
 mod resample;
 mod speech;
+mod speech_level;
 #[cfg(unix)]
 mod speechbrain_diarization;
 mod streaming_speech;
@@ -52,6 +54,9 @@ pub use capture_timing::{
     CLOCK_PAIR_CADENCE_NS, MAX_CAPTURE_CLOCK_DOMAINS, MAX_CAPTURE_IDENTIFIER_BYTES,
     MAX_CAPTURE_TIMING_BYTES, MAX_CLOCK_BRACKET_NS, MAX_CLOCK_PAIR_GAP_NS, MAX_CLOCK_RESIDUAL_NS,
     MAX_RECORDING_TIMING_BYTES, MAX_RECORDING_TIMING_RECORDS,
+};
+pub use clip_speech_recognition::{
+    ClipSpeechRecognitionConfig, ClipSpeechRecognizer, CLIP_RECOGNITION_SAMPLE_RATE_HZ,
 };
 pub use continuous_audio_output::{ContinuousAudioOutput, PlaybackReceipt};
 pub use diarization::{

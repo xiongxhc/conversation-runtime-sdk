@@ -3213,3 +3213,67 @@ fn configurations_without_the_section_are_unchanged() {
     assert_eq!(adapters.status.profile, "offline");
     assert!(adapters.memory_store.is_none());
 }
+
+/// `[memory]` on `database`, for appending to a configuration.
+fn memory_section(database: &Path) -> String {
+    format!(
+        "\n[memory]\ndatabase = \"{}\"\nmaximum_items = 4\nmaximum_bytes = 4096\n",
+        toml_path(database)
+    )
+}
+
+#[test]
+fn an_online_language_model_refuses_memory_without_speaker_identity() {
+    set_online_credential();
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let path = write_config(
+        fixture.path(),
+        &(ONLINE_CONFIG.to_owned() + &memory_section(&database)),
+    );
+
+    let expected = "memory requires a local language model: stored memories never leave this machine, so with a remote one [memory] may only hold people and voices for [speaker_identity]";
+    assert_eq!(validate_error(&path), expected);
+    assert_eq!(load_error(&path), expected);
+}
+
+/// The store then holds people and voices only. The wire ties `memory_enabled` to the memory
+/// capabilities, so a status that says memory is off advertises neither.
+#[test]
+fn an_online_deployment_with_speaker_identity_keeps_the_store_and_reports_memory_off() {
+    set_online_credential();
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_ONLINE_MEMORY";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let path = write_config(
+        fixture.path(),
+        &(ONLINE_CONFIG.to_owned()
+            + &memory_section(&database)
+            + &speaker_identity_section(key_env)),
+    );
+
+    let adapters = GatewayConfig::load(&path).unwrap();
+
+    assert!(adapters.memory_store.is_some());
+    assert!(adapters.speaker_identity.is_some());
+    let status = adapters.status;
+    assert!(!status.memory_enabled);
+    assert_eq!(status.memory_location, None);
+    assert!(!status
+        .components
+        .iter()
+        .any(|component| component.kind == "memory"));
+    assert!(!status
+        .capabilities
+        .iter()
+        .any(|capability| capability.starts_with("memory_")));
+    assert_eq!(GatewayConfig::validate(&path).unwrap(), status);
+    encode_gateway_message_for_version(
+        &GatewayMessage::Ready {
+            status: status.clone(),
+        },
+        3,
+    )
+    .unwrap();
+}

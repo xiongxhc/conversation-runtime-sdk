@@ -568,7 +568,9 @@ impl GatewayConfig {
     /// constructed: an online deployment names remote providers whose adapters
     /// are wired by the runtime, not by this loader.
     pub fn validate(path: &Path) -> Result<RuntimeStatus, GatewayConfigError> {
-        let plan = load_toml(path)?.deployment_plan()?;
+        let config = load_toml(path)?;
+        let plan = config.deployment_plan()?;
+        config.require_memory_stays_local()?;
         // The model is checked as `load` checks it: its digest, its load and one test input.
         if let Some(settings) = plan.speaker_identity.as_ref() {
             settings.load_embedder()?;
@@ -628,7 +630,8 @@ impl GatewayConfig {
             self.language.execution,
             "language",
         )?;
-        let memory_component = memory.as_ref().map(|_| {
+        let memory_enabled = self.memory_in_use();
+        let memory_component = memory_enabled.then(|| {
             ComponentDescriptor::new(ComponentKind::Memory, "sqlite", ExecutionLocation::Local)
         });
         if self
@@ -690,7 +693,8 @@ impl GatewayConfig {
             })
             .transpose()?;
 
-        let memory_enabled = memory.is_some();
+        // A wire status without memory in use cannot advertise the memory commands; the session
+        // answers them all the same whenever there is a store.
         let mut capabilities = vec![
             "text".to_owned(),
             "conversation_context_seed".to_owned(),
@@ -752,6 +756,7 @@ impl GatewayConfig {
             speaker_identity,
             status,
         } = self.deployment_plan()?;
+        self.require_memory_stays_local()?;
         let language: Arc<dyn GenerationLanguageModel> = match self.language.backend {
             LanguageBackend::OllamaCompatible => {
                 Arc::new(OllamaLanguageModel::new_direct(self.language_config()?))
@@ -793,9 +798,9 @@ impl GatewayConfig {
             .map(|extraction| self.extraction_adapters(extraction))
             .transpose()?;
         let mut context = ConversationContext::new(quality);
-        if let Some(provider) = memory_provider {
+        if let Some(provider) = memory_provider.filter(|_| self.memory_in_use()) {
             context = context
-                .with_memory_provider(Arc::new(provider), ExecutionLocation::Local)
+                .with_memory_provider(Arc::new(provider), self.language.execution.into())
                 .map_err(runtime_error)?;
         }
         if speaker_identity.is_some() {
@@ -850,6 +855,22 @@ impl GatewayConfig {
             speaker_identity,
             status,
         })
+    }
+
+    /// Retrieval writes stored memories into the language request, so it needs a local model.
+    /// With a remote one the store may still hold people and voices for speaker identity.
+    /// Apart from `deployment_plan` because the people command sends nothing to a model.
+    fn require_memory_stays_local(&self) -> Result<(), GatewayConfigError> {
+        if self.memory.is_some() && !self.memory_in_use() && self.speaker_identity.is_none() {
+            return Err(config_error(
+                "memory requires a local language model: stored memories never leave this machine, so with a remote one [memory] may only hold people and voices for [speaker_identity]",
+            ));
+        }
+        Ok(())
+    }
+
+    fn memory_in_use(&self) -> bool {
+        self.memory.is_some() && self.language.execution == ExecutionConfig::Local
     }
 
     fn validate_language_tuning(&self) -> Result<(), GatewayConfigError> {
@@ -1985,14 +2006,7 @@ fn component_descriptor(
     name: &str,
 ) -> Result<ComponentDescriptor, GatewayConfigError> {
     validate_provider_label(provider, name)?;
-    Ok(ComponentDescriptor::new(
-        kind,
-        provider,
-        match execution {
-            ExecutionConfig::Local => ExecutionLocation::Local,
-            ExecutionConfig::Remote => ExecutionLocation::Remote,
-        },
-    ))
+    Ok(ComponentDescriptor::new(kind, provider, execution.into()))
 }
 
 fn memory_adapters(
@@ -2368,6 +2382,15 @@ enum VoiceAudioBackend {
 enum ExecutionConfig {
     Local,
     Remote,
+}
+
+impl From<ExecutionConfig> for ExecutionLocation {
+    fn from(value: ExecutionConfig) -> Self {
+        match value {
+            ExecutionConfig::Local => Self::Local,
+            ExecutionConfig::Remote => Self::Remote,
+        }
+    }
 }
 
 /// Post-meeting speaker diarization.

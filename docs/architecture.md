@@ -483,7 +483,9 @@ flowchart LR
 The store is absent until an operator calls `initialize` with an absolute path.
 Voice startup only opens an existing database. Its enabled `[[memory]]`
 descriptor must match one local `[memory_store]`, and language execution must
-also be local. The reference runtime does not export memory to remote language
+also be local. The gateway refuses `[memory]` with a remote language model
+unless `[speaker_identity]` needs the store for people and voices, and then it
+attaches no retrieval. The reference runtime does not export memory to remote language
 providers and does not fall back silently when configured retrieval fails.
 
 Records carry kind, state, content, provenance, confidence, timestamps,

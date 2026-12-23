@@ -30,6 +30,7 @@ verbosity = 20
 follow_up_frequency = 25
 
 # Optional; when present, this file must already exist and be initialized.
+# Needs a local language model: stored memories are never sent to a remote one.
 # [memory]
 # database = "/absolute/path/to/runtime.sqlite3"
 # maximum_items = 4

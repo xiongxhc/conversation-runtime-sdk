@@ -1023,6 +1023,20 @@ async fn a_configured_model_identifies_a_media_bridge_turn() {
     .await;
     let ready = gateway.read().await;
     assert_eq!(ready["status"]["profile"], "online", "{ready}");
+    // The remote language model is sent no memory, so none is reported in use, yet the store
+    // can still be inspected.
+    assert_eq!(ready["status"]["memory_enabled"], false, "{ready}");
+    gateway
+        .write(&json!({
+            "protocol_version": 4,
+            "type": "memory_list",
+            "request_id": "memory",
+            "cursor": null,
+        }))
+        .await;
+    gateway
+        .read_until(|message| message_type(message) == "memory_list")
+        .await;
 
     let (mut producer, session_id) = start_media_session(&mut gateway).await;
     let voice = voice_24k(

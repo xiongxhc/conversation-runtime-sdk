@@ -36,7 +36,7 @@ use conversation_runtime::{
 use conversation_speaker_embedding::{
     ModelVoiceEmbedder, SpeakerEmbeddingEngine, SpeakerEmbeddingKind, SpeakerEmbeddingLoadError,
 };
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::media_server::{
     MediaServerConfig, MediaTlsConfig, DEFAULT_MEDIA_PACKET_READ_TIMEOUT_MS,
@@ -568,7 +568,9 @@ impl GatewayConfig {
     /// constructed: an online deployment names remote providers whose adapters
     /// are wired by the runtime, not by this loader.
     pub fn validate(path: &Path) -> Result<RuntimeStatus, GatewayConfigError> {
-        let plan = load_toml(path)?.deployment_plan()?;
+        let config = load_toml(path)?;
+        let plan = config.deployment_plan()?;
+        config.require_memory_stays_local()?;
         // The model is checked as `load` checks it: its digest, its load and one test input.
         if let Some(settings) = plan.speaker_identity.as_ref() {
             settings.load_embedder()?;
@@ -622,13 +624,21 @@ impl GatewayConfig {
 
         let quality = self.quality_controller()?;
         let memory = self.memory.as_ref().map(memory_adapters).transpose()?;
+        if let Some(extraction) = self
+            .memory
+            .as_ref()
+            .and_then(|memory| memory.extraction.as_ref())
+        {
+            extraction.settings()?;
+        }
         let language_component = component_descriptor(
             ComponentKind::LanguageModel,
             &self.language.provider,
             self.language.execution,
             "language",
         )?;
-        let memory_component = memory.as_ref().map(|_| {
+        let memory_enabled = self.memory_in_use();
+        let memory_component = memory_enabled.then(|| {
             ComponentDescriptor::new(ComponentKind::Memory, "sqlite", ExecutionLocation::Local)
         });
         if self
@@ -655,6 +665,9 @@ impl GatewayConfig {
                 components
             }
         };
+        if let Some(voice) = self.voice.as_ref() {
+            voice.policy(self.privacy_mode.into(), &components)?;
+        }
         if let Some(recording) = self.recording.as_ref() {
             recording.validate()?;
         }
@@ -690,7 +703,8 @@ impl GatewayConfig {
             })
             .transpose()?;
 
-        let memory_enabled = memory.is_some();
+        // A wire status without memory in use cannot advertise the memory commands; the session
+        // answers them all the same whenever there is a store.
         let mut capabilities = vec![
             "text".to_owned(),
             "conversation_context_seed".to_owned(),
@@ -752,6 +766,7 @@ impl GatewayConfig {
             speaker_identity,
             status,
         } = self.deployment_plan()?;
+        self.require_memory_stays_local()?;
         let language: Arc<dyn GenerationLanguageModel> = match self.language.backend {
             LanguageBackend::OllamaCompatible => {
                 Arc::new(OllamaLanguageModel::new_direct(self.language_config()?))
@@ -793,9 +808,9 @@ impl GatewayConfig {
             .map(|extraction| self.extraction_adapters(extraction))
             .transpose()?;
         let mut context = ConversationContext::new(quality);
-        if let Some(provider) = memory_provider {
+        if let Some(provider) = memory_provider.filter(|_| self.memory_in_use()) {
             context = context
-                .with_memory_provider(Arc::new(provider), ExecutionLocation::Local)
+                .with_memory_provider(Arc::new(provider), self.language.execution.into())
                 .map_err(runtime_error)?;
         }
         if speaker_identity.is_some() {
@@ -808,7 +823,7 @@ impl GatewayConfig {
             .map(|voice| {
                 voice.build(
                     self.privacy_mode.into(),
-                    components,
+                    &components,
                     provider_endpoints,
                     speaker_identity.as_ref(),
                 )
@@ -850,6 +865,33 @@ impl GatewayConfig {
             speaker_identity,
             status,
         })
+    }
+
+    /// Retrieval writes stored memories into the language request, so it needs a local model.
+    /// With a remote one the store may still hold people and voices for speaker identity.
+    /// Apart from `deployment_plan` because the people command sends nothing to a model.
+    fn require_memory_stays_local(&self) -> Result<(), GatewayConfigError> {
+        if self.memory.is_some() && !self.memory_in_use() && self.speaker_identity.is_none() {
+            return Err(config_error(
+                "memory requires a local language model: stored memories never leave this machine, so with a remote one [memory] may only hold people and voices for [speaker_identity]",
+            ));
+        }
+        // Speaker identity keeps the store online, but no exchange is mined for it there.
+        if !self.memory_in_use()
+            && self
+                .memory
+                .as_ref()
+                .is_some_and(|memory| memory.extraction.is_some())
+        {
+            return Err(config_error(
+                "memory extraction requires a local language model",
+            ));
+        }
+        Ok(())
+    }
+
+    fn memory_in_use(&self) -> bool {
+        self.memory.is_some() && self.language.execution == ExecutionConfig::Local
     }
 
     fn validate_language_tuning(&self) -> Result<(), GatewayConfigError> {
@@ -1162,6 +1204,7 @@ impl VoiceConfig {
         }
         validate_identifier(&self.speech.model, MAX_MODEL_ID_BYTES, "voice speech model")?;
         validate_identifier(&self.speech.voice, MAX_VOICE_ID_BYTES, "voice speech voice")?;
+        self.speech.synthesizer(&self.speech.endpoint)?;
         if !self.audio.sidecar_executable.is_absolute() {
             return Err(config_error(
                 "voice audio sidecar executable must be absolute",
@@ -1199,20 +1242,53 @@ impl VoiceConfig {
         Ok(components)
     }
 
-    fn build(
+    /// The policy every voice session starts with. An online deployment whose recognition,
+    /// language and speech are split between the two sides runs its sessions as hybrid.
+    fn policy(
         &self,
         privacy_mode: ProtocolPrivacyMode,
-        components: Vec<ComponentDescriptor>,
-        provider_endpoints: Option<ProviderEndpointOverrides<'_>>,
-        speaker_identity: Option<&SpeakerIdentitySettings>,
-    ) -> Result<GatewayVoiceAdapters, GatewayConfigError> {
-        let policy = VoicePolicyTemplate::new(
+        components: &[ComponentDescriptor],
+    ) -> Result<VoicePolicyTemplate, GatewayConfigError> {
+        let remote_parts = components
+            .iter()
+            .filter(|component| {
+                matches!(
+                    component.kind(),
+                    ComponentKind::SpeechRecognition
+                        | ComponentKind::LanguageModel
+                        | ComponentKind::SpeechSynthesis
+                ) && component.execution() == ExecutionLocation::Remote
+            })
+            .count();
+        let privacy_mode = match (privacy_mode, remote_parts) {
+            (ProtocolPrivacyMode::Cloud, 0) => {
+                return Err(config_error(
+                    "an online voice deployment must run asr, language, or speech remotely",
+                ));
+            }
+            (ProtocolPrivacyMode::Cloud, 1 | 2) => ProtocolPrivacyMode::Hybrid,
+            _ => privacy_mode,
+        };
+        VoicePolicyTemplate::new(
             privacy_mode,
             self.turn.speech_start_ms,
             self.turn.final_silence_ms,
-            components,
+            components.to_vec(),
         )
-        .map_err(runtime_error)?;
+        .map(|policy| {
+            policy.with_response_mode(self.response_mode.unwrap_or(VoiceResponseMode::Automatic))
+        })
+        .map_err(runtime_error)
+    }
+
+    fn build(
+        &self,
+        privacy_mode: ProtocolPrivacyMode,
+        components: &[ComponentDescriptor],
+        provider_endpoints: Option<ProviderEndpointOverrides<'_>>,
+        speaker_identity: Option<&SpeakerIdentitySettings>,
+    ) -> Result<GatewayVoiceAdapters, GatewayConfigError> {
+        let policy = self.policy(privacy_mode, components)?;
 
         let (io, online_recognition, sidecar_turn_audio) = match self.asr.backend {
             VoiceAsrBackend::Whisperkit | VoiceAsrBackend::Sensevoice => {
@@ -1555,7 +1631,14 @@ fn resolve_mode(
                 "asr is local while mode selects api for {part}, and local asr hears the voice sidecar microphone rather than [media]: remove [media] or select api for asr in mode_overrides"
             )));
         }
-        document.remove("media");
+        if document
+            .remove("media")
+            .is_some_and(|media| !shape_is_valid::<MediaConfig>(&media))
+        {
+            return Err(config_error(
+                "[media] has an unknown, missing, or mistyped key",
+            ));
+        }
     }
 
     // A host only an unselected block uses is not started.
@@ -1568,6 +1651,11 @@ fn resolve_mode(
     .filter_map(|section| section.get("provider_host")?.as_str().map(str::to_owned))
     .collect();
     if let Some(toml::Value::Array(hosts)) = document.get_mut("provider_hosts") {
+        if !hosts.iter().all(shape_is_valid::<ProviderHost>) {
+            return Err(config_error(
+                "[[provider_hosts]] has an unknown, missing, or mistyped key",
+            ));
+        }
         hosts.retain(|host| {
             host.get("id")
                 .and_then(toml::Value::as_str)
@@ -1585,18 +1673,19 @@ fn selected_side(value: &toml::Value) -> Option<ExecutionConfig> {
     }
 }
 
-/// Whether a block deserializes as the section it would replace. Only the outcome is kept: a
-/// deserializer message can quote the offending value.
+/// Whether a block deserializes as the section it would replace.
 fn block_shape_is_valid(part: &str, block: &toml::Value) -> bool {
-    let Ok(text) = toml::to_string(block) else {
-        return false;
-    };
     match part {
-        "language" => toml::from_str::<LanguageConfig>(&text).is_ok(),
-        "asr" => toml::from_str::<VoiceAsrConfig>(&text).is_ok(),
-        "speech" => toml::from_str::<VoiceSpeechConfig>(&text).is_ok(),
-        _ => toml::from_str::<VoiceDiarizationConfig>(&text).is_ok(),
+        "language" => shape_is_valid::<LanguageConfig>(block),
+        "asr" => shape_is_valid::<VoiceAsrConfig>(block),
+        "speech" => shape_is_valid::<VoiceSpeechConfig>(block),
+        _ => shape_is_valid::<VoiceDiarizationConfig>(block),
     }
+}
+
+/// Only the outcome is kept: a deserializer message can quote the offending value.
+fn shape_is_valid<T: DeserializeOwned>(value: &toml::Value) -> bool {
+    toml::to_string(value).is_ok_and(|text| toml::from_str::<T>(&text).is_ok())
 }
 
 const fn side_name(side: ExecutionConfig) -> &'static str {
@@ -1705,10 +1794,7 @@ fn validate_remote_https_endpoint(
             "{component} endpoint host must be within 1..=253 bytes"
         )));
     }
-    if host
-        .parse::<IpAddr>()
-        .is_ok_and(|address| address.is_loopback())
-    {
+    if is_loopback_host(host) {
         return Err(config_error(format!(
             "{component} endpoint must not be a loopback address"
         )));
@@ -1725,6 +1811,16 @@ fn validate_endpoint(
         ExecutionConfig::Local => validate_loopback_http_endpoint(endpoint, component),
         ExecutionConfig::Remote => validate_remote_https_endpoint(endpoint, component),
     }
+}
+
+/// `host` as `Url::host_str` gives it, which keeps the brackets around an IPv6 address.
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 fn validate_transcription_endpoint(endpoint: &str) -> Result<(), GatewayConfigError> {
@@ -1745,15 +1841,7 @@ fn validate_transcription_endpoint(endpoint: &str) -> Result<(), GatewayConfigEr
     let host = endpoint
         .host_str()
         .ok_or_else(|| config_error("voice ASR endpoint must name a host"))?;
-    if host.is_empty()
-        || host.len() > MAX_REMOTE_ENDPOINT_HOST_BYTES
-        || host.eq_ignore_ascii_case("localhost")
-        || host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-    {
+    if host.is_empty() || host.len() > MAX_REMOTE_ENDPOINT_HOST_BYTES || is_loopback_host(host) {
         return Err(config_error(
             "voice ASR endpoint must name a remote host within 253 bytes",
         ));
@@ -1985,14 +2073,7 @@ fn component_descriptor(
     name: &str,
 ) -> Result<ComponentDescriptor, GatewayConfigError> {
     validate_provider_label(provider, name)?;
-    Ok(ComponentDescriptor::new(
-        kind,
-        provider,
-        match execution {
-            ExecutionConfig::Local => ExecutionLocation::Local,
-            ExecutionConfig::Remote => ExecutionLocation::Remote,
-        },
-    ))
+    Ok(ComponentDescriptor::new(kind, provider, execution.into()))
 }
 
 fn memory_adapters(
@@ -2368,6 +2449,15 @@ enum VoiceAudioBackend {
 enum ExecutionConfig {
     Local,
     Remote,
+}
+
+impl From<ExecutionConfig> for ExecutionLocation {
+    fn from(value: ExecutionConfig) -> Self {
+        match value {
+            ExecutionConfig::Local => Self::Local,
+            ExecutionConfig::Remote => Self::Remote,
+        }
+    }
 }
 
 /// Post-meeting speaker diarization.

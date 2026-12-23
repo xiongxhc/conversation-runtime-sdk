@@ -262,6 +262,22 @@ fn a_new_name_held_by_anyone_as_a_name_or_an_alias_is_refused() {
 }
 
 #[test]
+fn a_namesake_is_created_beside_the_person_who_holds_the_name() {
+    let (_temporary, store) = store();
+    let jack = person(&store, "Jack");
+    let batch = EnrolmentBatch {
+        subject: EnrolmentSubject::NewNamesake(new_person("Jack")),
+        samples: file_samples(1),
+        mark_mature: false,
+        mark_for_review: false,
+    };
+
+    let second = store.apply_enrolment(&key_a(), batch).unwrap();
+
+    assert_eq!(store.people_named("jack").unwrap(), vec![jack, second.id()]);
+}
+
+#[test]
 fn a_new_person_in_a_full_store_is_refused() {
     let (_temporary, store) = store();
     for index in 1..MAX_PEOPLE {

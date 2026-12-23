@@ -309,7 +309,9 @@ its provenance rows but is not secure erasure of filesystem or backup remnants.
 To use the store from a gateway or voice session, uncomment the memory block in
 the private configuration and set an absolute path to the initialized database.
 Memory and language execution must both be local; missing, relative, or remote
-configurations fail before startup.
+configurations fail before startup. The one exception is a gateway with a remote
+language model and `[speaker_identity]`: the store then holds people and voices
+only, no memory is retrieved, and the status reports memory as off.
 
 ## Probes and Evaluation Tools
 

@@ -328,22 +328,23 @@ fn retrieval_excludes_future_updates_and_never_moves_last_use_backward() {
     );
 }
 
-#[test]
-fn retrieval_fails_closed_when_the_deterministic_scan_cap_is_exceeded() {
-    let temporary = tempdir().unwrap();
-    let database = temporary.path().join("runtime.sqlite3");
-    let store = SqliteMemoryStore::initialize(&database).unwrap();
-    let mut connection = Connection::open(&database).unwrap();
+/// Inserts `count` records straight into the database, created and updated at 1000.
+fn insert_records(database: &std::path::Path, kind: &str, state: &str, count: usize) {
+    let mut connection = Connection::open(database).unwrap();
     let transaction = connection.transaction().unwrap();
-    for index in 0..=MAX_MEMORY_SCAN_RECORDS {
+    for index in 0..count {
         transaction
             .execute(
                 concat!(
                     "INSERT INTO memories (kind, state, content, confidence, created_at_ms, ",
                     "updated_at_ms, retention_kind, subject_person_id) ",
-                    "VALUES ('semantic', 'active', ?1, 500, 1000, 1000, 'until_deleted', 1)"
+                    "VALUES (?2, ?3, ?1, 500, 1000, 1000, 'until_deleted', 1)"
                 ),
-                [format!("bounded scan record {index}")],
+                [
+                    format!("bounded scan record {index}"),
+                    kind.to_owned(),
+                    state.to_owned(),
+                ],
             )
             .unwrap();
         let memory_id = transaction.last_insert_rowid();
@@ -358,7 +359,57 @@ fn retrieval_fails_closed_when_the_deterministic_scan_cap_is_exceeded() {
             .unwrap();
     }
     transaction.commit().unwrap();
-    drop(connection);
+}
+
+#[test]
+fn records_that_cannot_be_retrieved_never_count_toward_the_scan_cap() {
+    let temporary = tempdir().unwrap();
+    let database = temporary.path().join("runtime.sqlite3");
+    let store = SqliteMemoryStore::initialize(&database).unwrap();
+    insert_records(
+        &database,
+        "semantic",
+        "expired",
+        MAX_MEMORY_SCAN_RECORDS + 1,
+    );
+    insert_records(&database, "identity", "candidate", 2);
+    let active = store
+        .create(draft(
+            MemoryKind::Semantic,
+            "bounded scan match",
+            900,
+            MemoryRetention::UntilDeleted,
+            1_000,
+        ))
+        .unwrap();
+
+    let retrieval = store
+        .retrieve(
+            MemoryRetrievalRequest::new(
+                TurnId::new(12),
+                "bounded scan",
+                timestamp(2_000),
+                4,
+                4_096,
+            )
+            .unwrap(),
+            &conversation_memory::NeverCancelled,
+        )
+        .unwrap();
+
+    assert_eq!(retrieval.items().len(), 1);
+    assert_eq!(retrieval.items()[0].memory_id(), active.id());
+    let exclusions = retrieval.trace().exclusions();
+    assert_eq!(exclusions.by_expiry(), MAX_MEMORY_SCAN_RECORDS + 1);
+    assert_eq!(exclusions.by_state(), 2);
+}
+
+#[test]
+fn retrieval_fails_closed_when_the_deterministic_scan_cap_is_exceeded() {
+    let temporary = tempdir().unwrap();
+    let database = temporary.path().join("runtime.sqlite3");
+    let store = SqliteMemoryStore::initialize(&database).unwrap();
+    insert_records(&database, "semantic", "active", MAX_MEMORY_SCAN_RECORDS + 1);
 
     let error = store
         .retrieve(

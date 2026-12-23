@@ -878,6 +878,10 @@ fn rejects_extraction_settings_outside_their_bounds() {
         );
 
         assert!(GatewayConfig::load(&path).is_err(), "accepted {setting}");
+        assert!(
+            GatewayConfig::validate(&path).is_err(),
+            "validate accepted {setting}"
+        );
     }
 }
 
@@ -1948,6 +1952,8 @@ fn an_online_configuration_rejects_endpoints_that_are_not_remote_https() {
     for endpoint in [
         "http://api.example.invalid/v1",
         "https://127.0.0.1:8443/v1",
+        "https://localhost/v1",
+        "https://[::1]/v1",
         "https://user:password@api.example.invalid/v1",
         "https://api.example.invalid/v1?token=value",
         "https://api.example.invalid/v1#fragment",
@@ -3212,4 +3218,91 @@ fn configurations_without_the_section_are_unchanged() {
     let adapters = GatewayConfig::load(&offline).unwrap();
     assert_eq!(adapters.status.profile, "offline");
     assert!(adapters.memory_store.is_none());
+}
+
+/// `[memory]` on `database`, for appending to a configuration.
+fn memory_section(database: &Path) -> String {
+    format!(
+        "\n[memory]\ndatabase = \"{}\"\nmaximum_items = 4\nmaximum_bytes = 4096\n",
+        toml_path(database)
+    )
+}
+
+#[test]
+fn an_online_language_model_refuses_memory_without_speaker_identity() {
+    set_online_credential();
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let path = write_config(
+        fixture.path(),
+        &(ONLINE_CONFIG.to_owned() + &memory_section(&database)),
+    );
+
+    let expected = "memory requires a local language model: stored memories never leave this machine, so with a remote one [memory] may only hold people and voices for [speaker_identity]";
+    assert_eq!(validate_error(&path), expected);
+    assert_eq!(load_error(&path), expected);
+    // The people command sends nothing to a model, and deleting people without the section is
+    // how a store bound to a mistyped key is recovered.
+    assert!(GatewayConfig::people_access(&path).is_ok());
+}
+
+/// The store then holds people and voices only. The wire ties `memory_enabled` to the memory
+/// capabilities, so a status that says memory is off advertises neither.
+#[test]
+fn an_online_deployment_with_speaker_identity_keeps_the_store_and_reports_memory_off() {
+    set_online_credential();
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_ONLINE_MEMORY";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let path = write_config(
+        fixture.path(),
+        &(ONLINE_CONFIG.to_owned()
+            + &memory_section(&database)
+            + &speaker_identity_section(key_env)),
+    );
+
+    let adapters = GatewayConfig::load(&path).unwrap();
+
+    assert!(adapters.memory_store.is_some());
+    assert!(adapters.speaker_identity.is_some());
+    let status = adapters.status;
+    assert!(!status.memory_enabled);
+    assert_eq!(status.memory_location, None);
+    assert!(!status
+        .components
+        .iter()
+        .any(|component| component.kind == "memory"));
+    assert!(!status
+        .capabilities
+        .iter()
+        .any(|capability| capability.starts_with("memory_")));
+    assert_eq!(GatewayConfig::validate(&path).unwrap(), status);
+    encode_gateway_message_for_version(
+        &GatewayMessage::Ready {
+            status: status.clone(),
+        },
+        3,
+    )
+    .unwrap();
+}
+
+#[test]
+fn memory_extraction_refuses_a_remote_language_model() {
+    set_online_credential();
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_ONLINE_EXTRACTION";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let path = write_config(
+        fixture.path(),
+        &(ONLINE_CONFIG.to_owned()
+            + &memory_section(&database)
+            + "\n[memory.extraction]\n"
+            + &speaker_identity_section(key_env)),
+    );
+
+    let expected = "memory extraction requires a local language model";
+    assert_eq!(validate_error(&path), expected);
+    assert_eq!(load_error(&path), expected);
 }

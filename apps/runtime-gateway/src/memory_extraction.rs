@@ -350,7 +350,8 @@ fn parse_item(value: &serde_json::Value) -> Option<ExtractedItem> {
 
 /// Writes the extracted items, skipping any whose content the subject's memories already
 /// hold, and stopping once there are as many records as retrieval scans: past that every turn
-/// would fail. `scanned` is whose records retrieval looks at, everyone's when `None`. Candidates count, since approving one makes it retrievable.
+/// would fail. Candidates count, since approving one makes it retrievable. `scanned` is whose
+/// records retrieval looks at, everyone's when `None`.
 /// Returns `None` when the existing memories could not be read — writing without that list
 /// would duplicate records rather than deduplicate them.
 fn write_items(

@@ -46,6 +46,7 @@ const PLAYBACK_FRAME_HEADER_BYTES: usize = 66;
 const MAX_MEDIA_CONNECTIONS: usize = 64;
 const MEDIA_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const MEDIA_CONNECTION_REAP_TIMEOUT: Duration = Duration::from_secs(2);
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(50);
 const MAX_TIMED_METADATA_PER_SECOND: u32 = 128;
 const AUTH_ACCEPTED_KIND: u8 = 9;
 const CAPTURE_FINISH_KIND: u8 = 10;
@@ -680,8 +681,20 @@ impl Drop for MediaServer {
     }
 }
 
+trait MediaListener {
+    fn accept(
+        &self,
+    ) -> impl Future<Output = std::io::Result<(tokio::net::TcpStream, SocketAddr)>> + Send;
+}
+
+impl MediaListener for TcpListener {
+    async fn accept(&self) -> std::io::Result<(tokio::net::TcpStream, SocketAddr)> {
+        TcpListener::accept(self).await
+    }
+}
+
 async fn accept_loop(
-    listener: TcpListener,
+    listener: impl MediaListener,
     tls: Option<TlsAcceptor>,
     inner: Arc<MediaServerInner>,
 ) {
@@ -732,7 +745,11 @@ async fn accept_loop(
                 Err(_) => {
                     #[cfg(feature = "media-admission-evidence")]
                     if let Some(journal) = &inner.evidence { journal.invalidate(); }
-                    return;
+                    // Descriptor exhaustion and peers that reset before accept are transient.
+                    tokio::select! {
+                        _ = inner.cancellation.cancelled() => return,
+                        () = tokio::time::sleep(ACCEPT_RETRY_DELAY) => {}
+                    }
                 },
             }
         }
@@ -3475,6 +3492,53 @@ mod timing_domain_tests {
         fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
             Poll::Ready(Ok(()))
         }
+    }
+
+    struct FailsOnce {
+        listener: TcpListener,
+        failed: std::sync::atomic::AtomicBool,
+    }
+
+    impl MediaListener for FailsOnce {
+        async fn accept(&self) -> std::io::Result<(tokio::net::TcpStream, SocketAddr)> {
+            if !self.failed.swap(true, Ordering::SeqCst) {
+                return Err(std::io::ErrorKind::ConnectionAborted.into());
+            }
+            self.listener.accept().await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_accept_does_not_stop_the_listener() {
+        let server = MediaServer::bind(MediaServerConfig::loopback())
+            .await
+            .unwrap();
+        let id = SessionId::new(42);
+        let lease = server.reserve(id).await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let accepting = tokio::spawn(accept_loop(
+            FailsOnce {
+                listener,
+                failed: Default::default(),
+            },
+            None,
+            server.inner.clone(),
+        ));
+        let mut bridge = tokio::net::TcpStream::connect(address).await.unwrap();
+        bridge
+            .write_all(&legacy_authentication(&lease))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !server.inner.sessions.lock().await[&id.get()].active {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a bridge was not served after one accept error");
+        server.shutdown().await;
+        accepting.await.unwrap();
     }
 
     fn legacy_authentication(lease: &MediaLease) -> Vec<u8> {

@@ -349,6 +349,8 @@ struct MediaSession {
     reconnect_deadline: Instant,
     active: bool,
     active_connection_id: Option<u64>,
+    /// Cancelled when a newer authenticated connection takes over from the active one.
+    replaced: CancellationToken,
     next_connection_id: u64,
     expected_sequence: Option<u64>,
     last_capture_timestamp_ms: Option<u64>,
@@ -383,6 +385,10 @@ struct MediaDisconnect {
 struct MediaConnection {
     reservation_epoch: u64,
     connection_id: u64,
+}
+
+fn replaced_connection() -> AdapterError {
+    AdapterError::new("media connection was replaced by a newer one")
 }
 
 impl MediaServer {
@@ -514,6 +520,7 @@ impl MediaServer {
                 reconnect_deadline: now + reconnect_window,
                 active: false,
                 active_connection_id: None,
+                replaced: CancellationToken::new(),
                 next_connection_id: 1,
                 expected_sequence: None,
                 last_capture_timestamp_ms: None,
@@ -786,7 +793,7 @@ where
         },
     };
     let timed = bridge_session_id.is_some();
-    let connection = if timed {
+    let (connection, replaced) = if timed {
         tokio::select! {
             biased;
             _ = inner.cancellation.cancelled() => return Ok(()),
@@ -855,6 +862,7 @@ where
             tokio::select! {
                 biased;
                 _ = inner.cancellation.cancelled() => break Ok(()),
+                _ = replaced.cancelled(), if !closing => break Err(replaced_connection()),
                 _ = async { revoked.as_ref().expect("finish pending").cancelled().await }, if revoked.is_some() => {
                     break Err(AdapterError::new("media session was revoked before capture finish"));
                 }
@@ -969,20 +977,28 @@ where
                     match request {
                         NetworkBridgeRequest::Playback(request) => {
                             let sequence = request.sequence();
-                            tokio::time::timeout(
-                                inner.max_playback_queue_duration,
-                                write_playback_frame(&mut writer, session_id, request),
-                            )
-                            .await
+                            // A socket whose peer is gone never drains, so a write must not
+                            // hold up the connection that replaces this one.
+                            tokio::select! {
+                                biased;
+                                _ = replaced.cancelled() => break Err(replaced_connection()),
+                                written = tokio::time::timeout(
+                                    inner.max_playback_queue_duration,
+                                    write_playback_frame(&mut writer, session_id, request),
+                                ) => written,
+                            }
                             .map_err(|_| AdapterError::new("media playback frame write timed out"))??;
                             inner.hub.mark_playback_written(session_id, connection.connection_id, sequence).await?;
                         }
                         NetworkBridgeRequest::Flush(request) => {
-                            tokio::time::timeout(
-                                inner.max_playback_queue_duration,
-                                write_flush_request(&mut writer, session_id, request.generation_id()),
-                            )
-                            .await
+                            tokio::select! {
+                                biased;
+                                _ = replaced.cancelled() => break Err(replaced_connection()),
+                                written = tokio::time::timeout(
+                                    inner.max_playback_queue_duration,
+                                    write_flush_request(&mut writer, session_id, request.generation_id()),
+                                ) => written,
+                            }
                             .map_err(|_| AdapterError::new("media flush request write timed out"))??;
                         }
                     }
@@ -1312,6 +1328,7 @@ impl MediaServerInner {
             context,
         )
         .await
+        .map(|(connection, _)| connection)
     }
 
     async fn authenticate_observed(
@@ -1321,8 +1338,45 @@ impl MediaServerInner {
         bridge_session_id: Option<&str>,
         version: MediaVersion,
         #[cfg(feature = "media-admission-evidence")] evidence_context: Option<EvidenceContext>,
-    ) -> Result<MediaConnection, AdapterError> {
+    ) -> Result<(MediaConnection, CancellationToken), AdapterError> {
         let mut sessions = self.sessions.lock().await;
+        // A bridge that lost its network leaves its old socket open without FIN or RST, so its
+        // next fully authenticated connection takes over once the old one has settled.
+        let active = sessions.get(&session_id.get()).and_then(|session| {
+            let bridge = session
+                .timed
+                .as_ref()
+                .map(|state| state.bridge_session_id.as_str());
+            (credential == session.credential
+                && session.version == version
+                && bridge == bridge_session_id
+                && Instant::now() <= session.expires_at
+                && !session.capture_finished)
+                .then_some(session)
+                .and_then(|session| {
+                    Some((
+                        session.active_connection_id?,
+                        session.reservation_epoch,
+                        session.replaced.clone(),
+                    ))
+                })
+        });
+        if let Some((connection_id, reservation_epoch, replaced)) = active {
+            drop(sessions);
+            replaced.cancel();
+            let _ = tokio::time::timeout(
+                MEDIA_HANDSHAKE_TIMEOUT,
+                self.released(
+                    session_id,
+                    MediaConnection {
+                        reservation_epoch,
+                        connection_id,
+                    },
+                ),
+            )
+            .await;
+            sessions = self.sessions.lock().await;
+        }
         let Some(session) = sessions.get_mut(&session_id.get()) else {
             #[cfg(feature = "media-admission-evidence")]
             if let (Some(journal), Some(context)) = (&self.evidence, evidence_context) {
@@ -1391,6 +1445,7 @@ impl MediaServerInner {
         })?;
         session.active = true;
         session.active_connection_id = Some(connection_id);
+        session.replaced = CancellationToken::new();
         #[cfg(feature = "media-admission-evidence")]
         if let (Some(journal), Some(context)) = (&self.evidence, evidence_context) {
             journal.record(EvidenceRecord::Admission {
@@ -1404,10 +1459,35 @@ impl MediaServerInner {
                 credential_overdue_ms: None,
             });
         }
-        Ok(MediaConnection {
-            reservation_epoch: session.reservation_epoch,
-            connection_id,
-        })
+        Ok((
+            MediaConnection {
+                reservation_epoch: session.reservation_epoch,
+                connection_id,
+            },
+            session.replaced.clone(),
+        ))
+    }
+
+    /// Resolves once `connection` no longer holds its session's admission.
+    async fn released(&self, session_id: SessionId, connection: MediaConnection) {
+        loop {
+            let changed = self.lease_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self
+                .sessions
+                .lock()
+                .await
+                .get(&session_id.get())
+                .is_none_or(|session| {
+                    session.reservation_epoch != connection.reservation_epoch
+                        || session.active_connection_id != Some(connection.connection_id)
+                })
+            {
+                return;
+            }
+            changed.await;
+        }
     }
 
     async fn validate_capture_metadata(
@@ -2908,16 +2988,19 @@ mod timing_domain_tests {
                 Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
             ));
             assert!(
-                server
-                    .inner
-                    .authenticate(
-                        id,
-                        lease.credential(),
-                        Some("bridge-independent"),
-                        MediaVersion::Timed
+                !matches!(
+                    tokio::time::timeout(
+                        Duration::from_millis(50),
+                        server.inner.authenticate(
+                            id,
+                            lease.credential(),
+                            Some("bridge-independent"),
+                            MediaVersion::Timed
+                        )
                     )
-                    .await
-                    .is_err(),
+                    .await,
+                    Ok(Ok(_))
+                ),
                 "new epoch could overtake pending old gap"
             );
             let mut replacement = None;
@@ -4368,7 +4451,9 @@ max_outbound_queue_ms = 3000
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let path = temp.path().canonicalize().unwrap().join("journal.jsonl");
-        let server = media_evidence_server(&path, Duration::from_millis(20));
+        // Longer than the wait for an active connection to give way, so that refusal is active only.
+        let lifetime = MEDIA_HANDSHAKE_TIMEOUT + Duration::from_millis(500);
+        let server = media_evidence_server(&path, lifetime);
         let id = SessionId::new(41);
         let lease = server
             .reserve_drainable_timed(id, "private-bridge".into())
@@ -4394,7 +4479,7 @@ max_outbound_queue_ms = 3000
             )
             .await
             .is_err());
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::time::sleep(Duration::from_millis(550)).await;
         assert!(server
             .inner
             .authenticate(
@@ -4585,7 +4670,7 @@ max_outbound_queue_ms = 3000
     #[tokio::test]
     async fn media_evidence_pending_real_fanout_retains_fence_and_stale_cleanup_cannot_release() {
         let cleanup = CancellationToken::new();
-        let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let result = tokio::time::timeout(Duration::from_secs(15), async {
             use conversation_model_adapters::{NetworkVoiceIoFactory, VoiceIoFactory};
             for action in ["drain", "cancel", "replace"] {
                 let temp = tempfile::tempdir().unwrap();

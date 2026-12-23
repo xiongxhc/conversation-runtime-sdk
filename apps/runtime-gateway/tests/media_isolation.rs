@@ -298,8 +298,8 @@ async fn send_timed_authentication(
 }
 
 #[tokio::test]
-async fn timed_authentication_reconnect_requires_fresh_confirmation_and_rejects_active_expired_or_revoked(
-) {
+async fn timed_authentication_reconnect_requires_fresh_confirmation_and_rejects_expired_or_revoked()
+{
     let server = MediaServer::bind(
         MediaServerConfig::loopback()
             .with_capture_format(Some("pcm_s16le/24000/1/20ms".into()))
@@ -315,20 +315,14 @@ async fn timed_authentication_reconnect_requires_fresh_confirmation_and_rejects_
     let mut first = TcpStream::connect(lease.endpoint()).await.unwrap();
     send_timed_authentication(&mut first, &lease).await;
     read_timed_confirmation(&mut first, id, "bridge-independent").await;
-    let mut duplicate = TcpStream::connect(lease.endpoint()).await.unwrap();
-    send_timed_authentication(&mut duplicate, &lease).await;
-    assert!(timeout(RECEIVE_TIMEOUT, duplicate.read_u8())
-        .await
-        .unwrap()
-        .is_err());
-    first.shutdown().await.unwrap();
+    // The first bridge stays open and silent, as after a network loss without FIN or RST.
+    let mut replacement = TcpStream::connect(lease.endpoint()).await.unwrap();
+    send_timed_authentication(&mut replacement, &lease).await;
+    read_timed_confirmation(&mut replacement, id, "bridge-independent").await;
     assert!(timeout(RECEIVE_TIMEOUT, first.read_u8())
         .await
         .unwrap()
         .is_err());
-    let mut replacement = TcpStream::connect(lease.endpoint()).await.unwrap();
-    send_timed_authentication(&mut replacement, &lease).await;
-    read_timed_confirmation(&mut replacement, id, "bridge-independent").await;
     server.revoke(id).await;
     let mut revoked = TcpStream::connect(lease.endpoint()).await.unwrap();
     send_timed_authentication(&mut revoked, &lease).await;
@@ -963,22 +957,9 @@ async fn credentials_and_sequence_authority_stay_bound_to_their_one_session_acro
         b"one!",
         5,
     );
-    // A second connection is rejected while the valid credential is active.
-    let mut concurrent = authenticated_bridge(&first).await;
-    send_capture(
-        &mut concurrent,
-        first.session_id(),
-        6,
-        1_001,
-        format,
-        b"two!",
-    )
-    .await;
-    assert!(timeout(Duration::from_millis(50), first_recording.recv())
-        .await
-        .is_err());
-
-    drop(bridge);
+    // A second connection with the valid credential replaces the first, which is still open,
+    // and keeps the session's sequence authority.
+    let mut reconnected = authenticated_bridge(&first).await;
     assert_discontinuity(
         timeout(RECEIVE_TIMEOUT, first_recording.recv())
             .await
@@ -987,7 +968,10 @@ async fn credentials_and_sequence_authority_stay_bound_to_their_one_session_acro
             .unwrap(),
         1_000,
     );
-    let mut reconnected = authenticated_bridge(&first).await;
+    assert!(matches!(
+        timeout(RECEIVE_TIMEOUT, bridge.read_u8()).await,
+        Ok(Err(_))
+    ));
     send_capture(
         &mut reconnected,
         first.session_id(),

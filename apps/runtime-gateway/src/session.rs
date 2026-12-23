@@ -8298,6 +8298,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_command_half_written_while_a_pause_completes_is_still_read() {
+        let (_input, input_receiver) = mpsc::channel(8);
+        let language = Arc::new(MockGenerationLanguageModel::new(Vec::<String>::new()));
+        let capture = GatedVoiceCaptureControl::new();
+        let session = session_with_interactive_voice_and_capture(
+            input_receiver,
+            language,
+            no_speech_frames(),
+            capture.clone(),
+        );
+        let mut gateway = InMemoryGateway::start(session).await;
+        gateway
+            .write(r#"{"protocol_version":1,"type":"start_voice_session","request_id":"voice-1"}"#)
+            .await;
+        gateway
+            .read_until(|message| message.contains(r#""type":"voice_session_started""#))
+            .await;
+        gateway
+            .write(r#"{"protocol_version":1,"type":"pause_voice_capture","request_id":"pause-1"}"#)
+            .await;
+        timeout(TEST_TIMEOUT, capture.pause_started.wait())
+            .await
+            .expect("pause was never invoked on the capture control");
+
+        let payload = r#"{"protocol_version":1,"type":"status","request_id":"split"}"#;
+        gateway
+            .input
+            .write_all(&(payload.len() as u32).to_be_bytes())
+            .await
+            .unwrap();
+        gateway
+            .input
+            .write_all(&payload.as_bytes()[..5])
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        capture.pause_release.set();
+        gateway
+            .read_until(|message| message.contains(r#""request_id":"pause-1""#))
+            .await;
+        gateway
+            .input
+            .write_all(&payload.as_bytes()[5..])
+            .await
+            .unwrap();
+        gateway
+            .read_until(|message| {
+                message_type(message) == "status" && message.contains(r#""request_id":"split""#)
+            })
+            .await;
+        gateway.close().await;
+    }
+
+    #[tokio::test]
     async fn client_eof_cancels_a_pending_capture_control() {
         let (_input, input_receiver) = mpsc::channel(8);
         let language = Arc::new(MockGenerationLanguageModel::new(Vec::<String>::new()));

@@ -33,8 +33,13 @@ impl std::error::Error for FrameError {
     }
 }
 
+/// Reads one frame at a time. A dropped `read_frame` keeps the bytes it already took, so a
+/// frame may be read across several competing `select!` branches.
 pub struct FrameReader<R> {
     reader: R,
+    header: [u8; 4],
+    payload: Option<Vec<u8>>,
+    offset: usize,
 }
 
 impl<R> FrameReader<R>
@@ -42,22 +47,30 @@ where
     R: AsyncRead + Unpin,
 {
     pub fn new(reader: R) -> Self {
-        Self { reader }
+        Self {
+            reader,
+            header: [0; 4],
+            payload: None,
+            offset: 0,
+        }
     }
 
     pub async fn read_frame(&mut self) -> Result<Option<Vec<u8>>, FrameError> {
-        let mut header = [0_u8; 4];
-        if !read_complete(&mut self.reader, &mut header).await? {
-            return Ok(None);
+        if self.payload.is_none() {
+            if !read_complete(&mut self.reader, &mut self.header, &mut self.offset).await? {
+                return Ok(None);
+            }
+            let length = u32::from_be_bytes(self.header) as usize;
+            validate_length(length)?;
+            self.payload = Some(vec![0; length]);
+            self.offset = 0;
         }
-        let length = u32::from_be_bytes(header) as usize;
-        validate_length(length)?;
-
-        let mut payload = vec![0_u8; length];
-        if !read_complete(&mut self.reader, &mut payload).await? {
+        let payload = self.payload.as_mut().expect("the header was read");
+        if !read_complete(&mut self.reader, payload, &mut self.offset).await? {
             return Err(FrameError::Truncated);
         }
-        Ok(Some(payload))
+        self.offset = 0;
+        Ok(self.payload.take())
     }
 }
 
@@ -100,24 +113,27 @@ where
     }
 }
 
-async fn read_complete<R>(reader: &mut R, bytes: &mut [u8]) -> Result<bool, FrameError>
+async fn read_complete<R>(
+    reader: &mut R,
+    bytes: &mut [u8],
+    offset: &mut usize,
+) -> Result<bool, FrameError>
 where
     R: AsyncRead + Unpin,
 {
-    let mut offset = 0;
-    while offset < bytes.len() {
+    while *offset < bytes.len() {
         let count = reader
-            .read(&mut bytes[offset..])
+            .read(&mut bytes[*offset..])
             .await
             .map_err(FrameError::Io)?;
         if count == 0 {
-            return if offset == 0 {
+            return if *offset == 0 {
                 Ok(false)
             } else {
                 Err(FrameError::Truncated)
             };
         }
-        offset += count;
+        *offset += count;
     }
     Ok(true)
 }

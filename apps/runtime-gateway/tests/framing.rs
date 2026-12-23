@@ -24,6 +24,27 @@ async fn reads_fragmented_headers_and_payloads() {
 }
 
 #[tokio::test]
+async fn a_partly_read_frame_survives_a_competing_branch() {
+    // The first write ends inside the header, then inside the payload.
+    for split in [2, 6] {
+        let (reader, mut peer) = tokio::io::duplex(32);
+        let mut reader = FrameReader::new(reader);
+        let bytes = [0, 0, 0, 3, b'a', b'b', b'c', 0, 0, 0, 1, b'd'];
+        peer.write_all(&bytes[..split]).await.unwrap();
+        tokio::select! {
+            biased;
+            _ = reader.read_frame() => panic!("the frame is incomplete"),
+            () = std::future::ready(()) => {}
+        }
+        peer.write_all(&bytes[split..]).await.unwrap();
+        drop(peer);
+
+        assert_eq!(reader.read_frame().await.unwrap(), Some(b"abc".to_vec()));
+        assert_eq!(reader.read_frame().await.unwrap(), Some(b"d".to_vec()));
+    }
+}
+
+#[tokio::test]
 async fn reads_coalesced_frames() {
     let (reader, mut peer) = tokio::io::duplex(32);
     peer.write_all(&[0, 0, 0, 1, b'a', 0, 0, 0, 2, b'b', b'c'])

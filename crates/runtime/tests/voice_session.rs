@@ -19,11 +19,11 @@ use conversation_model_adapters::{
     VoiceIoSession,
 };
 use conversation_protocol::{
-    ComponentDescriptor, ComponentKind, ExecutionLocation, GenerationId, MemoryConfidence,
-    MemoryDraft, MemoryKind, MemoryProvenance, MemoryProvenanceKind, MemoryRetention,
-    PersonaProfile, PlaybackState, PrivacyMode, RecoveryDisposition, ResponseControls,
-    RuntimeEvent, RuntimeStage, SessionId, TurnId, UnixTimestampMillis, UtteranceId, VoiceActivity,
-    VoiceSessionEvent, VoiceSessionPolicy, VoiceTimingMilestone,
+    ClientVoiceSessionEvent, ComponentDescriptor, ComponentKind, ExecutionLocation, GenerationId,
+    MemoryConfidence, MemoryDraft, MemoryKind, MemoryProvenance, MemoryProvenanceKind,
+    MemoryRetention, PersonaProfile, PlaybackState, PrivacyMode, RecoveryDisposition,
+    ResponseControls, RuntimeEvent, RuntimeStage, SessionId, TurnId, UnixTimestampMillis,
+    UtteranceId, VoiceActivity, VoiceSessionEvent, VoiceSessionPolicy, VoiceTimingMilestone,
 };
 use conversation_runtime::{
     ConversationContext, ConversationQualityController, RecordingSettings, SessionRecorder,
@@ -297,6 +297,35 @@ async fn finalizes_each_utterance_from_the_silence_timer_with_increasing_identit
         GenerationId::new(2)
     );
 
+    harness.shutdown(&mut events).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_reply_fails_its_turn_with_events_the_wire_accepts() {
+    let harness = VoiceSessionHarness::with_context_for_turn(
+        conversation_context(),
+        Arc::new(MockGenerationLanguageModel::new(Vec::<String>::new())),
+        TurnId::new(1),
+    );
+    let mut events = harness.start().await;
+    assert_session_started(events.recv().await);
+
+    harness.engine_final(1, "anyone there").await;
+    harness.speech_ended(0).await;
+    tokio::time::advance(Duration::from_millis(600)).await;
+    let observed = drain_until_turn_terminal(&mut events).await;
+
+    for event in &observed {
+        ClientVoiceSessionEvent::try_from(event.clone())
+            .unwrap_or_else(|error| panic!("the wire refused {event:?}: {error}"));
+    }
+    assert!(matches!(
+        observed.last(),
+        Some(VoiceSessionEvent::Turn {
+            event: RuntimeEvent::TurnFailed { error, .. },
+            ..
+        }) if error.stage() == RuntimeStage::LanguageModel
+    ));
     harness.shutdown(&mut events).await;
 }
 
@@ -1675,8 +1704,8 @@ impl VoiceSessionHarness {
         let (input, input_receiver) = mpsc::channel(32);
         let output = Arc::new(MockContinuousAudioOutput::new());
         let factory = Arc::new(TestVoiceIoFactory::new(input_receiver, output));
-        let language = Arc::new(MockGenerationLanguageModel::new(Vec::<String>::new()));
-        let speech = Arc::new(MockStreamingSpeechSynthesizer::new([]));
+        let language = Arc::new(MockGenerationLanguageModel::new(["Fixture response."]));
+        let speech = Arc::new(PerTurnSpeech);
         let runtime = VoiceSessionRuntime::new(
             conversation_context(),
             VoiceSessionAdapters::new(factory.clone(), language.clone(), speech),

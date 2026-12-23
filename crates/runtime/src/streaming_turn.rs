@@ -333,21 +333,17 @@ impl StreamingTurnRuntime {
             let context_result = match &terminal_event {
                 RuntimeEvent::TurnCompleted { .. } => {
                     let speaker = speaker.lock().expect("speaker tag lock poisoned").take();
-                    if generated_text.trim().is_empty() {
-                        context.discard_turn(identity, false).await
-                    } else {
-                        let labelled = match speaker {
-                            Some(speaker) => context.label_turn(identity, speaker).await,
-                            None => Ok(()),
-                        };
-                        match labelled {
-                            Ok(()) => {
-                                context
-                                    .complete_turn(identity, generated_text.clone())
-                                    .await
-                            }
-                            Err(error) => Err(error),
+                    let labelled = match speaker {
+                        Some(speaker) => context.label_turn(identity, speaker).await,
+                        None => Ok(()),
+                    };
+                    match labelled {
+                        Ok(()) => {
+                            context
+                                .complete_turn(identity, generated_text.clone())
+                                .await
                         }
+                        Err(error) => Err(error),
                     }
                 }
                 RuntimeEvent::TurnCancelled { .. } => context.discard_turn(identity, true).await,
@@ -916,6 +912,27 @@ async fn run_streaming_turn(
             }
             None => break,
         }
+    }
+
+    if generated_text
+        .lock()
+        .expect("generated text lock poisoned")
+        .trim()
+        .is_empty()
+    {
+        stop_streaming_pipeline(
+            &mut utterance_sender,
+            &language_cancellation,
+            &work_cancellation,
+            &mut deltas,
+            &mut speech_worker,
+        )
+        .await;
+        return adapter_failure(
+            turn_id,
+            RuntimeStage::LanguageModel,
+            AdapterError::new("generation language response is empty"),
+        );
     }
 
     if let Some(utterance) = assembler.finish() {

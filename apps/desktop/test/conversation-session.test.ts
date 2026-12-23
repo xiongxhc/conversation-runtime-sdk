@@ -558,6 +558,13 @@ describe("ConversationSession", () => {
     await expect(session.send("typed question")).resolves.toBe(2n);
   });
 
+  it("stays usable after refusing an oversized message", async () => {
+    const session = await ConversationSession.connect(connectedTransport());
+
+    await expect(session.send("x".repeat(16_385))).rejects.toThrow("16 KiB");
+    await expect(session.send("hello")).resolves.toBe(1n);
+  });
+
   it("rejects voice start while a typed turn is active", async () => {
     const transport = connectedVoiceTransport();
     const session = await ConversationSession.connect(transport);

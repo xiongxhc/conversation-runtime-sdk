@@ -2350,6 +2350,27 @@ describe("desktop app", () => {
     expect(session.close).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["x".repeat(16_385), "This message is too long to send. Shorten it and try again."],
+    ["short", "The message was not sent. Try again."],
+  ])("keeps an unsent message and says why", async (text, notice) => {
+    const session = new FakeSession(localState());
+    session.send.mockRejectedValueOnce(new Error("refused"));
+    render(<App connectSession={vi.fn(async () => session)} storage={memoryStorage()} />);
+    connectWithAbsolutePaths();
+    const composer = await screen.findByLabelText<HTMLTextAreaElement>("Message");
+    await waitFor(() => expect(screen.queryByText(/Wait for Session recovery/)).toBeNull());
+    fireEvent.change(composer, { target: { value: text } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByText(notice)).toBeTruthy();
+    expect(composer.value).toBe(text);
+    expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", false);
+
+    fireEvent.change(composer, { target: { value: "shorter" } });
+    expect(screen.queryByText(notice)).toBeNull();
+  });
+
   it("catches Close rejection and allows an explicit return to setup", async () => {
     const session = new FakeSession(localState());
     session.close.mockRejectedValueOnce(new Error("native close detail"));

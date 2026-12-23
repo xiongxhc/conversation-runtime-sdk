@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CommandRejectedError } from "@conversation/runtime/browser";
+import { CommandRejectedError, MAX_CONVERSATION_MESSAGE_BYTES } from "@conversation/runtime/browser";
 
 import type { DesktopSession } from "../App.js";
 import type {
@@ -77,6 +77,7 @@ export function Workspace({
 }: WorkspaceProps) {
   const [sessionState, setSessionState] = useState<ConversationSessionState>(session.state);
   const [message, setMessage] = useState("");
+  const [sendNotice, setSendNotice] = useState<string>();
   const [preferences, setPreferences] = useState(initialPreferences);
   const preferencesRef = useRef(initialPreferences);
   const personaApplicationGeneration = useRef(0);
@@ -743,8 +744,20 @@ export function Workspace({
         turnCount: sessionState.turns.length,
       };
     }
-    void Promise.resolve(session.send(transcript)).catch(() => undefined);
+    setSendNotice(undefined);
+    void Promise.resolve(session.send(transcript)).catch(() => {
+      typedResume.current = undefined;
+      setMessage((current) => current === "" ? message : current);
+      setSendNotice(utf8Bytes(transcript) > MAX_CONVERSATION_MESSAGE_BYTES
+        ? "This message is too long to send. Shorten it and try again."
+        : "The message was not sent. Try again.");
+    });
     setMessage("");
+  };
+
+  const changeMessage = (value: string) => {
+    setSendNotice(undefined);
+    setMessage(value);
   };
 
   const focusComposer = () => {
@@ -1101,8 +1114,9 @@ export function Workspace({
                 && sessionState.voice.capture === "paused"
                 && pausedForComposerSession.current === sessionState.voice.sessionId,
             }}
+            notices={{ status: sendNotice }}
             onComposerBlur={blurComposer}
-            onComposerChange={setMessage}
+            onComposerChange={changeMessage}
             onComposerFocus={focusComposer}
             onSend={submit}
             onStop={() => void stop()}
@@ -1120,8 +1134,9 @@ export function Workspace({
                 && sessionState.voice.capture === "paused"
                 && pausedForComposerSession.current === sessionState.voice.sessionId,
             }}
+            notices={{ status: sendNotice }}
             onComposerBlur={blurComposer}
-            onComposerChange={setMessage}
+            onComposerChange={changeMessage}
             onComposerFocus={focusComposer}
             onSend={submit}
             onStop={() => void stop()}

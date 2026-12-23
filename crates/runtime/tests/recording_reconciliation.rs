@@ -14,7 +14,7 @@ use conversation_model_adapters::{
 use conversation_protocol::{GenerationId, SessionId, TurnId, UtteranceId};
 use conversation_runtime::{
     read_session_recording, reconcile_recording, RecordedChunk, RecordingSettings,
-    RecordingSummary, SessionRecorder, MAX_RECONCILIATION_WINDOW_BYTES,
+    RecordingSinkFault, RecordingSummary, SessionRecorder, MAX_RECONCILIATION_WINDOW_BYTES,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -403,6 +403,40 @@ async fn a_torn_recording_is_reconciled_and_says_it_was_torn() {
         !double.windows().is_empty(),
         "the whole chunks still decode"
     );
+}
+
+#[tokio::test]
+async fn a_recording_that_ends_between_chunks_without_closing_says_it_was_cut_short() {
+    let key_env = "CONVERSATION_TEST_RECONCILE_CUT_KEY";
+    let directory = tempfile::tempdir().unwrap();
+    std::env::set_var(key_env, FAKE_KEY);
+    let settings = RecordingSettings::new(directory.path(), key_env).unwrap();
+    // One chunk is two writes, so the second frame fails before any of it is written.
+    let faulty = settings
+        .clone()
+        .with_test_sink_fault(RecordingSinkFault::WriteAfterSuccessful(2));
+    let mut recorder = SessionRecorder::start(&faulty, GATEWAY_SESSION).unwrap();
+    recorder.record_frame(&frame(0, ONE_SECOND_BYTES)).unwrap();
+    assert!(recorder.record_frame(&frame(1, ONE_SECOND_BYTES)).is_err());
+    recorder.mark_incomplete();
+    let summary = recorder.finalize().unwrap();
+
+    let double = Double::succeed();
+    let result = reconcile(&settings, &summary.recording_handle, double.clone())
+        .await
+        .unwrap();
+    assert_eq!(double.windows(), [(0, ONE_SECOND_BYTES)]);
+    assert!(result
+        .warnings()
+        .contains(&DiarizationWarning::RecordingTruncated));
+
+    let (whole, _) = record(&settings, 1);
+    let result = reconcile(&settings, &whole.recording_handle, Double::succeed())
+        .await
+        .unwrap();
+    assert!(!result
+        .warnings()
+        .contains(&DiarizationWarning::RecordingTruncated));
 }
 
 #[tokio::test]

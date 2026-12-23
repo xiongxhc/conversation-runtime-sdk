@@ -351,6 +351,7 @@ impl GatewaySession {
             store,
             language,
             settings,
+            self.runtime.context().speaker_identity_enabled(),
             clock,
             Arc::new(move |extracted| {
                 let _ = counts.send(extracted);

@@ -87,6 +87,8 @@ pub struct MemoryExtractor {
     language: Arc<dyn GenerationLanguageModel>,
     clock: Arc<dyn MemoryClock>,
     settings: MemoryExtractionSettings,
+    /// Whether retrieval looks at one person's memories. Without identity it looks at everyone's.
+    speaker_identity: bool,
     on_extracted: MemoryExtractionSink,
     extracting: AtomicBool,
     cancellation: CancellationToken,
@@ -97,6 +99,7 @@ impl MemoryExtractor {
         store: Arc<dyn MemoryStore>,
         language: Arc<dyn GenerationLanguageModel>,
         settings: MemoryExtractionSettings,
+        speaker_identity: bool,
         clock: Arc<dyn MemoryClock>,
         on_extracted: MemoryExtractionSink,
     ) -> Self {
@@ -105,6 +108,7 @@ impl MemoryExtractor {
             language,
             clock,
             settings,
+            speaker_identity,
             on_extracted,
             extracting: AtomicBool::new(false),
             cancellation: CancellationToken::new(),
@@ -186,8 +190,17 @@ impl MemoryExtractor {
 
         let store = Arc::clone(&self.store);
         let settings = self.settings;
+        let scanned = self.speaker_identity.then_some(subject);
         let written = tokio::task::spawn_blocking(move || {
-            write_items(store.as_ref(), items, turn_id, subject, now, settings)
+            write_items(
+                store.as_ref(),
+                items,
+                turn_id,
+                subject,
+                scanned,
+                now,
+                settings,
+            )
         })
         .await;
         let Ok(Some(counts)) = written else {
@@ -336,8 +349,8 @@ fn parse_item(value: &serde_json::Value) -> Option<ExtractedItem> {
 }
 
 /// Writes the extracted items, skipping any whose content the subject's memories already
-/// hold, and stopping once the subject holds as many records as retrieval scans: past that
-/// every turn would fail. Candidates count, since approving one makes it retrievable.
+/// hold, and stopping once there are as many records as retrieval scans: past that every turn
+/// would fail. `scanned` is whose records retrieval looks at, everyone's when `None`. Candidates count, since approving one makes it retrievable.
 /// Returns `None` when the existing memories could not be read — writing without that list
 /// would duplicate records rather than deduplicate them.
 fn write_items(
@@ -345,11 +358,12 @@ fn write_items(
     items: Vec<ExtractedItem>,
     turn_id: TurnId,
     subject: PersonId,
+    scanned: Option<PersonId>,
     now: UnixTimestampMillis,
     settings: MemoryExtractionSettings,
 ) -> Option<MemoryExtractedCounts> {
     let mut existing = existing_contents(store, subject, now)?;
-    let room = MAX_MEMORY_SCAN_RECORDS.saturating_sub(store.unexpired_count(subject, now).ok()?);
+    let room = MAX_MEMORY_SCAN_RECORDS.saturating_sub(store.unexpired_count(scanned, now).ok()?);
     let maximum = settings.maximum_memories_per_turn.min(room);
     let mut counts = MemoryExtractedCounts::default();
     for item in items {
@@ -602,7 +616,7 @@ mod tests {
         let (extractor, mut counts) = extractor_for(&store, Arc::new(model), settings(3, 90));
         let owner_records = || {
             store
-                .unexpired_count(PersonId::OWNER, timestamp(NOW))
+                .unexpired_count(Some(PersonId::OWNER), timestamp(NOW))
                 .unwrap()
         };
 
@@ -629,6 +643,39 @@ mod tests {
         // Another person's records are counted on their own.
         extractor.observe_exchange(TurnId::new(4), jack, "facts", "noted");
         assert_eq!(next_counts(&mut counts).await.created, 2);
+    }
+
+    #[tokio::test]
+    async fn without_speaker_identity_everyones_records_count_toward_the_scan() {
+        let (_temporary, store) = initialized_store();
+        let jack = create_jack(&store);
+        for index in 2..MAX_MEMORY_SCAN_RECORDS {
+            create_semantic(&store, &format!("fact {index}"));
+        }
+        let model = MockGenerationLanguageModel::new([
+            r#"[{"kind":"semantic","content":"about jack","explicit":false,"confidence":700}]"#,
+        ]);
+        let (identified, mut counts) = extractor_for(&store, Arc::new(model), settings(3, 90));
+        identified.observe_exchange(TurnId::new(1), jack, "facts", "noted");
+        assert_eq!(next_counts(&mut counts).await.created, 1);
+
+        let model = MockGenerationLanguageModel::new([concat!(
+            r#"[{"kind":"semantic","content":"the last fact","explicit":false,"confidence":700},"#,
+            r#"{"kind":"semantic","content":"one too many","explicit":false,"confidence":700}]"#
+        )]);
+        let (extractor, mut counts) =
+            extractor_with(&store, Arc::new(model), settings(3, 90), false);
+        extractor.observe_exchange(TurnId::new(2), PersonId::OWNER, "facts", "noted");
+        assert_eq!(next_counts(&mut counts).await.created, 1);
+
+        let request =
+            MemoryRetrievalRequest::new(TurnId::new(3), "the last fact", timestamp(NOW), 4, 4_096)
+                .unwrap();
+        assert!(!store
+            .retrieve(request, &NeverCancelled)
+            .unwrap()
+            .items()
+            .is_empty());
     }
 
     #[tokio::test]
@@ -796,11 +843,24 @@ mod tests {
         Arc<MemoryExtractor>,
         mpsc::UnboundedReceiver<MemoryExtractedCounts>,
     ) {
+        extractor_with(store, language, settings, true)
+    }
+
+    fn extractor_with(
+        store: &SqliteMemoryStore,
+        language: Arc<dyn GenerationLanguageModel>,
+        settings: MemoryExtractionSettings,
+        speaker_identity: bool,
+    ) -> (
+        Arc<MemoryExtractor>,
+        mpsc::UnboundedReceiver<MemoryExtractedCounts>,
+    ) {
         let (sender, receiver) = mpsc::unbounded_channel();
         let extractor = Arc::new(MemoryExtractor::new(
             Arc::new(store.clone()),
             language,
             settings,
+            speaker_identity,
             Arc::new(FixedClock(timestamp(NOW))),
             Arc::new(move |counts| {
                 let _ = sender.send(counts);

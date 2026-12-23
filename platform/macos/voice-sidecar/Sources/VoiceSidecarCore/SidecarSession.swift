@@ -218,6 +218,7 @@ public actor SidecarSession {
     private var playbackBuffer = PlaybackBuffer()
     private var bargeInGate: BargeInGate?
     private var voiceActivityActive = false
+    private var lastVoiceActivityMilliseconds: UInt64 = 0
     private var deferredMedia: [ChildFrame] = []
     private var stablePhaseWaiters: [CheckedContinuation<Void, Never>] = []
     /// The version of the session's `StartSession`; every frame sent and
@@ -426,7 +427,10 @@ public actor SidecarSession {
         }
         recognitionState = .stopped
         await recognitionService.stop()
-        dropTurnForRecognitionRestart()
+        guard phase == .capturing else {
+            return
+        }
+        try await dropTurnForRecognitionRestart(sessionID: configuration.sessionID)
         guard phase == .capturing else {
             return
         }
@@ -659,8 +663,9 @@ public actor SidecarSession {
             )
         )
         switch activity {
-        case .speechStarted, .speechContinued:
+        case .speechStarted(let atMilliseconds), .speechContinued(let atMilliseconds):
             voiceActivityActive = true
+            lastVoiceActivityMilliseconds = atMilliseconds
         case .speechEnded:
             voiceActivityActive = false
         case .captureDiscontinuity:
@@ -806,7 +811,7 @@ public actor SidecarSession {
             phase = .pausing
             recognitionState = .stopped
             await recognitionService.stop()
-            dropTurnForRecognitionRestart()
+            try await dropTurnForRecognitionRestart(sessionID: configuration.sessionID)
             try await audioService.pauseCapture()
             try await send(
                 ChildFrame(
@@ -956,9 +961,18 @@ public actor SidecarSession {
         }
     }
 
-    /// Stopping recognition discards the turn in progress.
-    private func dropTurnForRecognitionRestart() {
+    /// Stopping recognition discards the turn in progress. The recognizer
+    /// that would have ended open speech is gone, so the session ends it at
+    /// the last activity it sent. Call once recognition has stopped, when no
+    /// activity of it can still be on its way.
+    private func dropTurnForRecognitionRestart(sessionID: UInt64) async throws {
         turn = VoiceTurn()
+        if voiceActivityActive {
+            try await sendVoiceActivity(
+                .speechEnded(atMilliseconds: lastVoiceActivityMilliseconds),
+                sessionID: sessionID
+            )
+        }
     }
 
     /// Every frame the session sends leaves through here, in the session's

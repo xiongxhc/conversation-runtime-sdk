@@ -2316,3 +2316,89 @@ func aFrameTakenAsCapturePausesIsStillAccepted() async throws {
 
     #expect(await events.frames.last == accepted(frame))
 }
+
+// MARK: - Speech left open by a recognition stop
+
+private func activity(_ activity: VoiceActivity) -> ChildFrame {
+    ChildFrame(control: .voiceActivity(sessionID: 7, activity: activity))
+}
+
+private let recognitionFailed = SidecarServiceFailure(
+    stage: .speechRecognizer,
+    code: .recognitionFailed
+)
+
+@Test
+func pausingDuringSpeechEndsItBeforeTheAcknowledgement() async throws {
+    let (session, events) = try await capturingSession(version: 1)
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: 300)
+    )
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechContinued(atMilliseconds: 400)
+    )
+
+    try await session.handleControl(
+        ChildFrame(control: .pauseCapture(sessionID: 7, operationID: 2))
+    )
+    #expect(
+        await events.frames.suffix(2)
+            == [
+                activity(.speechEnded(atMilliseconds: 400)),
+                ChildFrame(control: .capturePaused(sessionID: 7, operationID: 2)),
+            ]
+    )
+
+    try await session.handleControl(
+        ChildFrame(control: .resumeCapture(sessionID: 7, operationID: 3))
+    )
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: 200)
+    )
+    #expect(
+        await events.frames.last == activity(.speechStarted(atMilliseconds: 200))
+    )
+}
+
+@Test
+func pausingOutsideSpeechReportsNoSpeechEnd() async throws {
+    let (session, events) = try await capturingSession(version: 1)
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: 300)
+    )
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechEnded(atMilliseconds: 900)
+    )
+    let before = await events.frames.count
+
+    try await session.handleControl(
+        ChildFrame(control: .pauseCapture(sessionID: 7, operationID: 2))
+    )
+    #expect(await events.frames.count == before + 1)
+}
+
+@Test
+func aRecognitionRestartDuringSpeechEndsItBeforeTheFailure() async throws {
+    let (session, events) = try await capturingSession(version: 1)
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: 300)
+    )
+
+    try await session.recoverFromRecognitionFailure(
+        recognitionFailed,
+        fallbackSessionID: 7
+    )
+    #expect(
+        await events.frames.suffix(2)
+            == [
+                activity(.speechEnded(atMilliseconds: 300)),
+                ChildFrame(
+                    control: .failure(
+                        sessionID: 7,
+                        stage: .speechRecognizer,
+                        code: .recognitionFailed
+                    )
+                ),
+            ]
+    )
+}

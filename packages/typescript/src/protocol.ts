@@ -1157,6 +1157,11 @@ export function validateClientCommand(
     && (command.profile !== undefined || command.responseMode !== undefined)) {
     throw new ProtocolError("voice session options require protocol version 3");
   }
+  if (command.type === "start_voice_session"
+    && ((command.profile !== undefined && !["online", "offline"].includes(command.profile))
+      || (command.responseMode !== undefined && !["automatic", "external_gate"].includes(command.responseMode)))) {
+    throw new ProtocolError("invalid voice session options");
+  }
   if (command.type === "authorize_voice_response") {
     if (version < RUNTIME_PROFILE_PROTOCOL_VERSION) throw new ProtocolError("voice response authorization requires protocol version 3");
     if (command.sessionId < 1n || command.sessionId > MAX_U64) throw new ProtocolError("session identifier is outside u64 range");
@@ -1235,6 +1240,9 @@ export function validateClientCommand(
       "text processing instructions",
     );
     requireNonEmptyMaximumUtf8Bytes(command.input, MAX_PROCESSING_INPUT_BYTES, "text processing input");
+    if (isBlank(command.instructions) || isBlank(command.input)) {
+      throw new ProtocolError("text processing instructions and input must be nonblank");
+    }
     requireOutputSchema(command.outputSchema);
     if (
       !Number.isSafeInteger(command.maxOutputBytes) ||
@@ -1252,6 +1260,21 @@ export function validateClientCommand(
       throw new ProtocolError("expected revision is outside u64 range");
     }
   }
+  if (hasLoneSurrogate(command)) {
+    throw new ProtocolError("client command text is not well-formed Unicode");
+  }
+}
+
+/** Matches the runtime's own trim, which differs from `String.prototype.trim` at U+0085 and U+FEFF. */
+function isBlank(value: string): boolean {
+  return /^\p{White_Space}*$/u.test(value);
+}
+
+/** The gateway cannot decode half a surrogate pair, such as an emoji cut by `slice`. */
+function hasLoneSurrogate(value: unknown): boolean {
+  if (typeof value === "string") return /\p{Surrogate}/u.test(value);
+  if (typeof value !== "object" || value === null) return false;
+  return Object.entries(value).some(([key, item]) => hasLoneSurrogate(key) || hasLoneSurrogate(item));
 }
 
 const MAX_RECORDING_GAPS = 256;
@@ -2632,7 +2655,7 @@ function validateConversationContextExchanges(exchanges: ConversationContextExch
 
 function requireContextMessage(object: Record<string, unknown>, key: string): string {
   const message = requireString(object, key);
-  if (message.trim().length === 0) {
+  if (isBlank(message)) {
     throw new ProtocolError(`conversation context ${key} must be nonblank`);
   }
   requireMaximumUtf8Bytes(message, MAX_CONVERSATION_MESSAGE_BYTES, `conversation context ${key}`);

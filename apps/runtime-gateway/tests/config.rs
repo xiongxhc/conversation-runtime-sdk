@@ -878,6 +878,10 @@ fn rejects_extraction_settings_outside_their_bounds() {
         );
 
         assert!(GatewayConfig::load(&path).is_err(), "accepted {setting}");
+        assert!(
+            GatewayConfig::validate(&path).is_err(),
+            "validate accepted {setting}"
+        );
     }
 }
 

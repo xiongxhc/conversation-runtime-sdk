@@ -624,6 +624,13 @@ impl GatewayConfig {
 
         let quality = self.quality_controller()?;
         let memory = self.memory.as_ref().map(memory_adapters).transpose()?;
+        if let Some(extraction) = self
+            .memory
+            .as_ref()
+            .and_then(|memory| memory.extraction.as_ref())
+        {
+            extraction.settings()?;
+        }
         let language_component = component_descriptor(
             ComponentKind::LanguageModel,
             &self.language.provider,
@@ -1194,6 +1201,7 @@ impl VoiceConfig {
         }
         validate_identifier(&self.speech.model, MAX_MODEL_ID_BYTES, "voice speech model")?;
         validate_identifier(&self.speech.voice, MAX_VOICE_ID_BYTES, "voice speech voice")?;
+        self.speech.synthesizer(&self.speech.endpoint)?;
         if !self.audio.sidecar_executable.is_absolute() {
             return Err(config_error(
                 "voice audio sidecar executable must be absolute",

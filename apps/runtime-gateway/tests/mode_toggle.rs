@@ -436,6 +436,26 @@ fn the_gateway_binary_prints_the_configuration_error_without_private_values() {
 }
 
 #[test]
+fn validate_refuses_local_speech_that_load_refuses() {
+    let fixture = Fixture::new();
+    let without_language =
+        fixture
+            .config(r#"mode = "local""#, false)
+            .replacen("language = \"auto\"\n", "", 1);
+    let path = fixture.write(&without_language);
+
+    let expected = "mlx-audio voice speech requires language";
+    assert_eq!(
+        GatewayConfig::load(&path).unwrap_err().to_string(),
+        expected
+    );
+    assert_eq!(
+        GatewayConfig::validate(&path).unwrap_err().to_string(),
+        expected
+    );
+}
+
+#[test]
 fn api_asr_still_requires_a_media_bridge() {
     let fixture = Fixture::new();
 

@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,10 @@ const FLUSH_MARKER_ENV: &str = "CONVERSATION_FAKE_VOICE_SIDECAR_FLUSH_MARKER";
 const SHUTDOWN_MARKER_ENV: &str = "CONVERSATION_FAKE_VOICE_SIDECAR_SHUTDOWN_MARKER";
 const HELD_MARKER_ENV: &str = "CONVERSATION_FAKE_VOICE_SIDECAR_HELD_MARKER";
 const PLAYBACK_MARKER_ENV: &str = "CONVERSATION_FAKE_VOICE_SIDECAR_PLAYBACK_MARKER";
+
+/// Outer limit only: every wait ends on its event. It stays below the fake sidecar's 60 s sleeps,
+/// so a child that had to be killed cannot pass by ending on its own.
+const CLI_DEADLINE: Duration = Duration::from_secs(45);
 
 const LANGUAGE_RESPONSE: &[u8] =
     b"{\"message\":{\"content\":\"Fixture response.\"},\"done\":true}\n";
@@ -599,7 +604,7 @@ fn once_mode_receives_rendered_receipt_under_partial_pressure() {
     let config = harness.valid_config(language.endpoint(), &speech.endpoint_with_path("/v1"));
 
     let child = harness.spawn(&config, true, Stdio::piped());
-    let output = CliOutput(wait_for_output_with_deadline(child, Duration::from_secs(4)));
+    let output = CliOutput(wait_for_output(child));
 
     assert!(output.status.success(), "{output:?}");
     assert!(output
@@ -1069,7 +1074,7 @@ max_error_bytes = 65536
             .trim()
             .parse::<u32>()
             .unwrap();
-        wait_until(Duration::from_secs(2), || !process_exists(pid))
+        wait_until(CLI_DEADLINE, || !process_exists(pid))
             .unwrap_or_else(|| panic!("sidecar process {pid} was not reaped"));
     }
 }
@@ -1244,12 +1249,36 @@ fn voice_loop_binary() -> PathBuf {
 }
 
 fn fake_sidecar_binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_conversation-fake-voice-sidecar"))
+    static COPY: OnceLock<PathBuf> = OnceLock::new();
+    COPY.get_or_init(|| {
+        // Every cargo command replaces the built file, and with it macOS's record of the check.
+        let copy = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(concat!(env!("CARGO_CRATE_NAME"), "-fake-voice-sidecar"));
+        let _ = std::fs::remove_file(&copy);
+        std::fs::copy(env!("CARGO_BIN_EXE_conversation-fake-voice-sidecar"), &copy).unwrap();
+        run_once_before_test(&copy);
+        copy
+    })
+    .clone()
+}
+
+/// macOS checks a newly written executable on its first run. Under load that outlasts the
+/// sidecar's own ten-second startup limit, so it happens here instead. Without its environment
+/// the program only reports an error.
+fn run_once_before_test(executable: &Path) {
+    let _ = Command::new(executable)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
 }
 
 fn copy_executable(source: &Path, destination: &Path) {
     std::fs::copy(source, destination).unwrap();
     std::fs::set_permissions(destination, std::fs::Permissions::from_mode(0o755)).unwrap();
+    run_once_before_test(destination);
 }
 
 fn without_sidecar_override(config: &str) -> String {
@@ -1468,7 +1497,7 @@ fn pcm_wav(frame_count: usize) -> Vec<u8> {
 }
 
 fn accept_with_deadline(listener: TcpListener) -> TcpStream {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + CLI_DEADLINE;
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -1488,9 +1517,7 @@ fn accept_with_deadline(listener: TcpListener) -> TcpStream {
 }
 
 fn read_http_request(stream: &mut TcpStream) -> String {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    stream.set_read_timeout(Some(CLI_DEADLINE)).unwrap();
     let mut request = Vec::new();
     let mut buffer = [0_u8; 1024];
     let header_end = loop {
@@ -1536,7 +1563,7 @@ fn wait_for_disconnect(stream: &mut TcpStream) {
     stream
         .set_read_timeout(Some(Duration::from_millis(50)))
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + CLI_DEADLINE;
     let mut byte = [0_u8; 1];
     loop {
         match stream.read(&mut byte) {
@@ -1580,12 +1607,8 @@ fn assert_cancelled(output: &Output) {
     assert!(stderr.contains("status=cancelled"), "{stderr}");
 }
 
-fn wait_for_output(child: Child) -> Output {
-    wait_for_output_with_deadline(child, Duration::from_secs(8))
-}
-
-fn wait_for_output_with_deadline(mut child: Child, timeout: Duration) -> Output {
-    let deadline = Instant::now() + timeout;
+fn wait_for_output(mut child: Child) -> Output {
+    let deadline = Instant::now() + CLI_DEADLINE;
     loop {
         if child.try_wait().unwrap().is_some() {
             return child.wait_with_output().unwrap();
@@ -1612,12 +1635,12 @@ fn send_sigint(child: &Child) {
 }
 
 fn wait_for_path(path: &Path) {
-    wait_until(Duration::from_secs(8), || path.exists())
+    wait_until(CLI_DEADLINE, || path.exists())
         .unwrap_or_else(|| panic!("fixture path was not created: {}", path.display()));
 }
 
 fn wait_for_path_or_kill(path: &Path, child: &mut Child) {
-    if wait_until(Duration::from_secs(8), || path.exists()).is_none() {
+    if wait_until(CLI_DEADLINE, || path.exists()).is_none() {
         child.kill().unwrap();
         let _ = child.wait();
         panic!("fixture path was not created: {}", path.display());

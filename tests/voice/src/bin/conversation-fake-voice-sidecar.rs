@@ -209,7 +209,7 @@ fn run() -> Result<(), String> {
                     std::process::exit(17);
                 }
                 if scenario == "delay-capture-acks" {
-                    thread::sleep(Duration::from_millis(100));
+                    wait_for_marker_from_env(ORDER_MARKER_ENV, "release-start\n")?;
                 }
                 write_json_frame(
                     &mut stdout,
@@ -429,7 +429,7 @@ fn run() -> Result<(), String> {
                     continue;
                 }
                 if scenario == "delay-capture-acks" {
-                    thread::sleep(Duration::from_millis(100));
+                    wait_for_marker_from_env(ORDER_MARKER_ENV, "release-pause\n")?;
                 }
                 let acknowledged_operation = if scenario == "wrong-pause-operation" {
                     operation.saturating_add(1)
@@ -1123,7 +1123,7 @@ fn wait_for_marker_from_env(name: &str, expected: &str) -> Result<(), String> {
     };
     let path = PathBuf::from(value);
     require_absolute(&path)?;
-    for _ in 0..100 {
+    for _ in 0..3_000 {
         if std::fs::read_to_string(&path)
             .unwrap_or_default()
             .contains(expected)
@@ -1132,7 +1132,7 @@ fn wait_for_marker_from_env(name: &str, expected: &str) -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(10));
     }
-    Err("media descriptor did not close before control".to_owned())
+    Err("order marker did not record the expected event".to_owned())
 }
 
 fn spawn_stderr_descendant() -> Result<(), String> {
@@ -1142,7 +1142,7 @@ fn spawn_stderr_descendant() -> Result<(), String> {
     let marker = PathBuf::from(value);
     require_absolute(&marker)?;
     let descendant = Command::new("/bin/sleep")
-        .arg("30")
+        .arg("120")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())

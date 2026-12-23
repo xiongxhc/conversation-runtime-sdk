@@ -3,7 +3,8 @@
 The TypeScript client for the Conversation Runtime gateway. It starts text and
 voice turns, streams their events, interrupts them, and reaches the runtime's
 persona, memory and recording controls. The runtime itself is a separate Rust
-process; this package holds no model and handles no audio.
+process and this package holds no model. Only the browser call client handles
+audio.
 
 ## Connect over stdio
 
@@ -46,6 +47,25 @@ import { RuntimeClient, type RuntimeTransport } from "@conversation/runtime/brow
 declare const transport: RuntimeTransport;
 const client = await RuntimeClient.connect(transport);
 ```
+
+## Browser call entry
+
+`@conversation/runtime/call` exports `CallClient`, a voice call from a web page
+to `conversation-call-server`. It uses the page's microphone and speaker. See
+`docs/browser-call-server.md` in the repository, and `examples/browser-call`.
+
+```ts
+import { CallClient } from "@conversation/runtime/call";
+
+const call = new CallClient({ url: "wss://product.example/v1/call", ticket: "from your backend" });
+await call.start(); // from a click
+```
+
+If your bundler does not find the audio worklet, serve
+`@conversation/runtime/call-worklet` yourself and pass its address as
+`workletUrl`.
+
+## Examples
 
 The desktop app's transport in `apps/desktop/src/runtime/tauri-transport.ts` is
 a complete example, and `examples/node-chat` is a complete stdio client.

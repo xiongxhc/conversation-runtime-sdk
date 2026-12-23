@@ -415,7 +415,7 @@ pub trait TranscriptionDiarizer: Send + Sync {
 ///
 /// The provider's label never leaves this structure. That is what makes "the result never
 /// claims a person's identity" a property of the code rather than a hope about the provider:
-/// even a provider that answers `"speaker": "Chris Xiong"` produces `cluster-1`.
+/// even a provider that answers `"speaker": "Dana Smith"` produces `cluster-1`.
 #[derive(Debug, Default)]
 pub(crate) struct SpeakerClusters {
     provider_labels: Vec<String>,
@@ -526,11 +526,11 @@ mod tests {
     fn a_provider_label_never_survives_relabelling() {
         let mut clusters = SpeakerClusters::default();
 
-        assert_eq!(clusters.label_for("Chris Xiong").unwrap(), "cluster-1");
+        assert_eq!(clusters.label_for("Dana Smith").unwrap(), "cluster-1");
         assert_eq!(clusters.label_for("speaker_b").unwrap(), "cluster-2");
-        assert_eq!(clusters.label_for("Chris Xiong").unwrap(), "cluster-1");
+        assert_eq!(clusters.label_for("Dana Smith").unwrap(), "cluster-1");
         assert!(is_anonymous_cluster_label("cluster-1"));
-        assert!(!is_anonymous_cluster_label("Chris Xiong"));
+        assert!(!is_anonymous_cluster_label("Dana Smith"));
         assert!(!is_anonymous_cluster_label("cluster-"));
         assert!(!is_anonymous_cluster_label("cluster-01"));
     }
@@ -538,7 +538,7 @@ mod tests {
     #[test]
     fn a_segment_refuses_a_provider_label_and_inverted_timings() {
         assert!(
-            DiarizedSegment::new("seg-1", 0, 1, "text", Some("Chris Xiong".to_owned())).is_err()
+            DiarizedSegment::new("seg-1", 0, 1, "text", Some("Dana Smith".to_owned())).is_err()
         );
         assert!(DiarizedSegment::new("seg-1", 5, 4, "text", None).is_err());
         assert!(DiarizedSegment::new("", 0, 1, "text", None).is_err());

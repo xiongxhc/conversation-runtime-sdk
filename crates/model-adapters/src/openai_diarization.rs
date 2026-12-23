@@ -9,7 +9,7 @@
 //!
 //! - **The result never claims a person.** A provider's own speaker label is discarded at the
 //!   boundary and replaced by an adapter-minted `cluster-N`, scoped to that window's request.
-//!   A provider that answers `"speaker": "Chris Xiong"` produces `cluster-1`.
+//!   A provider that answers `"speaker": "Dana Smith"` produces `cluster-1`.
 //! - **A provider's prose never travels.** Unknown warning fields are ignored, not relayed, and every
 //!   diagnostic this adapter emits is a fixed string: an error body may quote speech, and a
 //!   status line is not a place for a meeting transcript.

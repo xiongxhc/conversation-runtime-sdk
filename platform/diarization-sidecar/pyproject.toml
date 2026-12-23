@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "conversation-diarization-sidecar"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local batch speaker diarization for Conversation Runtime, over JSON Lines on stdio."
 requires-python = ">=3.12"
 # The heavy stack. It is declared here and imported lazily by `pipeline`, so the protocol and

@@ -193,7 +193,7 @@ async fn a_sidecar_that_never_answers_is_stopped_and_reaped_at_the_timeout() {
 async fn a_sidecar_line_the_runtime_cannot_read_fails_closed_without_quoting_it() {
     let fixture = Fixture::new("CONVERSATION_TEST_LOCAL_DIARIZATION_MALFORMED");
     let sidecar = fixture.sidecar(Script::on_finish(
-        "printf '%s\\n' 'not json at all: /Users/cx/private/meeting.wav'",
+        "printf '%s\\n' 'not json at all: /home/someone/private/meeting.wav'",
     ));
     let summary = fixture.record(1);
 
@@ -283,7 +283,7 @@ async fn a_sidecar_failure_is_stated_as_one_code_from_the_closed_list() {
 async fn a_speaker_label_the_sidecar_invents_never_reaches_the_result() {
     let fixture = Fixture::new("CONVERSATION_TEST_LOCAL_DIARIZATION_IDENTITY");
     let sidecar = fixture.sidecar(Script::answering(
-        r#"{"type":"result","segments":[{"start_ms":0,"end_ms":500,"speaker":"Chris Xiong"},{"start_ms":500,"end_ms":1000,"speaker":"Chris Xiong"}],"warnings":["low_confidence"]}"#,
+        r#"{"type":"result","segments":[{"start_ms":0,"end_ms":500,"speaker":"Dana Smith"},{"start_ms":500,"end_ms":1000,"speaker":"Dana Smith"}],"warnings":["low_confidence"]}"#,
     ));
     let summary = fixture.record(1);
 
@@ -306,7 +306,7 @@ async fn a_speaker_label_the_sidecar_invents_never_reaches_the_result() {
         "one voice stays one cluster, and the name it was given is discarded"
     );
     assert!(
-        !format!("{result:?}").contains("Chris Xiong"),
+        !format!("{result:?}").contains("Dana Smith"),
         "the rendered result carries no name: {result:?}"
     );
     assert_eq!(

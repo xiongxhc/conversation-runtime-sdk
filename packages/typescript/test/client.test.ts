@@ -2357,7 +2357,7 @@ test("a reconciliation that names a person or uses numbers is rejected", async (
           started_at_ms: "0",
           ended_at_ms: "1200",
           text: "good morning",
-          speaker_cluster: "Chris Xiong",
+          speaker_cluster: "Dana Smith",
         },
       ],
     },

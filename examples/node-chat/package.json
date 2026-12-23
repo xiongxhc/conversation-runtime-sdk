@@ -1,10 +1,10 @@
 {
   "name": "conversation-node-chat",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "dependencies": {
-    "@conversation/runtime": "0.1.0"
+    "@conversation/runtime": "0.2.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

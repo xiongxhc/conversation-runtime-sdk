@@ -25,7 +25,7 @@ const CREDENTIAL_VALUE: &str = "fake-not-a-real-credential-0000";
 const CREDENTIAL_ENV: &str = "CONVERSATION_TEST_ONLINE_DIARIZATION_CREDENTIAL";
 const PRIVATE_TEXT: &str = "private meeting transcript";
 /// The identity a provider might volunteer. It must never reach the result.
-const PROVIDER_IDENTITY: &str = "Chris Xiong";
+const PROVIDER_IDENTITY: &str = "Dana Smith";
 /// Three seconds of 16 kHz mono signed 16-bit audio, so a provider timing beyond three
 /// seconds is outside the window it was cut from.
 const WINDOW_BYTES: usize = 96_000;

@@ -42,7 +42,7 @@ use crate::speaker_audio::{GatewayTurnAudio, MediaTurnAudio, MediaTurnAudioRegis
 use crate::voice_adapters::GatewayVoiceAdapters;
 use crate::{FrameError, FrameReader, FrameWriter, MediaLease, MediaServer};
 
-const URGENT_WRITER_BUFFER_SIZE: usize = 2;
+const URGENT_WRITER_BUFFER_SIZE: usize = 2 + COMMAND_OVERFLOW_ROOM;
 const NORMAL_WRITER_BUFFER_SIZE: usize = 4;
 const EVENT_WRITER_BUFFER_SIZE: usize = 1;
 const WRITER_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
@@ -50,8 +50,8 @@ const WRITER_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
 /// most two replies there. The voice pump's terminal slot is reserved when its session
 /// starts, so no other sender competes for this room.
 const COMMAND_REPLY_ROOM: usize = 2;
-/// Extra normal-lane capacity for commands read after the bounded wait, so stop, finalize
-/// and input EOF are still handled while stdout is stalled.
+/// Extra capacity on the normal and urgent lanes for commands read after the bounded wait, so
+/// stop, interrupt, finalize and input EOF are still handled while stdout is stalled.
 const COMMAND_OVERFLOW_ROOM: usize = 16;
 const COMMAND_REPLY_WAIT: Duration = Duration::from_secs(1);
 const INVALID_COMMAND_REQUEST_ID: &str = "invalid-command";
@@ -6249,11 +6249,18 @@ mod tests {
             .await
             .expect("fake language request never started");
 
-        write_command(
-            &mut input,
-            r#"{"protocol_version":1,"type":"interrupt_turn","request_id":"interrupt-1","turn_id":"1"}"#,
-        )
-        .await;
+        // Written at once, so all four are read before the cancelled turn settles.
+        let mut pipelined = Vec::new();
+        for id in 1..=4 {
+            write_command(
+                &mut pipelined,
+                &format!(
+                    r#"{{"protocol_version":1,"type":"interrupt_turn","request_id":"interrupt-{id}","turn_id":"1"}}"#
+                ),
+            )
+            .await;
+        }
+        input.write_all(&pipelined).await.unwrap();
         timeout(TEST_TIMEOUT, language.connection_reaped.wait())
             .await
             .expect("language cancellation did not reap the request while stdout was blocked");

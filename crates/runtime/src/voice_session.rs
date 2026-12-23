@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::future::{pending, Future};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,6 +53,8 @@ const CAPTURE_HEALTH_TICK: Duration = Duration::from_secs(1);
 /// playback events; beyond it the oldest are dropped and the loop is told once.
 const MAX_UNFORWARDED_INPUT_EVENTS: usize = 256;
 const DROPPED_INPUT_MESSAGE: &str = "voice input events were dropped while the session was busy";
+
+static NEXT_RUN_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
 pub struct VoiceSessionAdapters {
@@ -570,6 +573,9 @@ enum PlaybackLifecycle {
 
 struct VoiceLoop {
     session_id: SessionId,
+    /// Tells this voice session from earlier ones, which may share its session identifier,
+    /// segment numbers and conversation context.
+    run_id: u64,
     final_silence_ms: u64,
     final_silence: Duration,
     input: mpsc::Receiver<Result<VoiceInputEvent, AdapterError>>,
@@ -654,6 +660,7 @@ impl VoiceLoop {
         };
         Self {
             session_id: policy.session_id(),
+            run_id: NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed),
             final_silence_ms,
             final_silence: Duration::from_millis(final_silence_ms),
             input,
@@ -925,7 +932,7 @@ impl VoiceLoop {
         let (text, final_segments) = (text.clone(), *final_segments);
         self.context
             .seed_completed_history(
-                &format!("voice-authorize-{}-{segment_id}", self.session_id.get()),
+                &format!("voice-authorize-{}-{segment_id}", self.run_id),
                 &context_exchanges,
             )
             .await?;
@@ -2863,7 +2870,7 @@ mod tests {
         ComponentDescriptor, ComponentKind, ConversationMode, ExecutionLocation, PersonaProfile,
         PrivacyMode, ResponseControls, RuntimeStage, UtteranceId,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
     use tokio::sync::Notify;
 
     use super::*;

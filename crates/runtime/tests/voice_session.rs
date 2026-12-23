@@ -19,11 +19,12 @@ use conversation_model_adapters::{
     VoiceInputEvent, VoiceIoFactory, VoiceIoSession,
 };
 use conversation_protocol::{
-    ClientVoiceSessionEvent, ComponentDescriptor, ComponentKind, ExecutionLocation, GenerationId,
-    MemoryConfidence, MemoryDraft, MemoryKind, MemoryProvenance, MemoryProvenanceKind,
-    MemoryRetention, PersonaProfile, PlaybackState, PrivacyMode, RecoveryDisposition,
-    ResponseControls, RuntimeEvent, RuntimeStage, SessionId, TurnId, UnixTimestampMillis,
-    UtteranceId, VoiceActivity, VoiceSessionEvent, VoiceSessionPolicy, VoiceTimingMilestone,
+    ClientVoiceSessionEvent, ComponentDescriptor, ComponentKind, ConversationContextExchange,
+    ExecutionLocation, GenerationId, MemoryConfidence, MemoryDraft, MemoryKind, MemoryProvenance,
+    MemoryProvenanceKind, MemoryRetention, PersonaProfile, PlaybackState, PrivacyMode,
+    RecoveryDisposition, ResponseControls, RuntimeEvent, RuntimeStage, SessionId, TurnId,
+    UnixTimestampMillis, UtteranceId, VoiceActivity, VoiceResponseMode, VoiceSessionEvent,
+    VoiceSessionPolicy, VoiceTimingMilestone,
 };
 use conversation_runtime::{
     ConversationContext, ConversationQualityController, ConversationTurnSource, RecordingSettings,
@@ -405,6 +406,39 @@ async fn speech_that_ends_during_a_typed_turn_is_answered_after_it() {
             harness.language.requests()[0].transcript(),
             "spoken question"
         );
+        harness.shutdown(&mut events).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_later_session_authorizes_the_same_segment_number_with_its_own_context() {
+    let context = conversation_context();
+    for (turn, prior) in [(1, "first context"), (2, "second context")] {
+        let harness = VoiceSessionHarness::with_context_for_turn(
+            context.clone(),
+            Arc::new(MockGenerationLanguageModel::new(["Voice response."])),
+            TurnId::new(turn),
+        );
+        let mut events = harness
+            .runtime
+            .start_with_response_mode(policy(), VoiceResponseMode::ExternalGate)
+            .await
+            .unwrap();
+        assert_session_started(events.recv().await);
+        harness.engine_final(1, "spoken question").await;
+        harness.speech_ended(0).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+
+        harness
+            .runtime
+            .authorize_response(
+                SESSION_ID,
+                1,
+                vec![ConversationContextExchange::new(prior, "answer").unwrap()],
+            )
+            .await
+            .expect("each session authorizes its own first segment");
+        drain_until_turn_terminal(&mut events).await;
         harness.shutdown(&mut events).await;
     }
 }

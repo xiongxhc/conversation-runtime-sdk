@@ -440,6 +440,13 @@ as a `started` line; a turn shows in the app. One turn can hold several segments
    or less in the private configuration. Each spoken sentence must give at least one `started`
    line in the diagnostic and become a turn in the app. A reply from the companion longer than
    15 s must not be cut off by its own sound.
+3. On the WhisperKit backend, leave one session open and silent for 11 minutes, then speak one
+   sentence. The session must report no recognition failure in that time, and the sentence must
+   become a turn in the app with its first word intact. While no speech has started, the turn
+   buffer is cut back to the speech-start threshold and the 300 ms pre-roll each time it passes
+   10 s. An automated test runs 11 silent minutes through the SenseVoice backend when its model is
+   installed, and others show that the cut changes no sample of the turn audio that follows; the
+   WhisperKit transcriber that the cut replaces is not run by any test.
 
 Write down the device used for input and the device used for output, the backend and the
 `speech_start_ms` for each session, and whether each condition held.

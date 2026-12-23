@@ -47,6 +47,10 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
         var captureStamps: [CaptureStamp] = []
     }
 
+    /// How much audio the turn buffer may hold before any speech, 10 s. A
+    /// turn that starts sooner is decoded with all the audio before it.
+    static let idleSampleLimit = 160_000
+
     private let preRollSampleLimit: Int
     private let maxTurnSampleLimit: Int
     private let maxTransitionSampleLimit: Int
@@ -331,6 +335,24 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
         }
     }
 
+    var exceedsIdleLimit: Bool {
+        stateLock.withLock {
+            state.audioSamples.count > Self.idleSampleLimit
+        }
+    }
+
+    /// The buffered samples from a capture position on, and the position just
+    /// past the last of them.
+    func samples(
+        from position: UInt64
+    ) -> (samples: [Float], endPosition: UInt64) {
+        stateLock.withLock {
+            let end = state.audioStartPosition &+ UInt64(state.audioSamples.count)
+            let start = min(max(position, state.audioStartPosition), end)
+            return (Array(state.audioSamples.suffix(Int(end - start))), end)
+        }
+    }
+
     /// When the sample at a capture position was captured, on the uptime
     /// clock: its chunk's arrival marks the end of the chunk's last sample
     /// period, so a sample's time is the arrival less one sample period for
@@ -378,9 +400,7 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
         configuration: SidecarConfiguration,
         discontinuities: UInt64
     ) -> RecognitionTurnEnd {
-        // The gate starts after whole 100 ms windows of speech.
-        let thresholdSamples = (configuration.speechStartMilliseconds + 99)
-            / 100 * 1_600
+        let thresholdSamples = Self.thresholdSamples(configuration)
         let (speech, capture) = stateLock.withLock {
             () -> (ContiguousArray<Float>, TurnCapture?) in
             defer {
@@ -438,6 +458,11 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
         )
     }
 
+    /// The gate starts after whole 100 ms windows of speech.
+    private static func thresholdSamples(_ configuration: SidecarConfiguration) -> UInt64 {
+        (configuration.speechStartMilliseconds + 99) / 100 * 1_600
+    }
+
     func setFailureHandler(_ handler: FailureHandler?) {
         stateLock.withLock {
             state.failureHandler = handler
@@ -450,6 +475,28 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
                 return
             }
             state.transitionSamples = state.preRoll
+            state.isTransitioning = true
+        }
+    }
+
+    /// Opens a transition that drops the audio no turn can use: every sample
+    /// more than the speech-start threshold and the pre-roll before the end
+    /// of the latest processed voice window, which started no speech. A
+    /// speech start published by any later window takes its lead from what
+    /// is kept, however far capture has run ahead of the windows.
+    func beginIdleTransition(
+        windowEndingAt position: UInt64,
+        configuration: SidecarConfiguration
+    ) {
+        let lead = Self.thresholdSamples(configuration) + UInt64(preRollSampleLimit)
+        stateLock.withLock {
+            guard !state.hasFailed else {
+                return
+            }
+            let kept = state.capturePosition &- position &+ lead
+            state.transitionSamples = state.audioHasGap
+                ? state.preRoll
+                : ContiguousArray(state.audioSamples.suffix(Int(clamping: kept)))
             state.isTransitioning = true
         }
     }

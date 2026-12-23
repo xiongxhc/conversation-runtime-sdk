@@ -124,7 +124,7 @@ func senseVoiceSegmentTrackerNumbersPartialsAndFinals() {
                 engineFinal: true
             )
     )
-    #expect(tracker.finalizedSampleCount == 32_000)
+    #expect(tracker.finalizedPosition == 32_000)
 
     let nextPartial = tracker.partialHypothesis(text: "hello")
     #expect(
@@ -144,7 +144,7 @@ func senseVoiceSegmentTrackerSkipsUnrecognizableText() {
     #expect(tracker.partialHypothesis(text: "  ") == nil)
     #expect(tracker.partialHypothesis(text: "…") == nil)
     #expect(tracker.finalHypothesis(text: "", decodedThrough: 8_000) == nil)
-    #expect(tracker.finalizedSampleCount == 8_000)
+    #expect(tracker.finalizedPosition == 8_000)
     #expect(
         tracker.finalHypothesis(text: "ok", decodedThrough: 16_000)?
             .segmentID == 1
@@ -160,7 +160,7 @@ func senseVoiceSegmentTrackerResetsForNewTurn() {
     tracker.resetForNewTurn()
 
     #expect(tracker.segmentID == 1)
-    #expect(tracker.finalizedSampleCount == 0)
+    #expect(tracker.finalizedPosition == 0)
     #expect(
         tracker.partialHypothesis(text: "first") != nil,
         "reset must clear partial de-duplication state"
@@ -462,7 +462,7 @@ func senseVoiceSendsOnlyTheSpeechOfAShortTurnAfterALongSilence() async throws {
     )
 
     // 12 s of silence, five times faster than real time: no speech, so no
-    // reset, and the turn buffer holds all of it.
+    // reset, and the turn buffer is cut once it holds more than 10 s.
     let silence = [Float](repeating: 0, count: 1_600)
     for _ in 0..<120 {
         audioProcessor.consumeCaptureEvent(
@@ -685,4 +685,71 @@ func aQuietClipStartsSpeechAfterSilenceButNotStraightAfterADiscontinuity() async
     #expect(await log.startsBefore >= 1)
     #expect(await log.windowsAfter == 20)
     #expect(await log.startsAfter == 0)
+}
+
+private actor IdleListeningLog {
+    private(set) var windows = 0
+    private(set) var failures = 0
+
+    func record(_ event: WhisperKitRecognitionEvent) {
+        if case .voiceWindow = event {
+            windows += 1
+        }
+    }
+
+    func recordFailure() {
+        failures += 1
+    }
+}
+
+@Test(.enabled(if: senseVoiceModelAvailable()))
+func elevenSilentMinutesKeepOnlyTheLastFewSeconds() async throws {
+    let audioProcessor = VoiceProcessingAudioProcessor(
+        engine: VoiceProcessingEngine()
+    )
+    let recognition = SenseVoiceRecognition(
+        modelPath: senseVoiceModelDirectory.path,
+        audioProcessor: audioProcessor
+    )
+    let log = IdleListeningLog()
+    await recognition.setEventHandler { event in
+        await log.record(event)
+        return false
+    }
+    await recognition.setFailureHandler { _, _ in
+        await log.recordFailure()
+    }
+    let configuration = SidecarConfiguration(
+        sessionID: 7,
+        speechStartMilliseconds: 200,
+        finalSilenceMilliseconds: 600
+    )
+    try await recognition.prepare(configuration: configuration)
+    try await recognition.start(configuration: configuration)
+
+    // Each buffer is four windows, handed on once the last four were
+    // processed, so the voice mailbox never overflows into a discontinuity.
+    let silence = [Float](repeating: 0, count: 6_400)
+    var largestBuffer = 0
+    for buffer in 1...1_650 {
+        audioProcessor.consumeCaptureEvent(
+            .buffer(
+                try captureBuffer(silence[...]),
+                arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+            )
+        )
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while await log.windows < buffer * 4, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        largestBuffer = max(
+            largestBuffer,
+            await recognition.turnAudioProcessor.audioSamples.count
+        )
+    }
+
+    #expect(await log.windows == 6_600)
+    #expect(await log.failures == 0)
+    #expect(largestBuffer <= 160_000 + 6_400)
+    await recognition.stop()
 }

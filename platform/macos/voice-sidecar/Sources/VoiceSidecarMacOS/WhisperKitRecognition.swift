@@ -1079,6 +1079,14 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         let tokenizer: any WhisperTokenizer
     }
 
+    private enum ResetCause {
+        case finalSilence
+        case discontinuity
+        /// The buffer outgrew its idle limit; no speech had started by the
+        /// window that ended at this capture position.
+        case idle(windowEndingAt: UInt64)
+    }
+
     private var preparedConfiguration: SidecarConfiguration?
     private var transcriberComponents: TranscriberComponents?
     private var transcriber: AudioStreamTranscriber?
@@ -1095,6 +1103,8 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         thresholdMilliseconds: 200
     )
     private var finalSilenceWait = FinalSilenceWait()
+    /// Speech started since the turn buffer last restarted.
+    private var turnHoldsSpeech = false
     /// Capture discontinuities published to the session, which counts them
     /// too; a turn end carries the count it was taken at.
     private var discontinuityCount: UInt64 = 0
@@ -1233,6 +1243,7 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         )
         windowSpeech = VoiceWindowSpeech()
         finalSilenceWait = FinalSilenceWait()
+        turnHoldsSpeech = false
         startTimeNanoseconds = DispatchTime.now().uptimeNanoseconds
 
         let eventRelay = eventRelay
@@ -1437,16 +1448,26 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             }
             await self?.resetRecognition(
                 configuration: configuration,
-                discardingBufferedAudio: false
+                cause: .finalSilence
             )
         }
     }
 
     private func resetRecognition(
         configuration: SidecarConfiguration,
-        discardingBufferedAudio: Bool
+        cause: ResetCause
     ) async {
-        if !discardingBufferedAudio {
+        switch cause {
+        case .discontinuity:
+            break
+        case .idle:
+            guard !Task.isCancelled,
+                !turnHoldsSpeech,
+                turnAudioProcessor.exceedsIdleLimit
+            else {
+                return
+            }
+        case .finalSilence:
             // The final-silence timer ran out. A timer cancelled after it ran
             // out is ignored only when something newer will end the turn; one
             // cancelled by a discontinuity still closes the turn with its
@@ -1468,13 +1489,15 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             return
         }
         recognitionResetTask = nil
+        turnHoldsSpeech = false
         // Stopping the transcriber clears the turn buffer, so a turn ended by
         // final silence is snapshotted first. A discontinuity's reset closes
         // the dropped turn with an end from before the gap and no audio, so
         // the session discards that turn's last finals instead of letting a
-        // later turn claim them.
+        // later turn claim them. An idle reset ends a turn without speech,
+        // which has no audio either.
         let endedTurn: RecognitionTurnEnd?
-        if discardingBufferedAudio {
+        if case .discontinuity = cause {
             turnAudioProcessor.beginDiscontinuityTransition()
             endedTurn = configuration.collectsTurnAudio
                 ? RecognitionTurnEnd(
@@ -1484,7 +1507,14 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
                 )
                 : nil
         } else {
-            turnAudioProcessor.beginTransition()
+            if case .idle(let position) = cause {
+                turnAudioProcessor.beginIdleTransition(
+                    windowEndingAt: position,
+                    configuration: configuration
+                )
+            } else {
+                turnAudioProcessor.beginTransition()
+            }
             endedTurn = configuration.collectsTurnAudio
                 ? turnAudioProcessor.turnEnd(
                     configuration: configuration,
@@ -1546,6 +1576,7 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             speechGate.resetForDiscontinuity()
             windowSpeech.reset()
             finalSilenceWait.discontinuity()
+            turnHoldsSpeech = false
             if let configuration = preparedConfiguration {
                 // Discard the stitched pre-gap audio immediately, but run the
                 // transcriber restart off this worker: stopping a transcriber
@@ -1556,7 +1587,7 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
                 recognitionResetTask = Task { [weak self] in
                     await self?.resetRecognition(
                         configuration: configuration,
-                        discardingBufferedAudio: true
+                        cause: .discontinuity
                     )
                 }
             }
@@ -1590,6 +1621,9 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
 
         let transition = speechGate.observe(isSpeech: isSpeech)
         windowSpeech.gateObserved(segmentOpen: speechGate.isSpeaking)
+        if transition == .started {
+            turnHoldsSpeech = true
+        }
         VoiceWindowDiagnostic.log(
             atMilliseconds: atMilliseconds,
             decision: decision,
@@ -1631,6 +1665,21 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         }
         if finalSilenceWait.observe(isSpeech: isSpeech, transition: transition) {
             scheduleRecognitionReset()
+        }
+        // The transcriber remembers how much of the buffer it has read, so
+        // the buffer can only be cut by replacing it. Off this worker, as
+        // for a discontinuity: stopping it can take as long as its pass.
+        if !isSpeech,
+            !turnHoldsSpeech,
+            turnAudioProcessor.exceedsIdleLimit,
+            let configuration = preparedConfiguration
+        {
+            recognitionResetTask = Task { [weak self] in
+                await self?.resetRecognition(
+                    configuration: configuration,
+                    cause: .idle(windowEndingAt: capturePosition)
+                )
+            }
         }
     }
 

@@ -696,15 +696,18 @@ impl MemoryStore for SqliteMemoryStore {
 
     fn unexpired_count(
         &self,
-        subject: PersonId,
+        subject: Option<PersonId>,
         now: UnixTimestampMillis,
     ) -> MemoryStoreResult<usize> {
         let mut connection = self.connection()?;
         expire_due(&mut connection, now)?;
         let count = connection
             .query_row(
-                "SELECT count(*) FROM memories WHERE subject_person_id = ?1 AND state != 'expired'",
-                [sqlite_integer(subject.get())?],
+                "SELECT count(*) FROM memories
+                 WHERE (?1 IS NULL OR subject_person_id = ?1) AND state != 'expired'",
+                [subject
+                    .map(|subject| sqlite_integer(subject.get()))
+                    .transpose()?],
                 |row| row.get(0),
             )
             .map_err(map_sqlite_error)?;

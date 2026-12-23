@@ -130,8 +130,9 @@ pub async fn reconcile_recording(
     })
 }
 
-/// Walks the recording and sends bounded windows. Returns whether the recording's tail was
-/// torn, which is what a crash mid-write leaves behind.
+/// Walks the recording and sends bounded windows. Returns whether the recording was cut short:
+/// its tail is torn, or it ends between two chunks without the closing one. A crash or a failed
+/// write leaves either behind.
 fn read_windows(
     path: &Path,
     key_env: &str,
@@ -158,6 +159,7 @@ fn read_chunk_windows(
         timed: chunks.is_timed(),
         ..Windows::default()
     };
+    let mut closed = false;
     loop {
         if cancellation.is_cancelled() {
             return Ok(chunks.truncated());
@@ -194,7 +196,10 @@ fn read_chunk_windows(
                 windows.close_gap(at_ms);
                 true
             }
-            RecordedChunk::Ended { .. } => windows.flush(sender)?,
+            RecordedChunk::Ended { .. } => {
+                closed = true;
+                windows.flush(sender)?
+            }
         };
         if !delivered {
             // The diarizer stopped listening — cancelled, or finished with an error of its
@@ -203,7 +208,7 @@ fn read_chunk_windows(
         }
     }
     windows.flush(sender)?;
-    Ok(chunks.truncated())
+    Ok(chunks.truncated() || !closed)
 }
 
 /// The window under construction, and the media timeline it sits on.

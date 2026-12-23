@@ -516,7 +516,11 @@ impl RecognitionSession {
         let mut segment_index = 0_u64;
         loop {
             backlog.feed(&mut outbound)?;
-            for completed in items.ready(tokio::time::Instant::now())? {
+            let finals = items.ready(tokio::time::Instant::now())?;
+            if let Some(end) = items.take_owed_end() {
+                delivery.push(PendingEvent::Activity(end));
+            }
+            for completed in finals {
                 segment_index = segment_index
                     .checked_add(1)
                     .ok_or_else(|| wire::protocol_error("runtime segment identity exhausted"))?;

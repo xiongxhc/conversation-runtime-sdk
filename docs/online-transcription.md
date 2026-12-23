@@ -53,9 +53,10 @@ starts only while Listening and nobody is speaking, and emits one
 holds the shared conversation context, the response waits for it to end. An
 interruption keeps the queued responses; they start once the person has
 finished speaking. It never republishes the final or overwrites an active turn.
-ExternalGate retains 32 pending segments and rejects authorization while another
-response is active, leaving the segment pending. Overflow/start failure/shutdown
-with unadmitted work is explicit. Legacy offline hypotheses are unchanged.
+ExternalGate needs protocol version 3: a voice start on an older connection is
+refused when that mode applies. It retains 32 pending segments and rejects
+authorization while another response is active, leaving the segment pending.
+Overflow/start failure/shutdown with unadmitted work is explicit. Legacy offline hypotheses are unchanged.
 
 Socket/provider failure or actual capture loss ends the recognition epoch; there
 is no replay. A gap reported before an epoch has taken its first frame is not a
@@ -113,7 +114,8 @@ final ordering. This is not unlimited historical deduplication/exactly-once.
 
 Speech-start alone has no completion timer. Stopped/committed counterparts wait 5 s;
 committed completion/predecessor waits 30 s; delta/completed without commit waits 5 s.
-Missing stop may preserve completed ordered wording with unknown timing after 5 s.
+Missing stop may preserve completed ordered wording with unknown timing after 5 s,
+and ends that speech then unless newer speech has started.
 Only content index 0 is supported; a missing optional delta index is allowed only
 for an already bound item. Required completed/failed indices are not guessed.
 

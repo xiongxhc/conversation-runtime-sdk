@@ -18,9 +18,9 @@ use conversation_protocol::{
     ClientRecordingReconciliation, ClientRecordingSummary, ClientRuntimeError, ClientRuntimeEvent,
     ClientVoiceSessionEvent, GatewayMessage, MemoryApproval, PersonId, RecordingLimitState,
     RecoveryDisposition, RuntimeError, RuntimeErrorKind, RuntimeEvent, RuntimeProfile,
-    RuntimeStage, RuntimeStatus, SessionId, TurnId, VoiceSessionEvent, CLIENT_PROTOCOL_VERSION,
-    CONTEXT_SEED_PROTOCOL_VERSION, DEFAULT_CLIENT_PROTOCOL_VERSION, LEGACY_CLIENT_PROTOCOL_VERSION,
-    MEDIA_PROTOCOL_VERSION, RUNTIME_PROFILE_PROTOCOL_VERSION,
+    RuntimeStage, RuntimeStatus, SessionId, TurnId, VoiceResponseMode, VoiceSessionEvent,
+    CLIENT_PROTOCOL_VERSION, CONTEXT_SEED_PROTOCOL_VERSION, DEFAULT_CLIENT_PROTOCOL_VERSION,
+    LEGACY_CLIENT_PROTOCOL_VERSION, MEDIA_PROTOCOL_VERSION, RUNTIME_PROFILE_PROTOCOL_VERSION,
 };
 use conversation_runtime::{
     adopt_closed_recording, process_text, read_recording_alignment, reconcile_finalized_recording,
@@ -351,6 +351,7 @@ impl GatewaySession {
             store,
             language,
             settings,
+            self.runtime.context().speaker_identity_enabled(),
             clock,
             Arc::new(move |extracted| {
                 let _ = counts.send(extracted);
@@ -1267,6 +1268,21 @@ impl GatewaySession {
                     )
                     .map_err(CommandFailure::response);
                 }
+                let response_mode = response_mode.unwrap_or(lane.adapters.policy.response_mode());
+                // An older client can neither authorize a response nor receive a final that
+                // has no turn, so its session would fail at the first sentence.
+                if response_mode == VoiceResponseMode::ExternalGate
+                    && protocol_version < RUNTIME_PROFILE_PROTOCOL_VERSION
+                {
+                    return send_rejection(
+                        normal,
+                        &request_id,
+                        command_error(
+                            "the external_gate response mode requires protocol version 3",
+                        ),
+                    )
+                    .map_err(CommandFailure::response);
+                }
                 // The key is resolved here, before any media flows. A recording that cannot be
                 // protected refuses the session rather than starting an unprotected one.
                 let recorder = match self.recording.as_ref() {
@@ -1450,10 +1466,7 @@ impl GatewaySession {
                 }
                 let runtime = VoiceSessionRuntime::new(lane.context.clone(), adapters);
                 let mut event_stream = match runtime
-                    .start_with_response_mode(
-                        policy,
-                        response_mode.unwrap_or(lane.adapters.policy.response_mode()),
-                    )
+                    .start_with_response_mode(policy, response_mode)
                     .await
                 {
                     Ok(event_stream) => event_stream,

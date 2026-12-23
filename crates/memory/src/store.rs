@@ -122,10 +122,11 @@ pub trait MemoryStore: Send + Sync {
         cancellation: &dyn RetrievalCancellation,
     ) -> MemoryStoreResult<MemoryRetrieval>;
 
-    /// The subject's records that have not expired at `now`, candidates included.
+    /// The records that have not expired at `now`, candidates included: one subject's, or
+    /// everyone's when no subject is named.
     fn unexpired_count(
         &self,
-        subject: PersonId,
+        subject: Option<PersonId>,
         now: UnixTimestampMillis,
     ) -> MemoryStoreResult<usize>;
 

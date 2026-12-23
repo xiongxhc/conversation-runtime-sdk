@@ -1,0 +1,55 @@
+# Example configuration for conversation-call-server. See docs/browser-call-server.md.
+# Copy it outside the repository. Unknown keys, missing variables and out-of-range values stop
+# startup.
+schema_version = 1
+
+[server]
+bind = "127.0.0.1:8790"
+# Any address but loopback also needs this. It states that TLS ends in front of the server:
+# browsers give a page the microphone only over HTTPS, and the ticket and voice need it too.
+# behind_tls_proxy = true
+# NAME of the variable holding the key your backend sends. At least 32 characters.
+service_key_env = "CALL_SERVER_SERVICE_KEY"
+allowed_origins = ["https://product.example"]
+
+[limits]
+max_calls = 4
+max_calls_per_subject = 1
+# Keep this below the lifetime of the user token your backend passes in.
+max_call_seconds = 1500
+idle_seconds = 180
+
+# A server with POST <endpoint>/audio/transcriptions that takes one WAV clip and returns {"text"}.
+[recognition]
+endpoint = "https://speech.example/v1"
+# Plain HTTP to another machine carries voices and keys unprotected; allow it only on a private
+# network you control.
+# allow_plain_http = true
+# model = "transcription-model"
+# Leave the language out when people mix languages.
+# language = "en"
+credential_env = "CALL_SERVER_RECOGNITION_KEY"
+speech_start_ms = 300
+final_silence_ms = 600
+# How often the words so far are recognised again while a person speaks.
+draft_interval_ms = 1000
+max_clip_seconds = 30
+
+# Your product's own agent: one POST per turn, answered with server-sent events.
+[agent]
+url = "https://product.example/api/agent/chat"
+abort_url = "https://product.example/api/agent/chat/{conversation_id}/abort"
+# Request headers your backend may set for a call.
+allowed_headers = ["Language"]
+# Agent events passed on to the page, which shows them.
+forward_events = ["confirmation_required"]
+# Said when a turn only produced such an event.
+action_notice = "Please check the screen."
+stall_seconds = 60
+
+# A server with POST <endpoint>/audio/speech that returns WAV.
+[speech]
+endpoint = "https://speech.example/v1"
+model = "speech-model"
+# voice = "voice-name"
+credential_env = "CALL_SERVER_SPEECH_KEY"

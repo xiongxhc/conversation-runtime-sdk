@@ -37,3 +37,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --locked -p conversation-call-server -p conversation-protocol -p conversation-memory
+
+  diarization-sidecar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "numpy>=1.26,<3" "pytest>=8"
+      - run: python -m pytest -q
+        working-directory: platform/diarization-sidecar

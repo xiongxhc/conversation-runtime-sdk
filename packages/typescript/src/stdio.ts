@@ -7,7 +7,9 @@ import { encodeClientCommand, type ClientCommand, type ClientProtocolVersion } f
 import type { RuntimeTransport } from "./client.js";
 
 const MAX_STDERR_BYTES = 64 * 1024;
-const DEFAULT_TIMEOUTS: StdioGatewayCleanupTimeouts = { eofGraceMs: 100, termGraceMs: 100, killGraceMs: 1_000 };
+// A stopping gateway ends its voice session, closes the recording and then stops owned providers,
+// which may take the providers over a second. SIGKILL before that would leave them running.
+const DEFAULT_TIMEOUTS: StdioGatewayCleanupTimeouts = { eofGraceMs: 3_000, termGraceMs: 2_000, killGraceMs: 1_000 };
 
 export interface StdioGatewayCleanupTimeouts {
   readonly eofGraceMs: number;

@@ -1,5 +1,6 @@
 use std::fmt;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -41,7 +42,7 @@ use crate::speaker_audio::{GatewayTurnAudio, MediaTurnAudio, MediaTurnAudioRegis
 use crate::voice_adapters::GatewayVoiceAdapters;
 use crate::{FrameError, FrameReader, FrameWriter, MediaLease, MediaServer};
 
-const URGENT_WRITER_BUFFER_SIZE: usize = 2;
+const URGENT_WRITER_BUFFER_SIZE: usize = 2 + COMMAND_OVERFLOW_ROOM;
 const NORMAL_WRITER_BUFFER_SIZE: usize = 4;
 const EVENT_WRITER_BUFFER_SIZE: usize = 1;
 const WRITER_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
@@ -49,8 +50,8 @@ const WRITER_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
 /// most two replies there. The voice pump's terminal slot is reserved when its session
 /// starts, so no other sender competes for this room.
 const COMMAND_REPLY_ROOM: usize = 2;
-/// Extra normal-lane capacity for commands read after the bounded wait, so stop, finalize
-/// and input EOF are still handled while stdout is stalled.
+/// Extra capacity on the normal and urgent lanes for commands read after the bounded wait, so
+/// stop, interrupt, finalize and input EOF are still handled while stdout is stalled.
 const COMMAND_OVERFLOW_ROOM: usize = 16;
 const COMMAND_REPLY_WAIT: Duration = Duration::from_secs(1);
 const INVALID_COMMAND_REQUEST_ID: &str = "invalid-command";
@@ -117,6 +118,30 @@ struct ActiveRecording {
     session_id: SessionId,
     recorder: Arc<Mutex<SessionRecorder>>,
     finalized: bool,
+}
+
+/// Deletes the file of a recording whose voice session was refused. The file is kept once it
+/// holds anything beyond what creating it wrote, because that may be captured audio.
+struct UnstartedRecording(Option<(PathBuf, u64)>);
+
+impl UnstartedRecording {
+    fn new(path: &Path) -> Self {
+        Self(
+            std::fs::metadata(path)
+                .ok()
+                .map(|created| (path.to_owned(), created.len())),
+        )
+    }
+}
+
+impl Drop for UnstartedRecording {
+    fn drop(&mut self) {
+        if let Some((path, created_bytes)) = self.0.take() {
+            if std::fs::metadata(&path).is_ok_and(|file| file.len() == created_bytes) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
 }
 
 struct MemoryInspectionAdapters {
@@ -1232,6 +1257,16 @@ impl GatewaySession {
                         .map_err(CommandFailure::response);
                     }
                 };
+                if self.media_server.is_some()
+                    && protocol_version < RUNTIME_PROFILE_PROTOCOL_VERSION
+                {
+                    return send_rejection(
+                        normal,
+                        &request_id,
+                        command_error("configured media requires protocol version 3"),
+                    )
+                    .map_err(CommandFailure::response);
+                }
                 // The key is resolved here, before any media flows. A recording that cannot be
                 // protected refuses the session rather than starting an unprotected one.
                 let recorder = match self.recording.as_ref() {
@@ -1252,16 +1287,12 @@ impl GatewaySession {
                     },
                     None => None,
                 };
+                let mut unstarted_recording = match recorder.as_ref() {
+                    Some(recorder) => UnstartedRecording::new(recorder.lock().await.path()),
+                    None => UnstartedRecording(None),
+                };
                 let (media_lease, lease_descriptor, io) = match self.media_server.as_ref() {
                     Some(media_server) => {
-                        if protocol_version < RUNTIME_PROFILE_PROTOCOL_VERSION {
-                            return send_rejection(
-                                normal,
-                                &request_id,
-                                command_error("configured media requires protocol version 3"),
-                            )
-                            .map_err(CommandFailure::response);
-                        }
                         let lease = match if let Some(bridge) = &timed_bridge {
                             if drainable {
                                 media_server
@@ -1516,6 +1547,7 @@ impl GatewaySession {
                     capture: VoiceCaptureState::Active,
                     media_lease,
                 });
+                unstarted_recording.0.take();
                 if let Some(recorder) = recorder {
                     self.active_recording = Some(ActiveRecording {
                         session_id,
@@ -1790,14 +1822,26 @@ impl GatewaySession {
                 // The handle's random per-recording binding prevents substitution inside a
                 // recording directory, and the live gateway-session identity in the header
                 // prevents a known handle from crossing between concurrent gateway sessions.
-                let reconciled = reconcile_recording(
+                let cancellation = self
+                    .provider_failure
+                    .clone()
+                    .unwrap_or_default()
+                    .child_token();
+                let reconciliation = reconcile_recording(
                     &settings,
                     session_id,
                     &recording_handle,
                     diarizer,
-                    self.provider_failure.clone().unwrap_or_default(),
-                )
-                .await;
+                    cancellation.clone(),
+                );
+                tokio::pin!(reconciliation);
+                let reconciled = tokio::select! {
+                    reconciled = &mut reconciliation => reconciled,
+                    _ = self.control_closed.cancelled() => {
+                        cancellation.cancel();
+                        reconciliation.await
+                    }
+                };
                 let reconciliation = match reconciled {
                     Ok(result) => client_reconciliation(&result),
                     Err(error) => {
@@ -1925,12 +1969,21 @@ impl GatewaySession {
                 // the session pinned at start. It creates no turn and touches no conversation
                 // state; the guards above are about the control channel it occupies, not about
                 // state it could disturb.
-                let processed = process_text(
-                    self.runtime.language_model(),
-                    request,
-                    self.provider_failure.clone().unwrap_or_default(),
-                )
-                .await;
+                let cancellation = self
+                    .provider_failure
+                    .clone()
+                    .unwrap_or_default()
+                    .child_token();
+                let processing =
+                    process_text(self.runtime.language_model(), request, cancellation.clone());
+                tokio::pin!(processing);
+                let processed = tokio::select! {
+                    processed = &mut processing => processed,
+                    _ = self.control_closed.cancelled() => {
+                        cancellation.cancel();
+                        processing.await
+                    }
+                };
                 let processed = match processed {
                     Ok(processed) => client_processed_text(&processed),
                     Err(error) => {
@@ -5223,6 +5276,40 @@ mod tests {
         media.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn a_refused_media_voice_start_leaves_no_recording_file() {
+        let key_env = "CONVERSATION_SESSION_RECORDING_KEY_REFUSED_START";
+        std::env::set_var(key_env, FAKE_RECORDING_KEY);
+        let directory = TempDir::new().unwrap();
+        let media = Arc::new(
+            MediaServer::bind(MediaServerConfig::loopback())
+                .await
+                .unwrap(),
+        );
+        let session_id = SessionId::new(705);
+        // Version 3 passes the version check and is then refused by the taken reservation.
+        media.reserve(session_id).await.unwrap();
+        let session = media_voice_session(&media, session_id)
+            .with_recording(RecordingSettings::new(directory.path(), key_env).unwrap());
+        let mut gateway = InMemoryGateway::start(session).await;
+        for version in [2, 3] {
+            gateway
+                .write(&format!(
+                    r#"{{"protocol_version":{version},"type":"start_voice_session","request_id":"refused"}}"#
+                ))
+                .await;
+            assert_rejected_message(&gateway.read_message().await, "refused", "invalid_state");
+            assert_eq!(
+                std::fs::read_dir(directory.path()).unwrap().count(),
+                0,
+                "a refused version {version} start left a recording file"
+            );
+        }
+        gateway.close().await;
+        media.shutdown().await;
+        std::env::remove_var(key_env);
+    }
+
     /// Catches the production break where a failed reservation produces an
     /// accepted response or replaces the already-authoritative registry entry.
     #[tokio::test]
@@ -6162,11 +6249,18 @@ mod tests {
             .await
             .expect("fake language request never started");
 
-        write_command(
-            &mut input,
-            r#"{"protocol_version":1,"type":"interrupt_turn","request_id":"interrupt-1","turn_id":"1"}"#,
-        )
-        .await;
+        // Written at once, so all four are read before the cancelled turn settles.
+        let mut pipelined = Vec::new();
+        for id in 1..=4 {
+            write_command(
+                &mut pipelined,
+                &format!(
+                    r#"{{"protocol_version":1,"type":"interrupt_turn","request_id":"interrupt-{id}","turn_id":"1"}}"#
+                ),
+            )
+            .await;
+        }
+        input.write_all(&pipelined).await.unwrap();
         timeout(TEST_TIMEOUT, language.connection_reaped.wait())
             .await
             .expect("language cancellation did not reap the request while stdout was blocked");
@@ -8295,6 +8389,60 @@ mod tests {
         });
         assert!(pause_accepted < paused);
         assert!(resume_accepted < resumed);
+    }
+
+    #[tokio::test]
+    async fn a_command_half_written_while_a_pause_completes_is_still_read() {
+        let (_input, input_receiver) = mpsc::channel(8);
+        let language = Arc::new(MockGenerationLanguageModel::new(Vec::<String>::new()));
+        let capture = GatedVoiceCaptureControl::new();
+        let session = session_with_interactive_voice_and_capture(
+            input_receiver,
+            language,
+            no_speech_frames(),
+            capture.clone(),
+        );
+        let mut gateway = InMemoryGateway::start(session).await;
+        gateway
+            .write(r#"{"protocol_version":1,"type":"start_voice_session","request_id":"voice-1"}"#)
+            .await;
+        gateway
+            .read_until(|message| message.contains(r#""type":"voice_session_started""#))
+            .await;
+        gateway
+            .write(r#"{"protocol_version":1,"type":"pause_voice_capture","request_id":"pause-1"}"#)
+            .await;
+        timeout(TEST_TIMEOUT, capture.pause_started.wait())
+            .await
+            .expect("pause was never invoked on the capture control");
+
+        let payload = r#"{"protocol_version":1,"type":"status","request_id":"split"}"#;
+        gateway
+            .input
+            .write_all(&(payload.len() as u32).to_be_bytes())
+            .await
+            .unwrap();
+        gateway
+            .input
+            .write_all(&payload.as_bytes()[..5])
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        capture.pause_release.set();
+        gateway
+            .read_until(|message| message.contains(r#""request_id":"pause-1""#))
+            .await;
+        gateway
+            .input
+            .write_all(&payload.as_bytes()[5..])
+            .await
+            .unwrap();
+        gateway
+            .read_until(|message| {
+                message_type(message) == "status" && message.contains(r#""request_id":"split""#)
+            })
+            .await;
+        gateway.close().await;
     }
 
     #[tokio::test]
@@ -11456,27 +11604,93 @@ max_error_bytes = 65536
         assert!(exited.is_ok(), "bounded rejection leaves gateway healthy");
     }
 
+    struct PendingRecovery {
+        started: Arc<Notify>,
+        finished: Arc<Notify>,
+    }
+
+    impl TranscriptionDiarizer for PendingRecovery {
+        fn diarize<'a>(
+            &'a self,
+            windows: MeetingAudioWindows,
+            cancellation: CancellationToken,
+        ) -> AdapterFuture<'a, DiarizationResult> {
+            Box::pin(async move {
+                self.started.notify_one();
+                cancellation.cancelled().await;
+                drop(windows);
+                self.finished.notify_one();
+                Err(AdapterError::new("synthetic cancellation"))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn process_text_on_control_eof_cancels_provider_work() {
+        let language = HoldOpenLanguageServer::start().await;
+        let closed = CancellationToken::new();
+        let session = GatewaySession::new(runtime_for(language.endpoint()), status())
+            .with_test_session_id(SessionId::new(1))
+            .with_control_closed(closed.clone());
+        let mut gateway = InMemoryGateway::start(session).await;
+        gateway
+            .write(r#"{"protocol_version":3,"type":"process_text","request_id":"process","session_id":"1","instructions":"summarise","input":"fixture","output_schema":{"type":"object"},"max_output_bytes":4096}"#)
+            .await;
+        timeout(TEST_TIMEOUT, language.request_started.wait())
+            .await
+            .expect("text processing never reached the language provider");
+        closed.cancel();
+        timeout(TEST_TIMEOUT, language.connection_reaped.wait())
+            .await
+            .expect("control EOF did not cancel text processing");
+        assert!(gateway
+            .read_message()
+            .await
+            .contains(r#""type":"command_rejected""#));
+        gateway.close().await;
+    }
+
+    #[tokio::test]
+    async fn reconcile_recording_on_control_eof_cancels_and_joins_provider_work() {
+        let directory = TempDir::new().unwrap();
+        let key_env = "RUNTIME_GATEWAY_RECONCILE_CANCEL_SYNTHETIC_KEY";
+        std::env::set_var(key_env, FAKE_RECORDING_KEY);
+        let settings = RecordingSettings::new(directory.path(), key_env).unwrap();
+        let session_id = SessionId::new(41);
+        let mut recorder =
+            conversation_runtime::SessionRecorder::start(&settings, session_id).unwrap();
+        recorder.finalize().unwrap();
+        let handle = recorder.handle().to_owned();
+        let closed = CancellationToken::new();
+        let started = Arc::new(Notify::new());
+        let finished = Arc::new(Notify::new());
+        let session = GatewaySession::new(unused_runtime(), status())
+            .with_test_session_id(session_id)
+            .with_control_closed(closed.clone())
+            .with_recording(settings)
+            .with_reconciliation(Arc::new(PendingRecovery {
+                started: started.clone(),
+                finished: finished.clone(),
+            }));
+        let mut gateway = InMemoryGateway::start(session).await;
+        gateway
+            .write(&format!(
+                r#"{{"protocol_version":3,"type":"reconcile_recording","request_id":"reconcile","session_id":"41","recording_handle":"{handle}"}}"#
+            ))
+            .await;
+        timeout(TEST_TIMEOUT, started.notified()).await.unwrap();
+        closed.cancel();
+        timeout(TEST_TIMEOUT, finished.notified())
+            .await
+            .expect("control EOF did not cancel reconciliation");
+        let response = gateway.read_message().await;
+        assert_rejected_message(&response, "reconcile", "adapter_failure");
+        gateway.close().await;
+        std::env::remove_var(key_env);
+    }
+
     #[tokio::test]
     async fn restart_recovery_on_control_eof_cancels_and_joins_provider_work() {
-        struct PendingRecovery {
-            started: Arc<Notify>,
-            finished: Arc<Notify>,
-        }
-        impl TranscriptionDiarizer for PendingRecovery {
-            fn diarize<'a>(
-                &'a self,
-                windows: MeetingAudioWindows,
-                cancellation: CancellationToken,
-            ) -> AdapterFuture<'a, DiarizationResult> {
-                Box::pin(async move {
-                    self.started.notify_one();
-                    cancellation.cancelled().await;
-                    drop(windows);
-                    self.finished.notify_one();
-                    Err(AdapterError::new("synthetic cancellation"))
-                })
-            }
-        }
         let directory = TempDir::new().unwrap();
         let key_env = "RUNTIME_GATEWAY_RECOVERY_CANCEL_SYNTHETIC_KEY";
         std::env::set_var(key_env, FAKE_RECORDING_KEY);

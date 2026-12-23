@@ -46,8 +46,11 @@ Kind9 is mandatory, success-only and exactly10..73 body bytes (9 plus the
 1..64-byte bridge identifier). No trailing bytes or credential echo is allowed.
 After authenticating kind1, Runtime writes AND flushes exactly one kind9 before
 attaching playback or admitting media. Timed authentication read, validation and
-confirmation flush share one absolute2s deadline. Invalid/expired/active or
-mismatched credentials/source/bridge close without a negative response. Any
+confirmation flush share one absolute2s deadline. Invalid/expired or
+mismatched credentials/source/bridge close without a negative response. A
+connection that authenticates while an earlier one is still open replaces it:
+the earlier connection closes and settles first, within the same deadline. After
+an admitted capture finish no connection is replaced or admitted. Any
 post-authentication failure or cancellation releases only that exact connection.
 
 Every new/reconnected bridge socket must read the entire matching kind9 under

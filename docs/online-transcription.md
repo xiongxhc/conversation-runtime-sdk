@@ -6,8 +6,8 @@ exact-replacement `env` object, `startupAbortSignal`, and
 legacy inheritance. Pass only non-secret allowlisted loader values to a private
 executable that loads Runtime-owned credentials and `exec`s the gateway; the SDK
 still uses `shell:false`, exact gateway argv, and only three stdio pipes. The
-first application profile selects `5000/1000/1000` ms; SDK defaults remain
-`100/100/1000` ms. Each phase is an integer 1..30000 ms and the sum is at most
+first application profile selects `5000/1000/1000` ms; SDK defaults are
+`3000/2000/1000` ms, which let a gateway stop the providers it owns. Each phase is an integer 1..30000 ms and the sum is at most
 60000 ms. Phase deadlines use a monotonic elapsed-time clock, so wall-clock
 adjustments neither extend nor truncate cleanup grace. `cleanupOutcome` is a
 read-only content-free terminal snapshot:

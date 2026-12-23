@@ -104,6 +104,35 @@ async fn stale_disconnect_notifications_cannot_select_replacement_recording_or_r
 }
 
 #[tokio::test]
+async fn a_write_that_finishes_after_its_playback_was_cancelled_is_not_an_error() {
+    let hub = NetworkMediaHub::default();
+    hub.reserve(SOURCE, 10).await.unwrap();
+    let mut transport = hub
+        .attach_playback_transport_for_reservation(SOURCE, 10, 7)
+        .await
+        .unwrap();
+    let frame = frame_for_network_capture(
+        1,
+        PcmFormat::new(24_000, 1, PcmSampleFormat::Signed16LittleEndian).unwrap(),
+        vec![0, 0],
+    )
+    .unwrap();
+    let interruption = CancellationToken::new();
+    let playback = tokio::spawn({
+        let (hub, interruption) = (hub.clone(), interruption.clone());
+        async move { hub.enqueue_playback(SOURCE, frame, interruption).await }
+    });
+    let NetworkBridgeRequest::Playback(request) = transport.recv().await.unwrap() else {
+        panic!("playback request expected")
+    };
+    interruption.cancel();
+    assert!(playback.await.unwrap().is_err());
+    hub.mark_playback_written(SOURCE, 7, request.sequence())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn planned_finish_detach_is_exact_settles_owned_playback_and_rejects_new_work() {
     let hub = NetworkMediaHub::default();
     hub.reserve(SOURCE, 10).await.unwrap();

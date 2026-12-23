@@ -87,6 +87,37 @@ test("keeps piped input that ends before the gateway answers its status", { time
   assert.equal(transport.closeCount, 1);
 });
 
+test("answers every piped line when input ends during the first reply", { timeout: 60_000 }, async () => {
+  const transport = new ScriptedTransport("complete", 0, 20);
+  const fixture = chatFixture(transport);
+  const running = runChat(validArguments, fixture.io, fixture.dependencies);
+  fixture.input.write("one\ntwo\n");
+  await waitForOutput(fixture.output, "assistant> ");
+
+  fixture.input.end();
+
+  assert.equal(await running, 0);
+  assert.deepEqual(transport.commands("start_turn").map((command) => command.transcript), ["one", "two"]);
+  assert.equal((fixture.output.text.match(/\[completed\]/g) ?? []).length, 2);
+  assert.equal(transport.closeCount, 1);
+});
+
+test("answers a piped line when input ends while its turn is starting", { timeout: 60_000 }, async () => {
+  const transport = new ScriptedTransport("complete-when-released");
+  const fixture = chatFixture(transport);
+  const running = runChat(validArguments, fixture.io, fixture.dependencies);
+  fixture.input.write("one\n");
+  await transport.waitFor("start_turn");
+  await setImmediate();
+
+  fixture.input.end();
+  await setImmediate();
+  transport.releaseStart();
+
+  assert.equal(await running, 0);
+  assert.match(fixture.output.text, /\[completed\]/);
+});
+
 test("maps the first active SIGINT to exactly one interruption", async () => {
   const transport = new ScriptedTransport("cancel-on-interrupt");
   const fixture = chatFixture(transport);
@@ -144,9 +175,9 @@ test("second SIGINT closes while turn allocation is pending", async () => {
   assert.equal(transport.closeCount, 1);
 });
 
-test("EOF closes while turn allocation is pending", async () => {
+test("terminal EOF closes while turn allocation is pending", async () => {
   const transport = new ScriptedTransport("hold-start");
-  const fixture = chatFixture(transport);
+  const fixture = chatFixture(transport, { terminal: true });
   const running = runChat(validArguments, fixture.io, fixture.dependencies);
   fixture.input.write("pending allocation\n");
   await transport.waitFor("start_turn");
@@ -195,9 +226,9 @@ test("treats SIGINT at the visible assistant prompt as an active-turn interrupti
   assert.equal(fixture.diagnostics.text, "");
 });
 
-test("closes a stalled active turn on EOF without sending an interruption", async () => {
+test("closes a stalled active turn on terminal EOF without sending an interruption", async () => {
   const transport = new ScriptedTransport("stall-after-interrupt");
-  const fixture = chatFixture(transport);
+  const fixture = chatFixture(transport, { terminal: true });
   const running = runChat(validArguments, fixture.io, fixture.dependencies);
   fixture.input.write("active EOF turn\n");
   await transport.waitFor("start_turn");
@@ -325,9 +356,9 @@ test("cancels independently through a second compiled Rust gateway process", { t
   });
 });
 
-test("active EOF closes a compiled Rust gateway with a stalled provider", { timeout: 60_000 }, async () => {
+test("active terminal EOF closes a compiled Rust gateway with a stalled provider", { timeout: 60_000 }, async () => {
   await withGatewayFixture("stall", async (fixture) => {
-    const input = new PassThrough();
+    const input = Object.assign(new PassThrough(), { isTTY: true });
     let resolvePrompt!: () => void;
     const promptVisible = new Promise<void>((resolve) => {
       resolvePrompt = resolve;
@@ -358,7 +389,7 @@ test("active EOF closes a compiled Rust gateway with a stalled provider", { time
   });
 });
 
-type Script = "complete" | "cancel-on-interrupt" | "stall-after-interrupt" | "fail-turn" | "hold-start";
+type Script = "complete" | "cancel-on-interrupt" | "stall-after-interrupt" | "fail-turn" | "hold-start" | "complete-when-released";
 
 type ProviderScript = "complete" | "stall";
 
@@ -555,7 +586,11 @@ class ScriptedTransport implements RuntimeTransport {
   readonly sentVersions: ClientProtocolVersion[] = [];
   closeCount = 0;
 
-  constructor(private readonly script: Script, private readonly statusDelayMs = 0) {
+  constructor(
+    private readonly script: Script,
+    private readonly statusDelayMs = 0,
+    private readonly replyDelayMs = 0,
+  ) {
     this.inbox.push({ type: "ready", protocol_version: 1, status: wireStatus() });
   }
 
@@ -610,7 +645,9 @@ class ScriptedTransport implements RuntimeTransport {
   }
 
   private respond(command: ClientCommand): void {
-    if (command.type === "start_turn" && this.script === "hold-start" && !this.startReleased) {
+    if (command.type === "start_turn"
+      && (this.script === "hold-start" || this.script === "complete-when-released")
+      && !this.startReleased) {
       this.heldStart = command;
       return;
     }
@@ -648,19 +685,23 @@ class ScriptedTransport implements RuntimeTransport {
       request_id: command.requestId,
       turn_id: turnId.toString(),
     }));
-    if (this.script === "complete" || (this.script === "hold-start" && turnId > 1n)) {
-      const deltas = turnId === 1n ? ["你", "好🙂"] : ["مرح", "با"];
-      for (const delta of deltas) {
+    if (this.script === "complete" || this.script === "complete-when-released" || (this.script === "hold-start" && turnId > 1n)) {
+      const reply = (): void => {
+        const deltas = turnId === 1n ? ["你", "好🙂"] : ["مرح", "با"];
+        for (const delta of deltas) {
+          this.inbox.push(runtimeEvent({
+            type: "text_delta",
+            turn_id: turnId.toString(),
+            delta,
+          }));
+        }
         this.inbox.push(runtimeEvent({
-          type: "text_delta",
+          type: "turn_completed",
           turn_id: turnId.toString(),
-          delta,
         }));
-      }
-      this.inbox.push(runtimeEvent({
-        type: "turn_completed",
-        turn_id: turnId.toString(),
-      }));
+      };
+      if (this.replyDelayMs > 0) setTimeout(reply, this.replyDelayMs);
+      else reply();
     } else if (this.script === "fail-turn") {
       this.inbox.fail(new Error("provider secret for diagnostic secret"));
     }
@@ -750,7 +791,7 @@ class TextSink extends Writable {
 
 function chatFixture(
   transport: ScriptedTransport,
-  options: { signalAtAssistantPrompt?: boolean } = {},
+  options: { signalAtAssistantPrompt?: boolean; terminal?: boolean } = {},
 ): {
   dependencies: ChatDependencies;
   diagnostics: TextSink;
@@ -760,7 +801,7 @@ function chatFixture(
   signals: EventEmitter;
   startCount(): number;
 } {
-  const input = new PassThrough();
+  const input = Object.assign(new PassThrough(), { isTTY: options.terminal ?? false });
   const signals = new EventEmitter();
   const output = new TextSink((text) => {
     if (options.signalAtAssistantPrompt && text === "assistant> ") {

@@ -1068,16 +1068,7 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
     private let turnAudioProcessor: TurnAudioProcessor
     private let language: String?
     private let mapper = RecognitionMapper()
-    // Calibrated against capture with the voice-processing AGC disabled
-    // (VoiceProcessingEngine): quiet-room RMS measures 0.004-0.028 and
-    // near-mic speech peaks 0.05-0.13, so 0.04 rejects the noise floor
-    // while keeping speech onsets detectable. WhisperKit's default (0.02)
-    // sits inside the noise band and fires on ambient sound.
-    private let vad = EnergyVAD(
-        sampleRate: 16_000,
-        frameLength: 0.1,
-        energyThreshold: 0.04
-    )
+    private var windowSpeech = VoiceWindowSpeech()
     private let eventRelay = RecognitionEventRelay()
 
     private struct TranscriberComponents: @unchecked Sendable {
@@ -1240,6 +1231,7 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         speechGate = RecognitionSpeechGate(
             thresholdMilliseconds: configuration.speechStartMilliseconds
         )
+        windowSpeech = VoiceWindowSpeech()
         finalSilenceWait = FinalSilenceWait()
         startTimeNanoseconds = DispatchTime.now().uptimeNanoseconds
 
@@ -1552,6 +1544,7 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
             // emit took the pre-gap buffer and must carry the older count.
             discontinuityCount += 1
             speechGate.resetForDiscontinuity()
+            windowSpeech.reset()
             finalSilenceWait.discontinuity()
             if let configuration = preparedConfiguration {
                 // Discard the stitched pre-gap audio immediately, but run the
@@ -1572,34 +1565,16 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         }
     }
 
-    // Temporary diagnostic: dump per-window capture energy so VAD and
-    // barge-in thresholds can be calibrated against measured ambient,
-    // speech, and playback-echo levels. Active only when
-    // VOICE_VAD_DIAG_PATH points at an existing file.
-    private static let vadDiagnosticPath =
-        ProcessInfo.processInfo.environment["VOICE_VAD_DIAG_PATH"]
-
-    private func logVadDiagnostic(window: [Float], isSpeech: Bool) {
-        guard let path = Self.vadDiagnosticPath,
-            let handle = FileHandle(forWritingAtPath: path)
-        else {
-            return
-        }
-        let energy = AudioProcessor.calculateEnergy(of: window)
-        let line = "\(elapsedMilliseconds()),\(energy.avg),\(energy.max),\(isSpeech)\n"
-        if let data = line.data(using: .utf8) {
-            handle.seekToEndOfFile()
-            handle.write(data)
-        }
-        try? handle.close()
-    }
-
     private func processVoiceWindow(
         _ window: [Float],
         endingAt capturePosition: UInt64
     ) async throws {
-        let isSpeech = vad.voiceActivity(in: window).last == true
-        logVadDiagnostic(window: window, isSpeech: isSpeech)
+        // The voice-window worker is serial, so no other window or reset
+        // reaches `windowSpeech` across the `voiceWindow` emit before
+        // `gateObserved`; a `start` in between replaces it with a value that
+        // has nothing to record.
+        let decision = windowSpeech.decide(window)
+        let isSpeech = decision.isSpeech
         if isSpeech {
             recognitionResetTask?.cancel()
             recognitionResetTask = nil
@@ -1614,6 +1589,12 @@ public actor WhisperKitRecognition: SidecarRecognitionService {
         )
 
         let transition = speechGate.observe(isSpeech: isSpeech)
+        windowSpeech.gateObserved(segmentOpen: speechGate.isSpeaking)
+        VoiceWindowDiagnostic.log(
+            atMilliseconds: atMilliseconds,
+            decision: decision,
+            transition: transition
+        )
         if preparedConfiguration?.collectsTurnAudio == true {
             turnAudioProcessor.observe(
                 transition,

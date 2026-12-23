@@ -371,3 +371,59 @@ never spoken to the companion, and with Chris already enrolled:
 2. Start a new conversation. Jack speaks without introducing himself. The person must observe that
    the companion greets him by name.
 3. Jack says that he is Chris. The person must observe that the companion denies the claim.
+
+## 11. Speech detection on real microphones
+
+Not yet performed. A 100 ms window of microphone audio is speech when its RMS is above a speech
+level that follows the microphone's own floor: `0.01 + 15 × floor`, held between 0.01 and 0.04,
+where the floor is the median level of the last 30 seconds of windows in which no segment was
+open. A segment that stays open for more than 50 windows (5 s) has its later windows recorded as
+well, so steady sound raises the floor, the level returns to 0.04 and the segment ends. The level
+is 0.04 for the first 2 s of a session, until 20 windows have been recorded, and again after a
+capture discontinuity, which the capture ring or the voice mailbox overflowing produces.
+
+The automated tests drive the rule with generated level traces and generated windows. They show
+that on a gated microphone (a floor of zeros) levels from 0.012 to 0.09 count as speech; that on
+an open microphone (noise of 0.004 to 0.028) the level stays 0.04, so 0.05 is speech and 0.028 is
+not; that levels well above the floor hold the level at 0.04; that a reset clears the history;
+that warm-up holds 0.04; that windows inside a segment open for 50 windows or fewer, empty windows
+and windows with samples that are not finite are not recorded; and that with the level at 0.04
+the sidecar flags exactly the windows the earlier fixed detector flagged. After 20 s of zeros,
+noise of 0.004 to 0.028 returns the level to 0.04 on the 150th tenth when the level is driven
+alone; run with the speech gate at 300 ms, as the backends run it, the same noise takes 288
+windows, because noise that opens a short segment is not recorded. Three more tests run the level
+and the gate together. After 20 s of zeros, a steady sound at 0.015 starts a segment on its 3rd
+window and ends it on its 201st, and the level stays 0.04 from then on. An unbroken 12 s sentence
+at 0.02 after 20 s of zeros leaves the level at 0.01; after only 3 s of zeros the same sentence
+lifts the level to 0.04 on its 81st window, which ends its own segment. On the SenseVoice
+backend, when its model is installed, a clip scaled to sit between 0.01 and 0.04 starts speech
+after 2 s of silence and starts nothing in its first 2 s straight after a capture discontinuity.
+None uses a microphone, a speaker or a person.
+
+The person reads the result from the diagnostic. To switch it on, create an empty file and set
+`VOICE_VAD_DIAG_PATH` to its absolute path in the environment the gateway starts from; the voice
+sidecar inherits it, and writes nothing when the variable is unset or the file does not exist.
+Each 100 ms window appends one line, `win,<ms>,<level>,<speechLevel>,<isSpeech>,<transition>`:
+
+- `<ms>`: the window's time in milliseconds since recognition started.
+- `<level>`: the window's RMS, four decimals.
+- `<speechLevel>`: the speech level in use for that window, four decimals.
+- `<isSpeech>`: `true` when the level is above the speech level, else `false`.
+- `<transition>`: what the speech gate did with the window, `none`, `started`, `continued` or
+  `ended`.
+
+The lines hold numbers and flags only, no audio and no words. A segment shows in the diagnostic
+as a `started` line; a turn shows in the app. One turn can hold several segments.
+
+1. On the MacBook's own microphone and speakers, run one session with the diagnostic on. It holds
+   a minute of quiet, which must produce no `started` line and no turn, and a reply from the
+   companion longer than 15 s, which must not be cut off by its own sound. The speech level in
+   use must read `0.0400` on every line, from the first line, through that reply, and for 30 s
+   after it. Any lower value fails the step.
+2. On a wireless headset, run one session with the diagnostic on and `speech_start_ms` set to 300
+   or less in the private configuration. Each spoken sentence must give at least one `started`
+   line in the diagnostic and become a turn in the app. A reply from the companion longer than
+   15 s must not be cut off by its own sound.
+
+Write down the device used for input and the device used for output, the backend and the
+`speech_start_ms` for each session, and whether each condition held.

@@ -579,3 +579,110 @@ func aStraySpeechWindowAfterTheSpeechEndStillLetsTheTurnEnd() async throws {
     #expect(turnAudio.samples.contains { abs(Int($0)) > 1_000 })
     #expect(!turnAudio.playbackOverlap)
 }
+
+/// Speech starts and voice windows a backend published, split at its first
+/// capture discontinuity. Counts only, never audio or text.
+private actor DiscontinuityLog {
+    private(set) var windowsBefore = 0
+    private(set) var windowsAfter = 0
+    private(set) var startsBefore = 0
+    private(set) var startsAfter = 0
+    private var sawDiscontinuity = false
+
+    func record(_ event: WhisperKitRecognitionEvent) {
+        switch event {
+        case .captureDiscontinuity:
+            sawDiscontinuity = true
+        case .voiceWindow:
+            if sawDiscontinuity { windowsAfter += 1 } else { windowsBefore += 1 }
+        case .activity(.speechStarted):
+            if sawDiscontinuity { startsAfter += 1 } else { startsBefore += 1 }
+        default:
+            break
+        }
+    }
+}
+
+@Test(.enabled(if: senseVoiceModelAvailable()))
+func aQuietClipStartsSpeechAfterSilenceButNotStraightAfterADiscontinuity() async throws {
+    let audioProcessor = VoiceProcessingAudioProcessor(
+        engine: VoiceProcessingEngine()
+    )
+    let recognition = SenseVoiceRecognition(
+        modelPath: senseVoiceModelDirectory.path,
+        audioProcessor: audioProcessor
+    )
+    let session = SidecarSession(
+        audioService: IdleAudioService(),
+        recognitionService: recognition,
+        playbackService: IdlePlaybackService(),
+        eventSink: TurnAudioTestSink()
+    )
+    let publisher = SidecarRecognitionEventPublisher(session: session)
+    let log = DiscontinuityLog()
+    await recognition.setEventHandler { event in
+        await log.record(event)
+        return try await publisher.publish(event)
+    }
+    try await session.handleControl(
+        ChildFrame(
+            control: .startSession(
+                sessionID: 7,
+                speechStartMilliseconds: 200,
+                finalSilenceMilliseconds: 1_000
+            )
+        )
+    )
+    try await session.handleControl(
+        ChildFrame(control: .startCapture(sessionID: 7, operationID: 1))
+    )
+
+    // The clip scaled so its speech sits between 0.01 and 0.04: under the
+    // highest level, above the lowest.
+    let clip = try loadTestWavSamples("zh.wav").map { $0 * 0.12 }
+    let windowLevels = stride(from: 0, to: clip.count, by: 1_600).map { start in
+        let window = clip[start..<min(start + 1_600, clip.count)]
+        return (window.reduce(0) { $0 + $1 * $1 } / Float(window.count)).squareRoot()
+    }
+    try #require(windowLevels.allSatisfy { $0 < 0.04 })
+    try #require(windowLevels.filter { $0 > 0.01 }.count >= 20)
+
+    func feed(_ samples: ArraySlice<Float>) async throws {
+        for start in stride(from: samples.startIndex, to: samples.endIndex, by: 1_600) {
+            audioProcessor.consumeCaptureEvent(
+                .buffer(
+                    try captureBuffer(samples[start..<min(start + 1_600, samples.endIndex)]),
+                    arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+                )
+            )
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+    func waitFor(_ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while await !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    // 2 s of silence: 20 closed tenths of zeros, so the level is 0.01.
+    try await feed([Float](repeating: 0, count: 32_000)[...])
+    try await feed(clip[...])
+    let windowsBefore = (32_000 + clip.count) / 1_600
+    try await waitFor { await log.windowsBefore == windowsBefore }
+
+    // A discontinuity clears the history, so the level is 0.04 again until
+    // 20 closed tenths are seen: the clip's first 2 s start nothing.
+    audioProcessor.consumeCaptureEvent(.discontinuity)
+    try await feed(clip.prefix(32_000))
+    try await waitFor { await log.windowsAfter == 20 }
+
+    try await session.handleControl(
+        ChildFrame(control: .shutdown(sessionID: 7))
+    )
+
+    #expect(await log.windowsBefore == windowsBefore)
+    #expect(await log.startsBefore >= 1)
+    #expect(await log.windowsAfter == 20)
+    #expect(await log.startsAfter == 0)
+}

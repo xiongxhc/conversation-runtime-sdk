@@ -90,7 +90,9 @@ struct SenseVoiceSegmentTracker: Sendable {
 
 enum SenseVoiceDecodeRequest: Equatable, Sendable {
     case partial
-    case final
+    /// Decodes up to the capture position the speech ended at, however much
+    /// has been captured by the time the request runs.
+    case final(speechEnd: UInt64)
     case reset
 }
 
@@ -192,7 +194,7 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
     private var finalSilenceWait = FinalSilenceWait()
     /// Speech started since the turn buffer last restarted.
     private var turnHoldsSpeech = false
-    private var tracker = SenseVoiceSegmentTracker()
+    private(set) var tracker = SenseVoiceSegmentTracker()
     private var turnEpoch: UInt64 = 0
     /// Capture discontinuities published to the session, which counts them
     /// too; a turn end carries the count it was taken at.
@@ -448,7 +450,11 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
         case .reset:
             try resetTurnBuffer()
         case .partial, .final:
-            guard let job = beginDecode() else {
+            var speechEnd = UInt64.max
+            if case .final(let position) = request {
+                speechEnd = position
+            }
+            guard let job = beginDecode(through: speechEnd) else {
                 return
             }
             let engine = job.engine
@@ -460,14 +466,15 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
         }
     }
 
-    private func beginDecode() -> DecodeJob? {
+    private func beginDecode(through position: UInt64) -> DecodeJob? {
         guard let engine,
             !workerStopState.isStopping
         else {
             return nil
         }
         let (samples, endPosition) = turnAudioProcessor.samples(
-            from: tracker.finalizedPosition
+            from: tracker.finalizedPosition,
+            through: position
         )
         guard samples.count >= Self.minimumDecodeSamples else {
             return nil
@@ -688,7 +695,7 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
                     )
                 )
             )
-            decodeMailbox?.enqueue(.final)
+            decodeMailbox?.enqueue(.final(speechEnd: capturePosition))
         }
         if finalSilenceWait.observe(isSpeech: isSpeech, transition: transition) {
             scheduleRecognitionReset()

@@ -341,15 +341,20 @@ final class TurnAudioProcessor: AudioProcessing, @unchecked Sendable {
         }
     }
 
-    /// The buffered samples from a capture position on, and the position just
-    /// past the last of them.
+    /// The buffered samples between two capture positions, and the position
+    /// just past the last of them.
     func samples(
-        from position: UInt64
+        from position: UInt64,
+        through limit: UInt64 = .max
     ) -> (samples: [Float], endPosition: UInt64) {
         stateLock.withLock {
-            let end = state.audioStartPosition &+ UInt64(state.audioSamples.count)
-            let start = min(max(position, state.audioStartPosition), end)
-            return (Array(state.audioSamples.suffix(Int(end - start))), end)
+            let first = state.audioStartPosition
+            let end = max(min(limit, first &+ UInt64(state.audioSamples.count)), first)
+            let start = min(max(position, first), end)
+            return (
+                Array(state.audioSamples[Int(start - first)..<Int(end - first)]),
+                end
+            )
         }
     }
 

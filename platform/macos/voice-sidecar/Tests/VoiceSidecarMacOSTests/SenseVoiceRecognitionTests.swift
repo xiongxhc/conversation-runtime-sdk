@@ -753,3 +753,43 @@ func elevenSilentMinutesKeepOnlyTheLastFewSeconds() async throws {
     #expect(largestBuffer <= 160_000 + 6_400)
     await recognition.stop()
 }
+
+@Test(.enabled(if: senseVoiceModelAvailable()))
+func aFinalDecodesOnlyUpToItsSpeechEnd() async throws {
+    let audioProcessor = VoiceProcessingAudioProcessor(
+        engine: VoiceProcessingEngine()
+    )
+    let recognition = SenseVoiceRecognition(
+        modelPath: senseVoiceModelDirectory.path,
+        audioProcessor: audioProcessor
+    )
+    let configuration = SidecarConfiguration(
+        sessionID: 7,
+        speechStartMilliseconds: 200,
+        finalSilenceMilliseconds: 3_000
+    )
+    try await recognition.prepare(configuration: configuration)
+    try await recognition.start(configuration: configuration)
+
+    // One capture buffer of eight windows, so the turn buffer holds 300 ms
+    // past the speech end before the final is even asked for.
+    let samples = [Float](repeating: 0.25, count: 6_400)
+        + [Float](repeating: 0, count: 6_400)
+    audioProcessor.consumeCaptureEvent(
+        .buffer(
+            try captureBuffer(samples[...]),
+            arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+        )
+    )
+    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+    while await recognition.tracker.finalizedPosition == 0,
+        ContinuousClock.now < deadline
+    {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+
+    // Four windows of speech and the one that ended it.
+    #expect(await recognition.tracker.finalizedPosition == 8_000)
+    #expect(await recognition.turnAudioProcessor.capturePosition == 12_800)
+    await recognition.stop()
+}

@@ -1790,14 +1790,26 @@ impl GatewaySession {
                 // The handle's random per-recording binding prevents substitution inside a
                 // recording directory, and the live gateway-session identity in the header
                 // prevents a known handle from crossing between concurrent gateway sessions.
-                let reconciled = reconcile_recording(
+                let cancellation = self
+                    .provider_failure
+                    .clone()
+                    .unwrap_or_default()
+                    .child_token();
+                let reconciliation = reconcile_recording(
                     &settings,
                     session_id,
                     &recording_handle,
                     diarizer,
-                    self.provider_failure.clone().unwrap_or_default(),
-                )
-                .await;
+                    cancellation.clone(),
+                );
+                tokio::pin!(reconciliation);
+                let reconciled = tokio::select! {
+                    reconciled = &mut reconciliation => reconciled,
+                    _ = self.control_closed.cancelled() => {
+                        cancellation.cancel();
+                        reconciliation.await
+                    }
+                };
                 let reconciliation = match reconciled {
                     Ok(result) => client_reconciliation(&result),
                     Err(error) => {
@@ -1925,12 +1937,21 @@ impl GatewaySession {
                 // the session pinned at start. It creates no turn and touches no conversation
                 // state; the guards above are about the control channel it occupies, not about
                 // state it could disturb.
-                let processed = process_text(
-                    self.runtime.language_model(),
-                    request,
-                    self.provider_failure.clone().unwrap_or_default(),
-                )
-                .await;
+                let cancellation = self
+                    .provider_failure
+                    .clone()
+                    .unwrap_or_default()
+                    .child_token();
+                let processing =
+                    process_text(self.runtime.language_model(), request, cancellation.clone());
+                tokio::pin!(processing);
+                let processed = tokio::select! {
+                    processed = &mut processing => processed,
+                    _ = self.control_closed.cancelled() => {
+                        cancellation.cancel();
+                        processing.await
+                    }
+                };
                 let processed = match processed {
                     Ok(processed) => client_processed_text(&processed),
                     Err(error) => {
@@ -11510,27 +11531,93 @@ max_error_bytes = 65536
         assert!(exited.is_ok(), "bounded rejection leaves gateway healthy");
     }
 
+    struct PendingRecovery {
+        started: Arc<Notify>,
+        finished: Arc<Notify>,
+    }
+
+    impl TranscriptionDiarizer for PendingRecovery {
+        fn diarize<'a>(
+            &'a self,
+            windows: MeetingAudioWindows,
+            cancellation: CancellationToken,
+        ) -> AdapterFuture<'a, DiarizationResult> {
+            Box::pin(async move {
+                self.started.notify_one();
+                cancellation.cancelled().await;
+                drop(windows);
+                self.finished.notify_one();
+                Err(AdapterError::new("synthetic cancellation"))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn process_text_on_control_eof_cancels_provider_work() {
+        let language = HoldOpenLanguageServer::start().await;
+        let closed = CancellationToken::new();
+        let session = GatewaySession::new(runtime_for(language.endpoint()), status())
+            .with_test_session_id(SessionId::new(1))
+            .with_control_closed(closed.clone());
+        let mut gateway = InMemoryGateway::start(session).await;
+        gateway
+            .write(r#"{"protocol_version":3,"type":"process_text","request_id":"process","session_id":"1","instructions":"summarise","input":"fixture","output_schema":{"type":"object"},"max_output_bytes":4096}"#)
+            .await;
+        timeout(TEST_TIMEOUT, language.request_started.wait())
+            .await
+            .expect("text processing never reached the language provider");
+        closed.cancel();
+        timeout(TEST_TIMEOUT, language.connection_reaped.wait())
+            .await
+            .expect("control EOF did not cancel text processing");
+        assert!(gateway
+            .read_message()
+            .await
+            .contains(r#""type":"command_rejected""#));
+        gateway.close().await;
+    }
+
+    #[tokio::test]
+    async fn reconcile_recording_on_control_eof_cancels_and_joins_provider_work() {
+        let directory = TempDir::new().unwrap();
+        let key_env = "RUNTIME_GATEWAY_RECONCILE_CANCEL_SYNTHETIC_KEY";
+        std::env::set_var(key_env, FAKE_RECORDING_KEY);
+        let settings = RecordingSettings::new(directory.path(), key_env).unwrap();
+        let session_id = SessionId::new(41);
+        let mut recorder =
+            conversation_runtime::SessionRecorder::start(&settings, session_id).unwrap();
+        recorder.finalize().unwrap();
+        let handle = recorder.handle().to_owned();
+        let closed = CancellationToken::new();
+        let started = Arc::new(Notify::new());
+        let finished = Arc::new(Notify::new());
+        let session = GatewaySession::new(unused_runtime(), status())
+            .with_test_session_id(session_id)
+            .with_control_closed(closed.clone())
+            .with_recording(settings)
+            .with_reconciliation(Arc::new(PendingRecovery {
+                started: started.clone(),
+                finished: finished.clone(),
+            }));
+        let mut gateway = InMemoryGateway::start(session).await;
+        gateway
+            .write(&format!(
+                r#"{{"protocol_version":3,"type":"reconcile_recording","request_id":"reconcile","session_id":"41","recording_handle":"{handle}"}}"#
+            ))
+            .await;
+        timeout(TEST_TIMEOUT, started.notified()).await.unwrap();
+        closed.cancel();
+        timeout(TEST_TIMEOUT, finished.notified())
+            .await
+            .expect("control EOF did not cancel reconciliation");
+        let response = gateway.read_message().await;
+        assert_rejected_message(&response, "reconcile", "adapter_failure");
+        gateway.close().await;
+        std::env::remove_var(key_env);
+    }
+
     #[tokio::test]
     async fn restart_recovery_on_control_eof_cancels_and_joins_provider_work() {
-        struct PendingRecovery {
-            started: Arc<Notify>,
-            finished: Arc<Notify>,
-        }
-        impl TranscriptionDiarizer for PendingRecovery {
-            fn diarize<'a>(
-                &'a self,
-                windows: MeetingAudioWindows,
-                cancellation: CancellationToken,
-            ) -> AdapterFuture<'a, DiarizationResult> {
-                Box::pin(async move {
-                    self.started.notify_one();
-                    cancellation.cancelled().await;
-                    drop(windows);
-                    self.finished.notify_one();
-                    Err(AdapterError::new("synthetic cancellation"))
-                })
-            }
-        }
         let directory = TempDir::new().unwrap();
         let key_env = "RUNTIME_GATEWAY_RECOVERY_CANCEL_SYNTHETIC_KEY";
         std::env::set_var(key_env, FAKE_RECORDING_KEY);

@@ -52,8 +52,8 @@ From the Session worktree, the complete current gates were:
 
 ```bash
 cargo fmt --all -- --check
-CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo clippy --locked --workspace --all-targets -- -D warnings
-CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked --workspace -- --test-threads=1
+CARGO_TARGET_DIR=$REPO/target cargo clippy --locked --workspace --all-targets -- -D warnings
+CARGO_TARGET_DIR=$REPO/target cargo test --locked --workspace -- --test-threads=1
 env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm run build --workspace @conversation/runtime
 env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm run build --workspace conversation-desktop
 env PATH=/opt/homebrew/bin:/opt/homebrew/opt/rustup/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm test

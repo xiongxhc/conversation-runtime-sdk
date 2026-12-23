@@ -221,7 +221,7 @@
 - [x] **Step 2: Verify native setup remains unchanged**
 
   ```bash
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked -p conversation-desktop --test runtime_setup -- --test-threads=1
+  CARGO_TARGET_DIR=$REPO/target cargo test --locked -p conversation-desktop --test runtime_setup -- --test-threads=1
   ```
 
   Expected: the existing Task 5 setup tests pass without UI-foundation changes

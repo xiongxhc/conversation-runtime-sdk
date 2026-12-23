@@ -1,6 +1,6 @@
-# Human-gated steps — online meeting profile
+# Human-gated steps
 
-Steps in the online-profile plan that an automated run must not attempt. Each is
+Steps that an automated run must not attempt. Each is
 recorded with the exact command or action a person runs. The code and tests around
 each step are implemented; only the step itself is deferred.
 
@@ -19,7 +19,7 @@ Task 8's real-provider latency tests are opt-in and must never run unattended. T
 a paid provider and report distributions rather than a pass/fail from one sample.
 
 ```bash
-cd /Users/cx/Workspace/conversation-runtime-sdk
+# from the repository root
 export OPENAI_API_KEY=...
 export GATEWAY_ONLINE_LATENCY_REAL_PROVIDER=1
 export GATEWAY_ONLINE_LATENCY_CONFIG=/absolute/path/to/private/online-gateway.toml
@@ -62,7 +62,7 @@ the provider refuses outright rather than degrades. Confirm before the first rea
 synthesis, and decide whether the runtime should reject such a schema up front.
 
 ```bash
-cd /Users/cx/Workspace/conversation-runtime-sdk
+# from the repository root
 export OPENAI_API_KEY=...            # never commit; never echo
 cargo test -p conversation-runtime-gateway --test text_processing -- --ignored --nocapture
 ```
@@ -87,9 +87,8 @@ response schema, cancellation, limits and deployment TLS without logging audio, 
 or credentials. The normal adapter tests do not call a live provider; `--ignored` is not a
 live-provider harness. No such paid run has been performed here.
 
-Keep labels window-scoped and final attribution anonymous across requests. Cross-window
-voice matching, speaker enrollment and embeddings are not implemented or authorized by this
-wire correction. Do not infer stable identity from a repeated provider label.
+Keep labels window-scoped and final attribution anonymous across requests. Diarization does no
+cross-window voice matching; naming an enrolled person is speaker identity's work (section 10). Do not infer stable identity from a repeated provider label.
 
 ## 3. Feishu client, test tenant, and real meeting acceptance
 
@@ -106,7 +105,7 @@ model download is the reason they are human-gated: it reaches Hugging Face, once
 after it runs offline.
 
 ```bash
-cd /Users/cx/Workspace/conversation-runtime-sdk/platform/diarization-sidecar
+cd $REPO/platform/diarization-sidecar
 python3.12 -m venv .venv
 .venv/bin/pip install -e .                   # pulls SpeechBrain and the torch stack, ~2.5 GB
 
@@ -118,7 +117,7 @@ from speechbrain.inference.speaker import EncoderClassifier
 
 EncoderClassifier.from_hparams(
     source="speechbrain/spkrec-ecapa-voxceleb",
-    savedir="/Users/cx/.cache/conversation-runtime/diarization",
+    savedir="$HOME/.cache/conversation-runtime/diarization",
     run_opts={"device": "cpu"},
 )
 PY
@@ -131,16 +130,16 @@ Then point the gateway at the installed console script and that directory:
 backend = "speechbrain-sidecar"
 execution = "local"
 provider = "speechbrain"
-sidecar_executable = "/Users/cx/Workspace/conversation-runtime-sdk/platform/diarization-sidecar/.venv/bin/diarization-sidecar"
+sidecar_executable = "$REPO/platform/diarization-sidecar/.venv/bin/diarization-sidecar"
 model = "speechbrain/spkrec-ecapa-voxceleb"
-model_cache_dir = "/Users/cx/.cache/conversation-runtime/diarization"
+model_cache_dir = "$HOME/.cache/conversation-runtime/diarization"
 max_speakers = 12
 ```
 
 The test-only install, which is what an automated run does, deliberately skips the heavy stack:
 
 ```bash
-cd /Users/cx/Workspace/conversation-runtime-sdk/platform/diarization-sidecar
+cd $REPO/platform/diarization-sidecar
 python3.12 -m venv .venv
 .venv/bin/pip install --no-deps -e .
 .venv/bin/pip install "pytest>=8" "numpy>=1.26,<3"

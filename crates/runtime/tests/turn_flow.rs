@@ -812,8 +812,8 @@ async fn configured_phrase_limits_control_runtime_synthesis_segments() {
 #[tokio::test]
 async fn runtime_never_synthesizes_a_phrase_above_multibyte_boundaries() {
     let cases = [
-        ("aaaaaaa。", vec!["aaaaaaa", "。"]),
-        ("aaaaaaa，", vec!["aaaaaaa", "，"]),
+        ("aaaaaaa。", vec!["aaaaaaa"]),
+        ("aaaaaaa，", vec!["aaaaaaa"]),
         ("aaaaaaa\u{2003}", vec!["aaaaaaa"]),
     ];
 

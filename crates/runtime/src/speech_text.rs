@@ -17,7 +17,11 @@ pub(super) fn normalize_speech_text(input: &str) -> Option<String> {
     }
 
     let normalized = normalized.join(" ");
-    (!normalized.is_empty()).then_some(normalized)
+    // Symbols alone give a synthesizer nothing to pronounce, and one that answers with no audio
+    // would fail the whole turn.
+    normalized
+        .contains(char::is_alphanumeric)
+        .then_some(normalized)
 }
 
 fn strip_line_prefixes(line: &str) -> (&str, bool) {
@@ -222,6 +226,16 @@ mod tests {
     use super::normalize_speech_text;
 
     #[test]
+    fn text_with_nothing_to_pronounce_is_not_spoken() {
+        for text in ["😊", "...", "— ✨ —", "？！"] {
+            assert_eq!(normalize_speech_text(text), None, "{text}");
+        }
+        for text in ["好", "7", "é", "Bye 😊"] {
+            assert_eq!(normalize_speech_text(text).as_deref(), Some(text));
+        }
+    }
+
+    #[test]
     fn removes_supported_markdown_markers_and_collapses_layout() {
         assert_eq!(
             normalize_speech_text("# 标题\n* 第一项\n这是**重点**，也是`代码`。\n```\n示例\n```")
@@ -318,8 +332,9 @@ mod tests {
 
     #[test]
     fn preserves_unsupported_hash_runs_without_heading_whitespace() {
-        assert_eq!(normalize_speech_text("##").as_deref(), Some("##"));
-        assert_eq!(normalize_speech_text("#######").as_deref(), Some("#######"));
+        for input in ["##标题", "#######标题"] {
+            assert_eq!(normalize_speech_text(input).as_deref(), Some(input));
+        }
         assert_eq!(
             normalize_speech_text("###### 标题").as_deref(),
             Some("标题。")

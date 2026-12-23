@@ -314,6 +314,40 @@ async fn speech_normalization_runs_after_utterance_boundary_selection() {
 }
 
 #[tokio::test]
+async fn a_trailing_emoji_does_not_fail_a_reply_that_was_spoken() {
+    let format = PcmFormat::new(24_000, 1, PcmSampleFormat::Signed16LittleEndian).unwrap();
+    let turn_id = TurnId::new(1);
+    let speech = Arc::new(MockStreamingSpeechSynthesizer::new([frame(
+        turn_id,
+        GenerationId::new(1),
+        UtteranceId::new(1),
+        0,
+        format,
+    )]));
+    let runtime = StreamingTurnRuntime::new(
+        context(),
+        Arc::new(MockGenerationLanguageModel::new([
+            format!("{}! ", "a".repeat(384)),
+            "😊".to_owned(),
+        ])),
+        speech.clone(),
+        Arc::new(MockContinuousAudioOutput::new()),
+    );
+
+    let mut stream = runtime
+        .start_turn(ConversationTurnSource::Text, "question")
+        .await
+        .unwrap();
+    let observed = drain(&mut stream).await;
+
+    assert_eq!(
+        observed.last(),
+        Some(&RuntimeEvent::TurnCompleted { turn_id })
+    );
+    assert_eq!(speech.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn long_response_reconstructs_ordered_multi_utterance_playback() {
     let turn_id = TurnId::new(12);
     let format = PcmFormat::new(24_000, 2, PcmSampleFormat::Float32LittleEndian).unwrap();

@@ -20,6 +20,8 @@ use tokio::{
 
 const KEY_ENV: &str = "RUNTIME_RESTART_PROCESS_SYNTHETIC_KEY";
 const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+/// A subject of these tests, unlike `PROCESS_TIMEOUT`: a gateway that lost its client stops promptly.
+const SHUTDOWN_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 static KEY_OWNER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Gateway<R = ChildStdout, W = ChildStdin> {
@@ -92,7 +94,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Gateway<R, W> {
     }
     async fn close(mut self) {
         drop(self.input.take());
-        let exited = timeout(PROCESS_TIMEOUT, self.child.wait()).await;
+        let exited = timeout(SHUTDOWN_LIMIT, self.child.wait()).await;
         if exited.is_err() {
             self.child.start_kill().unwrap();
             // Cleanup grace is separate from the unchanged five-second shutdown failure.

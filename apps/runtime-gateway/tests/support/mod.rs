@@ -19,7 +19,14 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-pub const PROCESS_TIMEOUT: Duration = Duration::from_secs(5);
+/// Outer limit only: every wait ends on its event, and a loaded machine can take seconds to start
+/// a newly built gateway. It stays below the fake sidecar's 60 s sleeps, so a child that had to be
+/// killed cannot pass by ending on its own.
+pub const PROCESS_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Set only for the run that gets a fixture past the check macOS makes on a new executable.
+#[cfg(unix)]
+pub const FIRST_RUN_ENV: &str = "CONVERSATION_FIXTURE_FIRST_RUN";
 pub const FIXTURE_MODEL_ID: &str = "fixture-private-local-model";
 
 #[cfg(unix)]
@@ -543,7 +550,31 @@ environment = "inherit"
 #[cfg(unix)]
 pub fn fake_sidecar_binary() -> PathBuf {
     static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    BINARY.get_or_init(build_fake_sidecar_binary).clone()
+    BINARY
+        .get_or_init(|| {
+            // Every cargo command replaces the built file, and with it macOS's record of the check.
+            let copy = Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join(concat!(env!("CARGO_CRATE_NAME"), "-fake-voice-sidecar"));
+            let _ = std::fs::remove_file(&copy);
+            std::fs::copy(build_fake_sidecar_binary(), &copy).unwrap();
+            run_once_before_test(&copy);
+            copy
+        })
+        .clone()
+}
+
+/// macOS checks a newly written executable on its first run. Under load that outlasts the
+/// gateway's own limits on a sidecar, so it happens here instead.
+#[cfg(unix)]
+pub fn run_once_before_test(executable: &Path) {
+    let _ = std::process::Command::new(executable)
+        .env_clear()
+        .env(FIRST_RUN_ENV, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
 }
 
 #[cfg(unix)]
@@ -700,12 +731,16 @@ impl DummySidecarFixture {
         let spawn_marker = directory.join("sidecar-spawned");
         std::fs::write(
             &sidecar_path,
-            format!("#!/bin/sh\nprintf spawned > '{}'\n", spawn_marker.display()),
+            format!(
+                "#!/bin/sh\n[ -z \"${FIRST_RUN_ENV}\" ] || exit 0\nprintf spawned > '{}'\n",
+                spawn_marker.display()
+            ),
         )
         .unwrap();
         let mut permissions = std::fs::metadata(&sidecar_path).unwrap().permissions();
         permissions.set_mode(0o700);
         std::fs::set_permissions(&sidecar_path, permissions).unwrap();
+        run_once_before_test(&sidecar_path);
         Self {
             model_path,
             sidecar_path,

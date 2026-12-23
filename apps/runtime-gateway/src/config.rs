@@ -866,6 +866,17 @@ impl GatewayConfig {
                 "memory requires a local language model: stored memories never leave this machine, so with a remote one [memory] may only hold people and voices for [speaker_identity]",
             ));
         }
+        // Speaker identity keeps the store online, but no exchange is mined for it there.
+        if !self.memory_in_use()
+            && self
+                .memory
+                .as_ref()
+                .is_some_and(|memory| memory.extraction.is_some())
+        {
+            return Err(config_error(
+                "memory extraction requires a local language model",
+            ));
+        }
         Ok(())
     }
 

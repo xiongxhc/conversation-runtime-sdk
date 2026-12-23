@@ -3277,3 +3277,23 @@ fn an_online_deployment_with_speaker_identity_keeps_the_store_and_reports_memory
     )
     .unwrap();
 }
+
+#[test]
+fn memory_extraction_refuses_a_remote_language_model() {
+    set_online_credential();
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_ONLINE_EXTRACTION";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    let fixture = tempfile::tempdir().unwrap();
+    let database = initialized_database(fixture.path());
+    let path = write_config(
+        fixture.path(),
+        &(ONLINE_CONFIG.to_owned()
+            + &memory_section(&database)
+            + "\n[memory.extraction]\n"
+            + &speaker_identity_section(key_env)),
+    );
+
+    let expected = "memory extraction requires a local language model";
+    assert_eq!(validate_error(&path), expected);
+    assert_eq!(load_error(&path), expected);
+}

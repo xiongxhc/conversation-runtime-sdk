@@ -10,7 +10,9 @@ use conversation_protocol::{
     RetrievalTraceId, SessionId, UnixTimestampMillis, MAX_MEMORY_INSPECTION_HISTORY_ITEMS,
     MAX_MEMORY_LIST_PAGE_ITEMS,
 };
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{
+    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
 
 mod people;
 mod signatures;
@@ -155,8 +157,11 @@ impl MemoryStore for SqliteMemoryStore {
             draft.provenance(),
             draft.created_at(),
         )?;
-        transaction.commit().map_err(map_sqlite_error)?;
-        self.inspect(checked_memory_id(memory_id)?, draft.created_at())
+        commit_and_read(
+            transaction,
+            checked_memory_id(memory_id)?,
+            draft.created_at(),
+        )
     }
 
     fn list(&self, now: UnixTimestampMillis) -> MemoryStoreResult<Vec<MemoryRecord>> {
@@ -216,15 +221,7 @@ impl MemoryStore for SqliteMemoryStore {
     ) -> MemoryStoreResult<MemoryRecord> {
         let mut connection = self.connection()?;
         expire_due(&mut connection, now)?;
-        connection
-            .query_row(
-                &format!("{RECORD_QUERY} WHERE m.id = ?1"),
-                [sqlite_integer(memory_id.get())?],
-                row_to_record,
-            )
-            .optional()
-            .map_err(map_sqlite_error)?
-            .ok_or_else(not_found_error)
+        read_record(&connection, memory_id)
     }
 
     fn inspect_with_sources(
@@ -411,8 +408,7 @@ impl MemoryStore for SqliteMemoryStore {
             patch.provenance(),
             patch.edited_at(),
         )?;
-        transaction.commit().map_err(map_sqlite_error)?;
-        self.inspect(memory_id, patch.edited_at())
+        commit_and_read(transaction, memory_id, patch.edited_at())
     }
 
     fn approve(
@@ -457,8 +453,7 @@ impl MemoryStore for SqliteMemoryStore {
             &evidence,
             approval.confirmed_at(),
         )?;
-        transaction.commit().map_err(map_sqlite_error)?;
-        self.inspect(memory_id, approval.confirmed_at())
+        commit_and_read(transaction, memory_id, approval.confirmed_at())
     }
 
     fn set_pinned(
@@ -518,8 +513,7 @@ impl MemoryStore for SqliteMemoryStore {
         if changed != 1 {
             return Err(conflict_error());
         }
-        transaction.commit().map_err(map_sqlite_error)?;
-        self.inspect(memory_id, changed_at)
+        commit_and_read(transaction, memory_id, changed_at)
     }
 
     fn prune_expired(&self, now: UnixTimestampMillis) -> MemoryStoreResult<usize> {
@@ -766,6 +760,31 @@ const RECORD_QUERY: &str = concat!(
     "LEFT JOIN memory_sources a ON a.id = (SELECT max(approval.id) FROM memory_sources approval ",
     "WHERE approval.memory_id = m.id AND approval.kind = 'user_approved')"
 );
+
+fn read_record(connection: &Connection, memory_id: MemoryId) -> MemoryStoreResult<MemoryRecord> {
+    connection
+        .query_row(
+            &format!("{RECORD_QUERY} WHERE m.id = ?1"),
+            [sqlite_integer(memory_id.get())?],
+            row_to_record,
+        )
+        .optional()
+        .map_err(map_sqlite_error)?
+        .ok_or_else(not_found_error)
+}
+
+/// Commits a change and returns the record as `inspect` would at `now`. The record is read
+/// before the commit, so a stored change is never reported as `Busy`.
+fn commit_and_read(
+    transaction: Transaction<'_>,
+    memory_id: MemoryId,
+    now: UnixTimestampMillis,
+) -> MemoryStoreResult<MemoryRecord> {
+    expire_due_in(&transaction, now)?;
+    let record = read_record(&transaction, memory_id)?;
+    transaction.commit().map_err(map_sqlite_error)?;
+    Ok(record)
+}
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRecord> {
     let kind = parse_kind(row.get::<_, String>(1)?).map_err(store_to_sql_conversion_error)?;

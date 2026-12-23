@@ -4,7 +4,8 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use conversation_protocol::RuntimeStatus;
+use conversation_protocol::{PrivacyMode, RuntimeStatus, SessionId};
+use conversation_runtime::validate_voice_policy;
 use conversation_runtime_gateway::GatewayConfig;
 
 /// Deliberately fake; nothing in the repository may hold a real credential.
@@ -290,6 +291,63 @@ fn an_override_moves_one_part_to_the_other_side() {
     );
     let hosts: Vec<_> = adapters.provider_hosts().iter().map(|h| h.id()).collect();
     assert_eq!(hosts, ["speech-host"]);
+}
+
+/// The voice policy a session would start with, checked as `VoiceSessionRuntime` checks it.
+#[test]
+fn every_mix_of_sides_yields_a_voice_policy_a_session_can_start_with() {
+    let fixture = Fixture::new();
+    for (header, media, expected) in [
+        ("mode = \"local\"", false, PrivacyMode::LocalOnly),
+        ("mode = \"api\"", true, PrivacyMode::Cloud),
+        (
+            "mode = \"api\"\nmode_overrides = { diarization = \"local\" }",
+            true,
+            PrivacyMode::Cloud,
+        ),
+        (
+            "mode = \"api\"\nmode_overrides = { speech = \"local\" }",
+            true,
+            PrivacyMode::Hybrid,
+        ),
+        (
+            "mode = \"api\"\nmode_overrides = { asr = \"local\" }",
+            false,
+            PrivacyMode::Hybrid,
+        ),
+        (
+            "mode = \"local\"\nmode_overrides = { language = \"api\" }",
+            false,
+            PrivacyMode::Hybrid,
+        ),
+    ] {
+        let path = fixture.write(&fixture.config(header, media));
+        let policy = GatewayConfig::load(&path)
+            .unwrap()
+            .voice
+            .unwrap()
+            .policy
+            .for_session(SessionId::new(1))
+            .unwrap();
+
+        assert_eq!(policy.privacy_mode(), expected, "{header}");
+        validate_voice_policy(&policy).unwrap_or_else(|error| panic!("{header}: {error}"));
+    }
+}
+
+/// Online diarization alone sends recordings out while the session itself stays local, which no
+/// voice privacy mode describes, so it stops startup rather than every voice session.
+#[test]
+fn online_diarization_beside_an_all_local_voice_lane_is_refused_at_load() {
+    let fixture = Fixture::new();
+    let header = "mode = \"local\"\nmode_overrides = { diarization = \"api\" }";
+
+    let error = fixture.validate(header, false).unwrap_err();
+
+    assert_eq!(
+        error,
+        "an online voice deployment must run asr, language, or speech remotely"
+    );
 }
 
 #[test]

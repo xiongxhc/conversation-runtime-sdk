@@ -13,6 +13,7 @@ use conversation_protocol::{
     ComponentDescriptor, PrivacyMode, RuntimeError, RuntimeStage, SessionId, VoiceActivity,
     VoiceSessionPolicy,
 };
+use conversation_runtime::validate_voice_policy;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -686,13 +687,13 @@ impl VoicePolicyTemplate {
         final_silence_ms: u64,
         components: Vec<ComponentDescriptor>,
     ) -> Result<Self, RuntimeError> {
-        VoiceSessionPolicy::new(
+        validate_voice_policy(&VoiceSessionPolicy::new(
             SessionId::new(1),
             privacy_mode,
             speech_start_ms,
             final_silence_ms,
             components.clone(),
-        )?;
+        )?)?;
         Ok(Self {
             privacy_mode,
             speech_start_ms,

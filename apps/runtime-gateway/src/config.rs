@@ -665,6 +665,9 @@ impl GatewayConfig {
                 components
             }
         };
+        if let Some(voice) = self.voice.as_ref() {
+            voice.policy(self.privacy_mode.into(), &components)?;
+        }
         if let Some(recording) = self.recording.as_ref() {
             recording.validate()?;
         }
@@ -820,7 +823,7 @@ impl GatewayConfig {
             .map(|voice| {
                 voice.build(
                     self.privacy_mode.into(),
-                    components,
+                    &components,
                     provider_endpoints,
                     speaker_identity.as_ref(),
                 )
@@ -1239,20 +1242,50 @@ impl VoiceConfig {
         Ok(components)
     }
 
-    fn build(
+    /// The policy every voice session starts with. An online deployment whose recognition,
+    /// language and speech are split between the two sides runs its sessions as hybrid.
+    fn policy(
         &self,
         privacy_mode: ProtocolPrivacyMode,
-        components: Vec<ComponentDescriptor>,
-        provider_endpoints: Option<ProviderEndpointOverrides<'_>>,
-        speaker_identity: Option<&SpeakerIdentitySettings>,
-    ) -> Result<GatewayVoiceAdapters, GatewayConfigError> {
-        let policy = VoicePolicyTemplate::new(
+        components: &[ComponentDescriptor],
+    ) -> Result<VoicePolicyTemplate, GatewayConfigError> {
+        let remote_parts = components
+            .iter()
+            .filter(|component| {
+                matches!(
+                    component.kind(),
+                    ComponentKind::SpeechRecognition
+                        | ComponentKind::LanguageModel
+                        | ComponentKind::SpeechSynthesis
+                ) && component.execution() == ExecutionLocation::Remote
+            })
+            .count();
+        let privacy_mode = match (privacy_mode, remote_parts) {
+            (ProtocolPrivacyMode::Cloud, 0) => {
+                return Err(config_error(
+                    "an online voice deployment must run asr, language, or speech remotely",
+                ));
+            }
+            (ProtocolPrivacyMode::Cloud, 1 | 2) => ProtocolPrivacyMode::Hybrid,
+            _ => privacy_mode,
+        };
+        VoicePolicyTemplate::new(
             privacy_mode,
             self.turn.speech_start_ms,
             self.turn.final_silence_ms,
-            components,
+            components.to_vec(),
         )
-        .map_err(runtime_error)?;
+        .map_err(runtime_error)
+    }
+
+    fn build(
+        &self,
+        privacy_mode: ProtocolPrivacyMode,
+        components: &[ComponentDescriptor],
+        provider_endpoints: Option<ProviderEndpointOverrides<'_>>,
+        speaker_identity: Option<&SpeakerIdentitySettings>,
+    ) -> Result<GatewayVoiceAdapters, GatewayConfigError> {
+        let policy = self.policy(privacy_mode, components)?;
 
         let (io, online_recognition, sidecar_turn_audio) = match self.asr.backend {
             VoiceAsrBackend::Whisperkit | VoiceAsrBackend::Sensevoice => {

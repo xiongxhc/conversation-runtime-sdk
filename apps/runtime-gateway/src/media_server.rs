@@ -379,6 +379,8 @@ struct TimedMediaState {
 struct MediaDisconnect {
     capture_at_ms: Option<u64>,
     capture_epoch: Option<u64>,
+    /// When playback queued for the next connection expires, no later than the reconnect.
+    playback_deadline: Instant,
     reconnect_deadline: Instant,
 }
 
@@ -1086,7 +1088,7 @@ async fn cleanup_connection(
         biased;
         _ = inner.cancellation.cancelled() => {},
         _ = async {
-            let _ = inner.hub.disconnect_playback_transport_for_reservation(session_id, connection.reservation_epoch, connection.connection_id, disconnect.reconnect_deadline).await;
+            let _ = inner.hub.disconnect_playback_transport_for_reservation(session_id, connection.reservation_epoch, connection.connection_id, disconnect.playback_deadline).await;
             if media_phase {
                 if let Some(at_ms) = disconnect.capture_at_ms {
                     let _ = inner.hub.deliver_disconnect_for_reservation(session_id, connection.reservation_epoch, at_ms, disconnect.capture_epoch).await;
@@ -1604,8 +1606,7 @@ impl MediaServerInner {
             {
                 return None;
             }
-            let reconnect_deadline =
-                Instant::now() + self.reconnect_window.min(self.max_playback_queue_duration);
+            let now = Instant::now();
             return Some(MediaDisconnect {
                 capture_at_ms: session.last_capture_timestamp_ms.or_else(|| {
                     session
@@ -1619,7 +1620,9 @@ impl MediaServerInner {
                     .as_ref()
                     .and_then(|state| state.epoch.as_ref())
                     .map(|epoch| epoch.capture_epoch),
-                reconnect_deadline,
+                playback_deadline: now
+                    + self.reconnect_window.min(self.max_playback_queue_duration),
+                reconnect_deadline: now + self.reconnect_window,
             });
         }
         None

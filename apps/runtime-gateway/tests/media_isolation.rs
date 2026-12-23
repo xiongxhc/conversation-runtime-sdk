@@ -912,6 +912,49 @@ async fn reconnect_after_the_configured_window_is_rejected() {
     server.shutdown().await;
 }
 
+/// The lease states the reconnect window; a shorter playback queue time must not close it early.
+#[tokio::test]
+async fn a_bridge_reconnects_within_the_stated_window_after_the_playback_queue_expires() {
+    let server = MediaServer::bind(
+        MediaServerConfig::loopback()
+            .with_lifetimes(Duration::from_secs(30), Duration::from_secs(10))
+            .with_max_playback_queue_duration(Duration::from_millis(50)),
+    )
+    .await
+    .unwrap();
+    let lease = server.reserve(SessionId::new(82)).await.unwrap();
+    let cancellation = CancellationToken::new();
+    let (_factory, mut recording, _recognition) =
+        attached_ports(&server, &lease, cancellation.clone()).await;
+    let format = PcmFormat::new(16_000, 1, PcmSampleFormat::Signed16LittleEndian).unwrap();
+    let mut bridge = authenticated_bridge(&lease).await;
+    send_capture(&mut bridge, lease.session_id(), 1, 1_000, format, b"one!").await;
+    let _ = timeout(RECEIVE_TIMEOUT, recording.recv()).await.unwrap();
+    drop(bridge);
+    assert_discontinuity(
+        timeout(RECEIVE_TIMEOUT, recording.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        1_000,
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut resumed = authenticated_bridge(&lease).await;
+    send_capture(&mut resumed, lease.session_id(), 2, 1_001, format, b"two!").await;
+    assert_recording_capture_payload(
+        timeout(RECEIVE_TIMEOUT, recording.recv())
+            .await
+            .expect("the bridge was refused inside its reconnect window")
+            .unwrap()
+            .unwrap(),
+        b"two!",
+        2,
+    );
+    cancellation.cancel();
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn credentials_and_sequence_authority_stay_bound_to_their_one_session_across_reconnect() {
     let server = MediaServer::bind(MediaServerConfig::loopback())

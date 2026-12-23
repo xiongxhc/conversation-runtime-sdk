@@ -113,7 +113,8 @@ final ordering. This is not unlimited historical deduplication/exactly-once.
 
 Speech-start alone has no completion timer. Stopped/committed counterparts wait 5 s;
 committed completion/predecessor waits 30 s; delta/completed without commit waits 5 s.
-Missing stop may preserve completed ordered wording with unknown timing after 5 s.
+Missing stop may preserve completed ordered wording with unknown timing after 5 s,
+and ends that speech then unless newer speech has started.
 Only content index 0 is supported; a missing optional delta index is allowed only
 for an already bound item. Required completed/failed indices are not guessed.
 

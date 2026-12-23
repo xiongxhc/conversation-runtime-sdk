@@ -51,6 +51,7 @@ pub(super) struct Items {
     retired: VecDeque<Retired>,
     root: Option<String>,
     released_tail: Option<String>,
+    end_owed: bool,
     ledger: Ledger,
 }
 
@@ -169,7 +170,8 @@ impl Items {
                 set_once(&mut item.end_ms, end)?;
                 item.capture.end(end, &self.ledger);
                 item.stopped_at.get_or_insert(now);
-                if first {
+                // Once the stop is taken as missing, the end of speech was already settled.
+                if first && !item.stop_missing {
                     activity = Some(RecognitionEvent::SpeechEnded);
                 }
             }
@@ -261,7 +263,14 @@ impl Items {
             .min()
     }
 
+    /// The end of speech `ready` found the provider never reported, to be delivered before the
+    /// finals it released.
+    pub(super) fn take_owed_end(&mut self) -> Option<RecognitionEvent> {
+        std::mem::take(&mut self.end_owed).then_some(RecognitionEvent::SpeechEnded)
+    }
+
     pub(super) fn ready(&mut self, now: Instant) -> Result<Vec<Completed>, AdapterError> {
+        let mut end_missing = false;
         for item in self.pending.values_mut() {
             if let Some(committed) = item.committed_at {
                 if now >= committed + FINAL_WAIT {
@@ -270,6 +279,7 @@ impl Items {
                     ));
                 }
                 if item.end_ms.is_none() && now >= committed + COUNTERPART_WAIT {
+                    end_missing |= item.start_ms.is_some() && !item.stop_missing;
                     item.stop_missing = true;
                 }
             } else if item
@@ -282,6 +292,12 @@ impl Items {
                 return Err(protocol_error("item commit deadline expired"));
             }
         }
+        // Speech that has started since then is still going on, and will report its own end.
+        self.end_owed |= end_missing
+            && !self
+                .pending
+                .values()
+                .any(|item| item.start_ms.is_some() && item.end_ms.is_none() && !item.stop_missing);
         let mut completed = Vec::new();
         loop {
             let ready = self
@@ -549,6 +565,39 @@ mod tests {
         let finals = items.ready(now + Duration::from_secs(5)).unwrap();
         assert_eq!(finals[0].text, "kept");
         assert_eq!(finals[0].end_ms, None);
+    }
+
+    #[test]
+    fn a_missing_stop_ends_speech_once_and_never_the_speech_that_followed() {
+        let now = Instant::now();
+        let started = |id: &str| json!({"type":"input_audio_buffer.speech_started","item_id":id,"audio_start_ms":0});
+        let stopped = |id: &str| json!({"type":"input_audio_buffer.speech_stopped","item_id":id,"audio_end_ms":20});
+        let committed =
+            json!({"type":"input_audio_buffer.committed","item_id":"A","previous_item_id":null});
+        for speaking_again in [false, true] {
+            let mut items = Items::default();
+            items.apply(&started("A"), now).unwrap();
+            items.apply(&committed, now).unwrap();
+            if speaking_again {
+                items.apply(&started("B"), now).unwrap();
+            }
+            items.ready(now + Duration::from_secs(4)).unwrap();
+            assert_eq!(items.take_owed_end(), None);
+            for owed in [
+                (!speaking_again).then_some(RecognitionEvent::SpeechEnded),
+                None,
+            ] {
+                items.ready(now + COUNTERPART_WAIT).unwrap();
+                assert_eq!(items.take_owed_end(), owed);
+            }
+            assert_eq!(items.apply(&stopped("A"), now).unwrap(), None);
+            if speaking_again {
+                assert_eq!(
+                    items.apply(&stopped("B"), now).unwrap(),
+                    Some(RecognitionEvent::SpeechEnded)
+                );
+            }
+        }
     }
 
     #[test]

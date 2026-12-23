@@ -791,6 +791,46 @@ async fn speech_activity_precedes_finals_and_replayed_or_late_starts_do_not_resu
 }
 
 #[tokio::test]
+async fn an_end_of_speech_the_provider_omits_is_reported_before_the_final() {
+    set_credential();
+    let mut script = vec![provider_message(
+        json!({"type":"input_audio_buffer.speech_started","item_id":"A","audio_start_ms":0}),
+    )];
+    script.extend([
+        provider_message(json!({"type":"input_audio_buffer.committed","item_id":"A","previous_item_id":null})),
+        provider_message(json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"A","content_index":0,"transcript":"kept"})),
+    ]);
+    let provider = ScriptedProvider::start(script, ScriptEnd::Hold).await;
+    let (recognizer, _capture) = held_recognizer(&provider.endpoint);
+    let cancellation = CancellationToken::new();
+    let mut stream = recognizer
+        .start(SESSION, cancellation.clone())
+        .await
+        .unwrap();
+    let observed = timeout(Duration::from_secs(15), async {
+        let mut events = Vec::new();
+        loop {
+            let event = stream.recv().await.unwrap().unwrap();
+            let last = matches!(event, RecognitionEvent::FinalizedUtterance(_));
+            events.push(event);
+            if last {
+                return events;
+            }
+        }
+    })
+    .await;
+    let _ = finish(stream, cancellation, provider).await;
+    assert!(matches!(
+        observed.unwrap().as_slice(),
+        [
+            RecognitionEvent::SpeechStarted,
+            RecognitionEvent::SpeechEnded,
+            RecognitionEvent::FinalizedUtterance(_)
+        ]
+    ));
+}
+
+#[tokio::test]
 async fn recognition_port_emits_finalized_utterances_not_local_silence_hypotheses() {
     set_credential();
     let mut script = item_events("A", None, "first");

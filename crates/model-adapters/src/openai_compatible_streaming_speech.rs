@@ -1,12 +1,11 @@
 use std::time::Duration;
 
-use reqwest::redirect::Policy;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::credential::{validate_credential_env_name, Credential};
 use crate::openai_compatible_speech::{
-    cancelled_error, http_error, speech_endpoint, validate_speech_text,
+    cancelled_error, http_error, speech_client, speech_endpoint, validate_speech_text,
     OpenAiCompatibleSpeechRequest,
 };
 use crate::wav_pcm::parse_format;
@@ -109,10 +108,7 @@ impl OpenAiCompatibleStreamingSpeechConfig {
 impl OpenAiCompatibleStreamingSpeechSynthesizer {
     pub fn new(config: OpenAiCompatibleStreamingSpeechConfig) -> Self {
         Self {
-            client: reqwest::Client::builder()
-                .redirect(Policy::none())
-                .build()
-                .expect("OpenAI-compatible streaming speech client configuration is valid"),
+            client: speech_client(config.speech.endpoint()),
             config,
         }
     }

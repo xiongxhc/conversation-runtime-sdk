@@ -1,16 +1,19 @@
 use std::sync::Arc;
 
 use conversation_model_adapters::{
-    AudioFormat, OpenAiCompatibleSpeechConfig, OpenAiCompatibleSpeechSynthesizer, SpeechRequest,
-    SpeechSynthesizer,
+    AudioFormat, OpenAiCompatibleSpeechConfig, OpenAiCompatibleSpeechSynthesizer,
+    OpenAiCompatibleStreamingSpeechConfig, OpenAiCompatibleStreamingSpeechSynthesizer,
+    SpeechRequest, SpeechSynthesizer, StreamingSpeechRequest, StreamingSpeechSynthesizer,
 };
-use conversation_protocol::TurnId;
+use conversation_protocol::{GenerationId, TurnId, UtteranceId};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tokio::time::{timeout, Duration};
 use tokio_util::sync::CancellationToken;
+
+const LOOPBACK_PROXY_TEST_CHILD: &str = "CONVERSATION_LOOPBACK_SPEECH_PROXY_TEST_CHILD";
 
 #[tokio::test]
 async fn posts_openai_compatible_wav_request_with_optional_configuration() {
@@ -476,6 +479,69 @@ async fn cancellation_after_completed_empty_audio_error_wins() {
         .unwrap_err();
 
     assert_eq!(error.message(), "speech synthesis cancelled");
+}
+
+#[tokio::test]
+async fn loopback_speech_never_uses_an_environment_proxy() {
+    for mode in ["buffered", "streaming"] {
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_endpoint = format!("http://{}", proxy.local_addr().unwrap());
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "loopback_speech_proxy_child"])
+            .env(LOOPBACK_PROXY_TEST_CHILD, mode)
+            .env("HTTP_PROXY", &proxy_endpoint)
+            .env("http_proxy", &proxy_endpoint)
+            .env("ALL_PROXY", &proxy_endpoint)
+            .env("all_proxy", &proxy_endpoint)
+            .env("NO_PROXY", "")
+            .env("no_proxy", "")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let status = tokio::select! {
+            biased;
+            _ = proxy.accept() => None,
+            status = timeout(Duration::from_secs(10), child.wait()) => Some(status),
+        };
+        let _ = child.kill().await;
+        let status = status.unwrap_or_else(|| panic!("{mode} speech text went to the proxy"));
+        assert!(status.unwrap().unwrap().success());
+    }
+}
+
+#[tokio::test]
+async fn loopback_speech_proxy_child() {
+    let Some(mode) = std::env::var_os(LOOPBACK_PROXY_TEST_CHILD) else {
+        return;
+    };
+    let server = FakeSpeechServer::success(minimal_pcm_wav()).await;
+    let config = OpenAiCompatibleSpeechConfig::new("local-model")
+        .unwrap()
+        .with_endpoint(server.endpoint())
+        .unwrap();
+    if mode == "buffered" {
+        OpenAiCompatibleSpeechSynthesizer::new(config)
+            .synthesize(
+                SpeechRequest::new(TurnId::new(1), "private text"),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    } else {
+        let config = OpenAiCompatibleStreamingSpeechConfig::new(config, 0.32).unwrap();
+        let mut frames = OpenAiCompatibleStreamingSpeechSynthesizer::new(config).stream(
+            StreamingSpeechRequest::new(
+                TurnId::new(1),
+                GenerationId::new(1),
+                UtteranceId::new(1),
+                "private text",
+            ),
+            CancellationToken::new(),
+        );
+        // Only the route matters here, not whether the tiny container has a frame.
+        let _ = frames.recv().await;
+        assert!(server.request_received().await);
+    }
 }
 
 fn synthesizer(endpoint: &str) -> OpenAiCompatibleSpeechSynthesizer {

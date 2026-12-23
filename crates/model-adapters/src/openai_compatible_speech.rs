@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use reqwest::redirect::Policy;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -161,10 +163,7 @@ impl OpenAiCompatibleSpeechConfig {
 impl OpenAiCompatibleSpeechSynthesizer {
     pub fn new(config: OpenAiCompatibleSpeechConfig) -> Self {
         Self {
-            client: reqwest::Client::builder()
-                .redirect(Policy::none())
-                .build()
-                .expect("OpenAI-compatible speech client configuration is valid"),
+            client: speech_client(&config.endpoint),
             config,
         }
     }
@@ -286,6 +285,31 @@ impl<'a> OpenAiCompatibleSpeechRequest<'a> {
     ) -> Self {
         Self::new(config, input, Some(true), Some(streaming_interval))
     }
+}
+
+/// A loopback endpoint is dialled directly: an environment proxy would carry local
+/// speech text off this machine.
+pub(crate) fn speech_client(endpoint: &reqwest::Url) -> reqwest::Client {
+    let builder = reqwest::Client::builder().redirect(Policy::none());
+    let builder = if is_loopback(endpoint) {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    builder
+        .build()
+        .expect("OpenAI-compatible speech client configuration is valid")
+}
+
+fn is_loopback(endpoint: &reqwest::Url) -> bool {
+    endpoint.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
 }
 
 pub(crate) fn speech_endpoint(endpoint: &reqwest::Url) -> reqwest::Url {

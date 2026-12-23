@@ -775,6 +775,7 @@ impl VoiceLoop {
         match exit {
             LoopExit::Shutdown(completion) => {
                 let _ = completion.send(());
+                self.deliver_waiting_events().await;
                 match cleanup_error.or(deferred_failure) {
                     Some(error) => session_failure(self.session_id, error),
                     None => VoiceSessionEvent::SessionEnded {
@@ -789,9 +790,24 @@ impl VoiceLoop {
                 },
             },
             LoopExit::Fatal(error) => {
+                self.deliver_waiting_events().await;
                 session_failure(self.session_id, cleanup_error.unwrap_or(error))
             }
         }
+    }
+
+    /// Hands a client that fell behind the reliable events still queued for it, among them the
+    /// end of a turn that the session's own end cut short.
+    async fn deliver_waiting_events(&mut self) {
+        let waiting = std::mem::take(&mut self.reliable_events);
+        let _ = cleanup_with_timeout("voice event delivery", async {
+            for event in waiting {
+                if self.events.send(event).await.is_err() {
+                    return;
+                }
+            }
+        })
+        .await;
     }
 
     async fn run_until_exit(&mut self) -> LoopExit {
@@ -4345,6 +4361,41 @@ mod tests {
             VoiceSessionEvent::Turn { event: RuntimeEvent::TurnCompleted { turn_id: ended }, .. }
                 if *ended == turn_id
         )));
+    }
+
+    fn fill_events_leaving(loop_: &VoiceLoop, free: usize) {
+        while loop_.events.capacity() > free {
+            loop_
+                .events
+                .try_send(VoiceSessionEvent::VoiceActivity {
+                    session_id: loop_.session_id,
+                    activity: VoiceActivity::SpeechContinued { at_ms: 0 },
+                })
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn events_waiting_behind_a_slow_client_are_delivered_before_the_session_ends() {
+        let (loop_, mut events, turn_id) =
+            responding_loop_with_playback(Arc::new(MockContinuousAudioOutput::new())).await;
+        fill_events_leaving(&loop_, 0);
+
+        let running = tokio::spawn(loop_.run());
+        for _ in 0..256 {
+            tokio::task::yield_now().await;
+        }
+        let mut terminals = Vec::new();
+        while let Some(event) = events.recv().await {
+            if let VoiceSessionEvent::Turn { event, .. } = event {
+                if event.is_terminal() {
+                    terminals.push(event);
+                }
+            }
+        }
+
+        assert_eq!(terminals, [RuntimeEvent::TurnCancelled { turn_id }]);
+        assert!(running.await.unwrap().is_session_terminal());
     }
 
     #[tokio::test]

@@ -793,7 +793,8 @@ export function Workspace({
     setOperationError(undefined);
     try {
       await session.interrupt();
-    } catch {
+    } catch (error) {
+      if (error instanceof CommandRejectedError || !latestSessionState.current.activeTurn) return;
       setOperationError(
         "Could not stop the response. The runtime may be disconnected. Reconnect before sending another message.",
       );

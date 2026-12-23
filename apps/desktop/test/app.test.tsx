@@ -2316,6 +2316,26 @@ describe("desktop app", () => {
     );
   });
 
+  it.each([
+    ["the runtime refuses it", streamingReply(), commandRejection()],
+    ["the turn has just ended", localState(), new Error("no active turn to interrupt")],
+  ])("keeps a healthy runtime usable when Stop is late: %s", async (_name, stateAtRejection, rejection) => {
+    const session = new FakeSession(streamingReply());
+    session.interrupt.mockImplementationOnce(async () => {
+      session.emit(stateAtRejection);
+      throw rejection;
+    });
+    render(<App connectSession={vi.fn(async () => session)} storage={memoryStorage()} />);
+    connectWithAbsolutePaths();
+    await screen.findByText("Working");
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Stop" })));
+
+    expect(session.interrupt).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Needs attention")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("catches Close rejection and allows an explicit return to setup", async () => {
     const session = new FakeSession(localState());
     session.close.mockRejectedValueOnce(new Error("native close detail"));
@@ -2585,6 +2605,11 @@ class FakeSession implements DesktopSession {
   emitMemoryExtracted(summary: MemoryExtractedSummary) {
     for (const listener of this.memoryExtractedListeners) listener(summary);
   }
+}
+
+function streamingReply(): ConversationSessionState {
+  const turn = conversationTurn(1n, "Continue", "Working", "streaming");
+  return localState({ phase: "streaming", turns: [turn], activeTurn: turn });
 }
 
 function memoryState(

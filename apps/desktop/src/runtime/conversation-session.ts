@@ -221,6 +221,11 @@ export class ConversationSession {
     if (!activeTurn) {
       throw new Error("no active turn to interrupt");
     }
+    if (this.activeTurnSource === "voice") {
+      // The gateway interrupts typed turns only; a spoken reply ends with its voice session.
+      await this.stopVoice();
+      return;
+    }
     await this.client.interrupt(activeTurn.turnId);
   }
 

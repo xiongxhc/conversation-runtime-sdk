@@ -535,6 +535,29 @@ describe("ConversationSession", () => {
     await eventually(() => expect(session.state.phase).toBe("ready"));
   });
 
+  it("stops the voice session when a spoken reply is interrupted", async () => {
+    const transport = connectedVoiceTransport();
+    const session = await ConversationSession.connect(transport);
+    await session.startVoice();
+    transport.voiceEvent({
+      type: "voice_session_started",
+      session_id: "1",
+      privacy: { privacy_mode: "local_only", components: localVoiceStatus.components },
+    });
+    transport.voiceEvent({ type: "voice_transcript_final", session_id: "1", turn_id: "1", text: "spoken question" });
+    await eventually(() => expect(session.state.phase).toBe("streaming"));
+
+    const interrupting = session.interrupt();
+    await eventually(() => expect(transport.sent.at(-1)?.type).toBe("stop_voice_session"));
+    transport.voiceTurnEvent(1n, { type: "turn_cancelled", turn_id: "1" });
+    transport.voiceEvent({ type: "voice_session_ended", session_id: "1" });
+    await interrupting;
+
+    expect(transport.sent.some((command) => command.type === "interrupt_turn")).toBe(false);
+    expect(session.state).toMatchObject({ phase: "ready", voice: { session: "idle" } });
+    await expect(session.send("typed question")).resolves.toBe(2n);
+  });
+
   it("rejects voice start while a typed turn is active", async () => {
     const transport = connectedVoiceTransport();
     const session = await ConversationSession.connect(transport);

@@ -8,7 +8,8 @@ use conversation_model_adapters::{
 };
 use conversation_protocol::{
     ConversationContextExchange, ConversationMode, GenerationId, PersonaProfile, PlaybackState,
-    ResponseControls, RuntimeEvent, RuntimeTimingMilestone, SessionId, TurnId, UtteranceId,
+    ResponseControls, RuntimeEvent, RuntimeStage, RuntimeTimingMilestone, SessionId, TurnId,
+    UtteranceId, MAX_CONVERSATION_MESSAGE_BYTES,
 };
 use conversation_runtime::{
     ConversationContext, ConversationQualityController, ConversationTurnSource,
@@ -345,6 +346,40 @@ async fn a_trailing_emoji_does_not_fail_a_reply_that_was_spoken() {
         Some(&RuntimeEvent::TurnCompleted { turn_id })
     );
     assert_eq!(speech.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_reply_longer_than_history_can_hold_stops_at_that_limit() {
+    let format = PcmFormat::new(24_000, 1, PcmSampleFormat::Signed16LittleEndian).unwrap();
+    let speech = Arc::new(ReconstructingSpeech::new(format));
+    let sentence = format!("{}. ", "a".repeat(510));
+    let runtime = StreamingTurnRuntime::new(
+        context(),
+        Arc::new(MockGenerationLanguageModel::new(vec![sentence; 40])),
+        speech.clone(),
+        Arc::new(MockContinuousAudioOutput::new()),
+    );
+
+    let mut stream = runtime
+        .start_turn(ConversationTurnSource::Text, "question")
+        .await
+        .unwrap();
+    let observed = drain(&mut stream).await;
+
+    assert!(matches!(
+        observed.last(),
+        Some(RuntimeEvent::TurnFailed { error, .. })
+            if error.stage() == RuntimeStage::LanguageModel
+    ));
+    let spoken: usize = speech
+        .requests()
+        .iter()
+        .map(|request| request.text().len())
+        .sum();
+    assert!(
+        spoken <= MAX_CONVERSATION_MESSAGE_BYTES,
+        "{spoken} bytes were spoken"
+    );
 }
 
 #[tokio::test]

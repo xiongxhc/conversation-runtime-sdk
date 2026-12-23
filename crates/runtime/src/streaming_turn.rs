@@ -14,6 +14,7 @@ use conversation_model_adapters::{
 use conversation_protocol::{
     GenerationId, PersonId, PlaybackState, RuntimeError, RuntimeErrorKind, RuntimeEvent,
     RuntimeStage, RuntimeTimingMilestone, SessionId, SpeakerTag, TurnId, UtteranceId,
+    MAX_CONVERSATION_MESSAGE_BYTES,
 };
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio::task::{AbortHandle, JoinError, JoinHandle};
@@ -29,7 +30,8 @@ use crate::{
 
 const EVENT_BUFFER_SIZE: usize = 32;
 const UTTERANCE_QUEUE_CAPACITY: usize = 2;
-const DEFAULT_MAX_RESPONSE_BYTES: usize = 64 * 1024;
+/// A longer reply could be spoken but neither remembered nor reported as completed text.
+const MAX_RESPONSE_BYTES: usize = MAX_CONVERSATION_MESSAGE_BYTES;
 
 pub struct StreamingTurnEventStream {
     events: mpsc::Receiver<RuntimeEvent>,
@@ -833,13 +835,13 @@ async fn run_streaming_turn(
                 if delta
                     .delta()
                     .len()
-                    .gt(&DEFAULT_MAX_RESPONSE_BYTES.saturating_sub(response_bytes))
+                    .gt(&MAX_RESPONSE_BYTES.saturating_sub(response_bytes))
                 {
                     let terminal = adapter_failure(
                         turn_id,
                         RuntimeStage::LanguageModel,
                         AdapterError::new(format!(
-                            "generation language response exceeds the maximum size of {DEFAULT_MAX_RESPONSE_BYTES} bytes"
+                            "generation language response exceeds the maximum size of {MAX_RESPONSE_BYTES} bytes"
                         )),
                     );
                     stop_streaming_pipeline(

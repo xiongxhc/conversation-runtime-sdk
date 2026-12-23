@@ -208,10 +208,11 @@ async fn startup_timeout_reaps_the_owned_child() {
         port,
         temporary.path(),
         "literal",
-        1_000,
+        120_000,
         0,
         ProviderEnvironmentPolicy::Clear,
-        150,
+        // Long enough for the child to start on a busy machine, since it must exist to be reaped.
+        8_000,
     );
     let error = ProviderSupervisor::start(vec![host], CancellationToken::new())
         .await

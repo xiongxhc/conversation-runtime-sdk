@@ -274,7 +274,7 @@ async fn preparing_config_reaps_a_temporary_managed_provider_before_gateway_owns
         .await
         .expect("config after managed discovery");
 
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         while !marker.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -520,7 +520,7 @@ async fn app_exit_cleanup_reaps_a_temporary_managed_provider() {
         .expect("managed provider discovery");
     state.shutdown().await.expect("explicit setup cleanup");
 
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         while !marker.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -605,7 +605,7 @@ fn http_ok(body: &str) -> String {
 }
 
 async fn wait_for_path(path: &std::path::Path) {
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         while !path.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

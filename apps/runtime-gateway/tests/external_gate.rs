@@ -23,8 +23,9 @@ use conversation_protocol::{
 use conversation_runtime::TextTurnRuntime;
 use conversation_runtime_gateway::{FrameReader, GatewayConfig, GatewaySession};
 use serde_json::{json, Value};
-use tokio::io::{duplex, AsyncWriteExt};
+use tokio::io::{duplex, AsyncWriteExt, DuplexStream};
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
@@ -65,53 +66,88 @@ impl VoiceIoFactory for SentInputFactory {
     }
 }
 
+struct Gateway {
+    _directory: tempfile::TempDir,
+    client: DuplexStream,
+    messages: FrameReader<DuplexStream>,
+    input: mpsc::Sender<Result<VoiceInputEvent, AdapterError>>,
+    language: Arc<MockGenerationLanguageModel>,
+    session: JoinHandle<bool>,
+}
+
+impl Gateway {
+    /// A gateway whose file sets the `configured` response mode.
+    fn start(configured: Option<&str>) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("memory.sqlite3");
+        SqliteMemoryStore::initialize(&database).unwrap();
+        let model = directory.path().join("asr-model");
+        std::fs::create_dir(&model).unwrap();
+        let config = directory.path().join("gateway.toml");
+        let response_mode = configured.map_or_else(String::new, |mode| {
+            format!("\n[voice]\nresponse_mode = \"{mode}\"\n")
+        });
+        std::fs::write(
+            &config,
+            support::schema_v3_offline_config_contents("http://127.0.0.1:9", &database)
+                + &response_mode
+                + &support::schema_v3_voice_lane_config_contents(&model, "http://127.0.0.1:9"),
+        )
+        .unwrap();
+        let adapters = GatewayConfig::load(&config).unwrap();
+        let (input, receiver) = mpsc::channel(8);
+        let mut voice = adapters.voice.unwrap();
+        voice.io = Arc::new(SentInputFactory(Arc::new(SentInput(Mutex::new(Some(
+            receiver,
+        ))))));
+        let language = Arc::new(MockGenerationLanguageModel::new(Vec::<String>::new()));
+        let session = GatewaySession::new(
+            TextTurnRuntime::new(adapters.context, language.clone()),
+            adapters.status,
+        )
+        .with_voice(voice, language.clone());
+        let (client, reader) = duplex(MAX_CLIENT_FRAME_BYTES * 2);
+        let (writer, output) = duplex(MAX_CLIENT_FRAME_BYTES * 2);
+        let session = tokio::spawn(async move { session.run(reader, writer).await.is_ok() });
+        Self {
+            _directory: directory,
+            client,
+            messages: FrameReader::new(output),
+            input,
+            language,
+            session,
+        }
+    }
+
+    async fn send(&mut self, command: Value) {
+        let command = command.to_string();
+        self.client
+            .write_all(&u32::try_from(command.len()).unwrap().to_be_bytes())
+            .await
+            .unwrap();
+        self.client.write_all(command.as_bytes()).await.unwrap();
+    }
+
+    async fn message(&mut self) -> Value {
+        let frame = timeout(Duration::from_secs(10), self.messages.read_frame())
+            .await
+            .expect("the gateway answered")
+            .unwrap()
+            .unwrap();
+        serde_json::from_slice(&frame).unwrap()
+    }
+}
+
 /// Whether one final transcript starts a turn, in a gateway whose file sets `configured` and
 /// whose client asks for `requested`.
 async fn a_final_starts_a_turn(configured: Option<&str>, requested: Option<&str>) -> bool {
-    let directory = tempfile::tempdir().unwrap();
-    let database = directory.path().join("memory.sqlite3");
-    SqliteMemoryStore::initialize(&database).unwrap();
-    let model = directory.path().join("asr-model");
-    std::fs::create_dir(&model).unwrap();
-    let config = directory.path().join("gateway.toml");
-    let response_mode = configured.map_or_else(String::new, |mode| {
-        format!("\n[voice]\nresponse_mode = \"{mode}\"\n")
-    });
-    std::fs::write(
-        &config,
-        support::schema_v3_offline_config_contents("http://127.0.0.1:9", &database)
-            + &response_mode
-            + &support::schema_v3_voice_lane_config_contents(&model, "http://127.0.0.1:9"),
-    )
-    .unwrap();
-    let adapters = GatewayConfig::load(&config).unwrap();
-    let (input, receiver) = mpsc::channel(8);
-    let mut voice = adapters.voice.unwrap();
-    voice.io = Arc::new(SentInputFactory(Arc::new(SentInput(Mutex::new(Some(
-        receiver,
-    ))))));
-    let language = Arc::new(MockGenerationLanguageModel::new(Vec::<String>::new()));
-    let session = GatewaySession::new(
-        TextTurnRuntime::new(adapters.context, language.clone()),
-        adapters.status,
-    )
-    .with_voice(voice, language.clone());
-    let (mut client, reader) = duplex(MAX_CLIENT_FRAME_BYTES * 2);
-    let (writer, output) = duplex(MAX_CLIENT_FRAME_BYTES * 2);
-    let session = tokio::spawn(async move { session.run(reader, writer).await.is_ok() });
-    let mut messages = FrameReader::new(output);
-
+    let mut gateway = Gateway::start(configured);
     let mut start =
         json!({"protocol_version": 3, "type": "start_voice_session", "request_id": "start"});
     if let Some(requested) = requested {
         start["response_mode"] = json!(requested);
     }
-    let start = start.to_string();
-    client
-        .write_all(&u32::try_from(start.len()).unwrap().to_be_bytes())
-        .await
-        .unwrap();
-    client.write_all(start.as_bytes()).await.unwrap();
+    gateway.send(start).await;
     for event in [
         VoiceInputEvent::Activity(VoiceActivity::SpeechStarted { at_ms: 0 }),
         VoiceInputEvent::Recognition(RecognitionEvent::Hypothesis(
@@ -119,28 +155,18 @@ async fn a_final_starts_a_turn(configured: Option<&str>, requested: Option<&str>
         )),
         VoiceInputEvent::Activity(VoiceActivity::SpeechEnded { at_ms: 0 }),
     ] {
-        input.send(Ok(event)).await.unwrap();
+        gateway.input.send(Ok(event)).await.unwrap();
     }
-    loop {
-        let frame = timeout(Duration::from_secs(10), messages.read_frame())
-            .await
-            .expect("the final transcript was reported")
-            .unwrap()
-            .unwrap();
-        let message: Value = serde_json::from_slice(&frame).unwrap();
-        if message["event"]["type"] == "voice_transcript_final" {
-            break;
-        }
-    }
+    while gateway.message().await["event"]["type"] != "voice_transcript_final" {}
     // The turn, when there is one, follows the final by at most the 600 ms final silence.
     let started = timeout(Duration::from_secs(2), async {
-        while language.requests().is_empty() {
+        while gateway.language.requests().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .is_ok();
-    session.abort();
+    gateway.session.abort();
     started
 }
 
@@ -155,6 +181,30 @@ async fn the_configured_response_mode_applies_when_the_client_names_none() {
 async fn a_client_that_names_a_response_mode_gets_it() {
     assert!(a_final_starts_a_turn(Some("external_gate"), Some("automatic")).await);
     assert!(!a_final_starts_a_turn(Some("automatic"), Some("external_gate")).await);
+}
+
+#[tokio::test]
+async fn a_client_that_cannot_authorize_responses_is_refused_the_external_gate() {
+    for version in [1, 2] {
+        let mut gateway = Gateway::start(Some("external_gate"));
+        for command in ["start_voice_session", "status"] {
+            gateway
+                .send(json!({"protocol_version": version, "type": command, "request_id": command}))
+                .await;
+            let answer = loop {
+                let message = gateway.message().await;
+                if message["request_id"] == command {
+                    break message;
+                }
+            };
+            assert_eq!(
+                answer["type"] == "command_rejected",
+                command == "start_voice_session",
+                "protocol {version}: {answer}"
+            );
+        }
+        gateway.session.abort();
+    }
 }
 
 #[test]

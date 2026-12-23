@@ -1794,10 +1794,7 @@ fn validate_remote_https_endpoint(
             "{component} endpoint host must be within 1..=253 bytes"
         )));
     }
-    if host
-        .parse::<IpAddr>()
-        .is_ok_and(|address| address.is_loopback())
-    {
+    if is_loopback_host(host) {
         return Err(config_error(format!(
             "{component} endpoint must not be a loopback address"
         )));
@@ -1814,6 +1811,16 @@ fn validate_endpoint(
         ExecutionConfig::Local => validate_loopback_http_endpoint(endpoint, component),
         ExecutionConfig::Remote => validate_remote_https_endpoint(endpoint, component),
     }
+}
+
+/// `host` as `Url::host_str` gives it, which keeps the brackets around an IPv6 address.
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 fn validate_transcription_endpoint(endpoint: &str) -> Result<(), GatewayConfigError> {
@@ -1834,15 +1841,7 @@ fn validate_transcription_endpoint(endpoint: &str) -> Result<(), GatewayConfigEr
     let host = endpoint
         .host_str()
         .ok_or_else(|| config_error("voice ASR endpoint must name a host"))?;
-    if host.is_empty()
-        || host.len() > MAX_REMOTE_ENDPOINT_HOST_BYTES
-        || host.eq_ignore_ascii_case("localhost")
-        || host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-    {
+    if host.is_empty() || host.len() > MAX_REMOTE_ENDPOINT_HOST_BYTES || is_loopback_host(host) {
         return Err(config_error(
             "voice ASR endpoint must name a remote host within 253 bytes",
         ));

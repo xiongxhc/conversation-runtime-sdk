@@ -1952,6 +1952,8 @@ fn an_online_configuration_rejects_endpoints_that_are_not_remote_https() {
     for endpoint in [
         "http://api.example.invalid/v1",
         "https://127.0.0.1:8443/v1",
+        "https://localhost/v1",
+        "https://[::1]/v1",
         "https://user:password@api.example.invalid/v1",
         "https://api.example.invalid/v1?token=value",
         "https://api.example.invalid/v1#fragment",

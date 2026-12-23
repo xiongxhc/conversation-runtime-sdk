@@ -154,6 +154,18 @@ async fn chat(
             events.push(message("Once upon a time there was a very long story. "));
             endless = true;
         }
+        "think silently" => {}
+        "stay unnamed" => {
+            events = vec![message("Nobody knows which conversation this is. ")];
+            endless = true;
+        }
+        "send too much" => {
+            events.push(event(json!({
+                "event": "confirmation_required",
+                "proposal_id": "x".repeat(70_000),
+            })));
+            events.push(event(json!({ "event": "message_end" })));
+        }
         "cut the stream" => events.push(message("This is ")),
         "report an error" => {
             events.push(event(
@@ -173,6 +185,20 @@ async fn chat(
         }
     }
     let head = futures_util::stream::iter(events);
+    if query == "think silently" {
+        let heartbeats = futures_util::stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Some((": keep-alive\n\n".to_owned(), ()))
+        });
+        let stream = head
+            .chain(heartbeats)
+            .map(Ok::<_, std::convert::Infallible>);
+        return (
+            [("content-type", "text/event-stream")],
+            Body::from_stream(stream),
+        )
+            .into_response();
+    }
     let more = futures_util::stream::unfold(endless, |endless| async move {
         if !endless {
             return None;
@@ -253,6 +279,22 @@ impl World {
 
     pub fn stop(&mut self) {
         let _ = self.stop.take().unwrap().send(());
+    }
+
+    /// Calls again as soon as the last call of this person has let go of everything.
+    pub async fn call_again(&self, subject: &str, within: Duration) -> Browser {
+        timeout(within, async {
+            loop {
+                let ticket = self.ticket(subject).await;
+                let mut browser = self.connect(&ticket).await;
+                if browser.next().await["type"] == "ready" {
+                    return browser;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the slot was never freed")
     }
 
     pub async fn stopped(&mut self) {
@@ -490,7 +532,9 @@ impl Browser {
                     answer.answer += message["delta"].as_str().unwrap();
                 }
                 "answer_end" => {
-                    assert_eq!(message["turn"], answer.turn);
+                    let turn = message["turn"].as_u64().unwrap();
+                    assert!(answer.answer.is_empty() || turn == answer.turn);
+                    answer.turn = turn;
                     answer.outcome = message["outcome"].as_str().unwrap().to_owned();
                     break;
                 }

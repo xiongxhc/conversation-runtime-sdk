@@ -1,13 +1,13 @@
 //! HTTP routes: create a call, join it, and say the server is up.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::IntoFuture;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{Request, State};
 use axum::http::header::{AUTHORIZATION, ORIGIN};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -16,11 +16,10 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::agent::RESERVED_BODY_FIELDS;
+use crate::agent::{is_usable_conversation_id, RESERVED_BODY_FIELDS};
 use crate::call::run_call;
 use crate::config::CallServerConfig;
 use crate::tickets::{
@@ -32,10 +31,31 @@ use crate::wire::{
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const MAX_FIELD_BYTES: usize = 256;
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// Sockets that have not shown a ticket yet.
 const MAX_WAITING_SOCKETS: usize = 64;
 const STOP_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Sockets that have not shown a ticket yet. A full room lets go of whoever has waited longest,
+/// because an honest page shows its ticket at once and a silent stranger does not.
+#[derive(Default)]
+struct WaitingRoom(Mutex<VecDeque<CancellationToken>>);
+
+impl WaitingRoom {
+    fn enter(&self) -> CancellationToken {
+        let mut waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.retain(|one| !one.is_cancelled());
+        if waiting.len() >= MAX_WAITING_SOCKETS {
+            if let Some(oldest) = waiting.pop_front() {
+                oldest.cancel();
+            }
+        }
+        let evicted = CancellationToken::new();
+        waiting.push_back(evicted.clone());
+        evicted
+    }
+}
 
 pub struct CallServer {
     listener: TcpListener,
@@ -47,7 +67,7 @@ struct Shared {
     service_key: [u8; 32],
     tickets: Tickets,
     slots: Arc<CallSlots>,
-    waiting: Semaphore,
+    waiting: WaitingRoom,
     agent_client: reqwest::Client,
     stopping: CancellationToken,
     calls: TaskTracker,
@@ -65,7 +85,7 @@ impl CallServer {
                     config.max_calls,
                     config.max_calls_per_subject,
                 )),
-                waiting: Semaphore::new(MAX_WAITING_SOCKETS),
+                waiting: WaitingRoom::default(),
                 agent_client: reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .pool_idle_timeout(Duration::from_secs(3))
@@ -92,7 +112,6 @@ impl CallServer {
             )
             .route("/v1/calls", post(create_call))
             .route("/v1/call", get(join_call))
-            .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
             .with_state(Arc::clone(&state));
         let sweeper = {
             let state = Arc::clone(&state);
@@ -134,12 +153,9 @@ struct CreateAgent {
     headers: HashMap<String, String>,
 }
 
-async fn create_call(
-    State(state): State<Arc<Shared>>,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Response {
-    let authorized = headers
+async fn create_call(State(state): State<Arc<Shared>>, request: Request) -> Response {
+    let authorized = request
+        .headers()
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
@@ -148,6 +164,10 @@ async fn create_call(
     if !authorized {
         return refuse(StatusCode::UNAUTHORIZED, "unauthorized");
     }
+    let body = axum::body::to_bytes(request.into_body(), MAX_REQUEST_BYTES);
+    let Ok(Ok(body)) = tokio::time::timeout(READ_TIMEOUT, body).await else {
+        return refuse(StatusCode::BAD_REQUEST, "invalid_request");
+    };
     // The parser's own message could quote the token, so it is not returned.
     let Ok(request) = serde_json::from_slice::<CreateCall>(&body) else {
         return refuse(StatusCode::BAD_REQUEST, "invalid_request");
@@ -177,7 +197,7 @@ fn grant(request: CreateCall, config: &CallServerConfig) -> Result<CallGrant, &'
     if subject.is_empty() || subject.len() > MAX_FIELD_BYTES {
         return Err("invalid_subject");
     }
-    if agent.conversation_id.len() > MAX_FIELD_BYTES {
+    if !is_usable_conversation_id(&agent.conversation_id) {
         return Err("invalid_conversation_id");
     }
     if agent.bearer_token.is_empty() {
@@ -244,12 +264,12 @@ async fn join_call(
 
 async fn answer(mut socket: WebSocket, state: Arc<Shared>) {
     let start = {
-        let Ok(_waiting) = state.waiting.try_acquire() else {
-            return end(socket, EndReason::Busy).await;
-        };
+        let evicted = state.waiting.enter();
+        let _leaves = evicted.clone().drop_guard();
         tokio::select! {
             biased;
             _ = state.stopping.cancelled() => Err(EndReason::ServerStopping),
+            _ = evicted.cancelled() => Err(EndReason::Busy),
             start = tokio::time::timeout(START_TIMEOUT, read_start(&mut socket)) => {
                 start.unwrap_or(Err(EndReason::Protocol))
             }

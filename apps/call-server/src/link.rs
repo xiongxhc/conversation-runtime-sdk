@@ -10,6 +10,7 @@ use conversation_model_adapters::{
 };
 use conversation_protocol::{GenerationId, PlaybackState, RuntimeStage, SessionId};
 use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::wire::{audio_message, Outbound, ServerMessage};
@@ -30,6 +31,8 @@ pub(crate) struct BrowserLink {
 #[derive(Default)]
 struct Playback {
     last_sequence: u32,
+    /// When sound last began to wait or was last played.
+    progress: Option<Instant>,
     unplayed: VecDeque<Unplayed>,
     unplayed_time: Duration,
     /// Sound up to this generation is no longer wanted. The runtime learns that a moment later
@@ -57,6 +60,21 @@ impl BrowserLink {
         !self.lock().unplayed.is_empty()
     }
 
+    /// When the browser must have played something by, if it holds sound.
+    pub(crate) fn stalls_at(&self) -> Option<Instant> {
+        let playback = self.lock();
+        playback
+            .progress
+            .filter(|_| !playback.unplayed.is_empty())
+            .map(|progress| progress + PLAYBACK_STALL)
+    }
+
+    /// Stops counting on sound that the browser never played.
+    pub(crate) fn forget_unplayed(&self) {
+        self.lock().drop_unplayed();
+        self.changed.notify_waiters();
+    }
+
     /// The browser finished playing everything up to `sequence`. `Err` when it was never sent.
     pub(crate) fn played(&self, sequence: u32) -> Result<Option<PlaybackReceipt>, ()> {
         let mut playback = self.lock();
@@ -73,6 +91,9 @@ impl BrowserLink {
                 playback.unplayed_time = playback.unplayed_time.saturating_sub(front.time);
                 generation = Some(front.generation);
             }
+        }
+        if generation.is_some() {
+            playback.progress = Some(Instant::now());
         }
         drop(playback);
         self.changed.notify_waiters();
@@ -172,6 +193,9 @@ impl BrowserLink {
             .ok_or_else(|| output_error("playback sequence overflowed"))?;
         playback.last_sequence = sequence;
         playback.unplayed_time += time;
+        if playback.unplayed.is_empty() {
+            playback.progress = Some(Instant::now());
+        }
         playback.unplayed.push_back(Unplayed {
             sequence,
             generation,

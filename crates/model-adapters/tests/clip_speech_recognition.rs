@@ -342,6 +342,63 @@ async fn a_long_turn_is_cut_and_joined() {
 }
 
 #[tokio::test]
+async fn silence_after_a_long_turn_is_not_sent_to_be_recognised() {
+    let server = Server::start(vec![Answer::Text("the question")]).await;
+    let mut listener = Listener::start(
+        config(&server)
+            .with_max_clip(Duration::from_secs(6))
+            .unwrap(),
+    )
+    .await;
+    listener.hear(20, SPEECH).await;
+    listener.hear(6, 0).await;
+    listener.next().await.unwrap();
+    listener.next().await.unwrap();
+    listener.expect_final(1, "the question").await;
+    assert_eq!(server.clips(), [21]);
+}
+
+#[tokio::test]
+async fn sound_that_never_pauses_ends_the_turn_at_its_limit() {
+    let server = Server::start((0..11).map(|_| Answer::Text("la")).collect()).await;
+    let mut listener = Listener::start(
+        config(&server)
+            .with_max_clip(Duration::from_secs(6))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        {
+            listener.hear(3, SPEECH).await;
+            listener.next().await
+        },
+        Ok(RecognitionEvent::SpeechStarted)
+    );
+    // Slowly enough for each part to be answered before the next one is due.
+    for _ in 0..61 {
+        listener.hear(10, 20_000).await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(listener.next().await, Ok(RecognitionEvent::SpeechEnded));
+    listener.expect_final(1, &["la"; 10].join(" ")).await;
+    assert!(
+        server.clips().iter().all(|clip| *clip <= 60),
+        "{:?}",
+        server.clips()
+    );
+}
+
+#[tokio::test]
+async fn audio_that_stops_coming_ends_the_turn() {
+    let server = Server::start(vec![Answer::Text("hello")]).await;
+    let mut listener = Listener::start(config(&server)).await;
+    listener.hear(5, SPEECH).await;
+    listener.next().await.unwrap();
+    assert_eq!(listener.next().await, Ok(RecognitionEvent::SpeechEnded));
+    listener.expect_final(1, "hello").await;
+}
+
+#[tokio::test]
 async fn a_dropped_connection_is_tried_once_more() {
     let server = Server::start(vec![Answer::Drop, Answer::Text("hello")]).await;
     let mut listener = Listener::start(config(&server)).await;

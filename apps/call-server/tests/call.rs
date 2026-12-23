@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::time::Duration;
+
 use serde_json::json;
 use support::{Browser, Upstream, World};
 
@@ -118,15 +120,7 @@ async fn hanging_up_during_an_answer_aborts_the_agent_and_frees_the_slot() {
     drop(browser);
 
     world.upstream.wait_for_abort().await;
-    // The slot is freed once everything has been let go, which is a moment later.
-    let mut browser = loop {
-        let ticket = world.ticket("ana").await;
-        let mut browser = world.connect(&ticket).await;
-        if browser.next().await["type"] == "ready" {
-            break browser;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    };
+    let mut browser = world.call_again("ana", Duration::from_secs(5)).await;
     assert_eq!(browser.ask("hello").await.answer, "You said hello.");
 }
 
@@ -254,6 +248,10 @@ async fn only_the_product_backend_can_create_a_call() {
         ),
         (call(json!({ "bearer_token": "" })), "invalid_bearer_token"),
         (
+            call(json!({ "bearer_token": "t", "conversation_id": ".." })),
+            "invalid_conversation_id",
+        ),
+        (
             call(json!({ "bearer_token": "secret-token\n" })),
             "invalid_bearer_token",
         ),
@@ -293,4 +291,75 @@ async fn an_unused_call_is_ended_when_idle() {
     let world = World::start_with("idle_seconds = 10", Upstream::start().await).await;
     let mut browser = world.call("ana").await;
     assert_eq!(browser.ended().await, "idle");
+}
+
+#[tokio::test]
+async fn interrupting_an_agent_that_is_working_silently_aborts_it_at_once() {
+    let world = World::start().await;
+    let mut browser = world.call("ana").await;
+    browser.ask("hello").await;
+    world.upstream.hear("think silently");
+    browser.speak().await;
+    while browser.until("state").await["state"] != "thinking" {}
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let interrupted = std::time::Instant::now();
+    assert_eq!(browser.ask("stop").await.outcome, "interrupted");
+    assert_eq!(browser.answer().await.answer, "You said stop.");
+    assert!(interrupted.elapsed() < Duration::from_millis(3_500));
+    assert_eq!(world.upstream.aborts(), ["conversation-token-ana"]);
+}
+
+#[tokio::test]
+async fn an_agent_that_never_names_its_conversation_cannot_keep_the_slot() {
+    let world = World::start().await;
+    let mut browser = world.call("ana").await;
+    world.upstream.hear("stay unnamed");
+    browser.speak().await;
+    browser.until("answer").await;
+    drop(browser);
+    world.call_again("ana", Duration::from_secs(8)).await;
+}
+
+#[tokio::test]
+async fn a_browser_that_plays_nothing_is_reported_and_then_idle() {
+    let world = World::start_with("idle_seconds = 10", Upstream::start().await).await;
+    let mut browser = world.call("ana").await;
+    browser.play = false;
+    world.upstream.hear("hello");
+    browser.speak().await;
+    assert_eq!(browser.until("answer_end").await["outcome"], "completed");
+    assert_eq!(browser.until("problem").await["code"], "playback");
+    assert_eq!(browser.ended().await, "idle");
+}
+
+#[tokio::test]
+async fn words_before_the_microphone_went_quiet_are_answered() {
+    let world = World::start().await;
+    let mut browser = world.call("ana").await;
+    world.upstream.hear("hello");
+    browser.sound(6, Browser::SPEECH).await;
+    assert_eq!(browser.answer().await.answer, "You said hello.");
+}
+
+#[tokio::test]
+async fn silent_strangers_cannot_keep_callers_out() {
+    let world = World::start().await;
+    let mut strangers = Vec::new();
+    for _ in 0..64 {
+        strangers.push(world.connect_raw().await);
+    }
+    let mut browser = world.call("ana").await;
+    assert_eq!(browser.ask("hello").await.answer, "You said hello.");
+    assert_eq!(strangers[0].ended().await, "busy");
+}
+
+#[tokio::test]
+async fn an_agent_event_too_large_to_show_fails_the_turn_without_the_notice() {
+    let world = World::start().await;
+    let mut browser = world.call("ana").await;
+    world.upstream.hear("send too much");
+    browser.speak().await;
+    assert_eq!(browser.until("answer_end").await["outcome"], "failed");
+    assert_eq!(browser.until("problem").await["code"], "agent");
 }

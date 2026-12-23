@@ -34,6 +34,8 @@ const PRE_ROLL_WINDOWS: usize = 3;
 const QUIET_CUT_WINDOWS: usize = 50;
 /// A turn that never pauses is ended here, whatever the detector says.
 const MAX_CLIPS_PER_TURN: usize = 10;
+/// A turn whose audio stops coming for this long, as when a headset is unplugged, is over.
+const AUDIO_GAP: Duration = Duration::from_secs(2);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024;
 const EVENT_CAPACITY: usize = 16;
@@ -228,6 +230,11 @@ struct Worker {
     /// Text of the parts already cut from this turn.
     joined: String,
     parts: usize,
+    /// Whether `clip` holds any speech. After a cut it may hold only the silence that ends the turn.
+    clip_has_speech: bool,
+    /// The turn reached its longest length: it is closing and cannot be taken up again.
+    full: bool,
+    last_audio: Instant,
     speech_run: usize,
     silence_run: usize,
     segment: u64,
@@ -251,6 +258,9 @@ impl Worker {
             clip: VecDeque::new(),
             joined: String::new(),
             parts: 0,
+            clip_has_speech: false,
+            full: false,
+            last_audio: Instant::now(),
             speech_run: 0,
             silence_run: 0,
             segment: 1,
@@ -290,6 +300,8 @@ impl Worker {
                     }
                     None => return,
                 },
+                _ = tokio::time::sleep_until(self.last_audio + AUDIO_GAP),
+                    if self.phase == Phase::Open => self.interrupted().await,
             };
             if step.is_err() {
                 return;
@@ -298,6 +310,7 @@ impl Worker {
     }
 
     async fn heard(&mut self, bytes: &[u8]) -> Result<(), Closed> {
+        self.last_audio = Instant::now();
         for sample in bytes.chunks_exact(2) {
             self.pending
                 .push(i16::from_le_bytes([sample[0], sample[1]]));
@@ -315,6 +328,7 @@ impl Worker {
         self.speech_run = if speech { self.speech_run + 1 } else { 0 };
         self.silence_run = if speech { 0 } else { self.silence_run + 1 };
         self.clip.push_back(window);
+        self.clip_has_speech |= speech;
         match self.phase {
             Phase::Idle => {
                 if self.speech_run >= self.config.speech_start_windows {
@@ -327,10 +341,13 @@ impl Worker {
                 }
             }
             Phase::Open => {
-                if self.silence_run >= self.config.final_silence_windows
-                    || (self.parts + 1 >= MAX_CLIPS_PER_TURN
-                        && self.clip.len() >= self.config.max_clip_windows)
-                {
+                self.full = self.parts + 1 >= MAX_CLIPS_PER_TURN
+                    && self.clip.len() >= self.config.max_clip_windows;
+                if self.full {
+                    // What follows belongs to the next turn, which must not repeat this one.
+                    self.speech_run = 0;
+                }
+                if self.full || self.silence_run >= self.config.final_silence_windows {
                     self.close().await?;
                 } else {
                     self.cut_or_draft(speech);
@@ -339,7 +356,7 @@ impl Worker {
             // The person went on before the answer came back. They had not finished, so the
             // turn goes on and the answer to the shorter clip is dropped.
             Phase::Closing => {
-                if self.speech_run >= self.config.speech_start_windows {
+                if !self.full && self.speech_run >= self.config.speech_start_windows {
                     if matches!(self.request, Some((Purpose::Final, _))) {
                         self.request = None;
                     }
@@ -359,11 +376,20 @@ impl Worker {
     async fn close(&mut self) -> Result<(), Closed> {
         self.phase = Phase::Closing;
         self.send(Ok(RecognitionEvent::SpeechEnded)).await?;
-        // A part still being recognised comes first; its answer starts the final.
-        if !matches!(self.request, Some((Purpose::Part, _))) {
-            self.ask(Purpose::Final);
+        // A part still being recognised comes first; its answer leads here again.
+        if matches!(self.request, Some((Purpose::Part, _))) {
+            return Ok(());
         }
-        Ok(())
+        self.finish().await
+    }
+
+    async fn finish(&mut self) -> Result<(), Closed> {
+        if self.clip_has_speech {
+            self.ask(Purpose::Final);
+            return Ok(());
+        }
+        let text = std::mem::take(&mut self.joined);
+        self.conclude(text).await
     }
 
     fn cut_or_draft(&mut self, speech: bool) {
@@ -374,8 +400,11 @@ impl Worker {
         if long_enough && !part_out {
             self.ask(Purpose::Part);
             self.clip.clear();
+            self.clip_has_speech = false;
             self.parts += 1;
-        } else if self.request.is_none() && self.last_draft.elapsed() >= self.config.draft_interval
+        } else if self.request.is_none()
+            && self.clip_has_speech
+            && self.last_draft.elapsed() >= self.config.draft_interval
         {
             self.last_draft = Instant::now();
             self.ask(Purpose::Draft);
@@ -424,25 +453,29 @@ impl Worker {
             Purpose::Part => {
                 self.joined = join(&self.joined, &text);
                 if self.phase == Phase::Closing {
-                    self.ask(Purpose::Final);
+                    self.finish().await?;
                 }
             }
             Purpose::Final => {
-                let mut text = join(&self.joined, &text);
-                truncate(&mut text, MAX_TRANSCRIPT_BYTES);
-                self.reset_turn();
-                // The detector also opens on a cough or a door. No words means no turn.
-                if text.is_empty() {
-                    return Ok(());
-                }
-                let segment = self.segment;
-                self.segment += 1;
-                let event = FinalizedUtterance::new(segment, text)
-                    .map(RecognitionEvent::FinalizedUtterance);
-                self.send(event).await?;
+                let text = join(&self.joined, &text);
+                self.conclude(text).await?;
             }
         }
         Ok(())
+    }
+
+    async fn conclude(&mut self, mut text: String) -> Result<(), Closed> {
+        truncate(&mut text, MAX_TRANSCRIPT_BYTES);
+        self.reset_turn();
+        // The detector also opens on a cough or a door. No words means no turn.
+        if text.is_empty() {
+            return Ok(());
+        }
+        let segment = self.segment;
+        self.segment += 1;
+        let event =
+            FinalizedUtterance::new(segment, text).map(RecognitionEvent::FinalizedUtterance);
+        self.send(event).await
     }
 
     /// Audio was lost or the microphone was muted. What was heard so far is still answered.
@@ -462,6 +495,8 @@ impl Worker {
         self.phase = Phase::Idle;
         self.joined.clear();
         self.parts = 0;
+        self.full = false;
+        self.clip_has_speech = self.speech_run > 0;
         self.request = None;
         // Windows heard since the turn closed may be the start of the next one.
         let kept = PRE_ROLL_WINDOWS + self.speech_run;

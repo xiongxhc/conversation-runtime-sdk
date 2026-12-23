@@ -21,7 +21,8 @@ answers `{"status":"ok"}`. On SIGTERM or Ctrl-C every call is ended and its agen
 the process exits.
 
 Put it behind the product's HTTPS, on a path that allows WebSocket upgrades. Browsers give a page the
-microphone only over HTTPS.
+microphone only over HTTPS. The proxy must also limit connections for each address and drop requests
+that arrive too slowly; the server itself only bounds how many callers without a ticket it keeps.
 
 ## 1. Your backend creates the call
 
@@ -75,13 +76,14 @@ call.end();
 ```
 
 `start` asks for the microphone, opens the socket and resolves when the server is ready. If it cannot,
-it rejects with a `CallError` whose `reason` is `microphone` or one of the `ended` reasons below, and
-lets go of the microphone. The client turns on the browser's echo cancellation; without it the agent would hear and interrupt itself.
+it rejects with a `CallError` and lets go of the microphone. Reasons are the `ended` reasons below, or
+`microphone` when it was refused or taken away. The client turns on the browser's echo cancellation; without it the agent would hear and interrupt itself.
 
 ## The socket
 
 Use this section to write another client. The page's `Origin` must be in `server.allowed_origins`.
-Text messages are JSON of at most 16 KiB. A message that breaks these rules ends the call.
+Text messages are JSON, and the browser's may be at most 16 KiB. A message that breaks these rules
+ends the call.
 
 From the browser:
 
@@ -112,7 +114,8 @@ Binary messages are 16-bit little-endian mono PCM. The browser sends plain sampl
 big-endian 32-bit numbers: `sequence`, `generation`, `sample_rate`, zero.
 
 Report `played` as sound is heard and not as it arrives. The server holds back once about 8 seconds
-are waiting, and gives up on a browser that plays nothing for 12 seconds.
+are waiting. When the browser plays nothing for 12 seconds, it reports `problem: playback` and forgets
+that sound.
 
 ## What the agent must do
 
@@ -120,12 +123,12 @@ Answer the `POST` with `text/event-stream`, one JSON object in each `data:`.
 
 | `event` | Effect |
 |---|---|
-| `conversation_bound` with `conversation_id` | Used for the later turns of the call and for the abort |
+| `conversation_bound` with `conversation_id` | Used for the later turns of the call and for the abort. Send it first: a run without it cannot be aborted |
 | `message` or `agent_message` with `answer` | Text to show and say |
 | `message_end` or `workflow_finished` | The answer is complete |
 | `error` or `aborted` | The turn failed. Its message is not passed on |
 
-Other events are ignored unless forwarded. A comment line now and then keeps a slow tool run from
+Other events are ignored unless forwarded. A forwarded event over 64 KiB fails the turn. A comment line now and then keeps a slow tool run from
 being taken for a stall (`agent.stall_seconds`).
 
 A confirmation is never given by voice: the page shows the product's own card. A misheard "yes" must

@@ -16,11 +16,13 @@ export type CallEndReason =
   | "idle"
   | "time_limit"
   | "server_stopping"
-  | "failed";
+  | "failed"
+  /** The browser took the microphone away. */
+  | "microphone";
 
 /** Why `CallClient.start` could not start a call. */
 export class CallError extends Error {
-  constructor(readonly reason: CallEndReason | "microphone") {
+  constructor(readonly reason: CallEndReason) {
     super(`the call could not start: ${reason}`);
     this.name = "CallError";
   }
@@ -58,6 +60,8 @@ export interface CallAudio {
     captureRate: number,
     onCapture: (pcm: ArrayBuffer) => void,
     onPlayed: (sequence: number) => void,
+    /** The microphone is gone, for example because the headset was unplugged. */
+    onLost: () => void,
   ): void;
   play(sequence: number, sampleRate: number, pcm: ArrayBuffer): void;
   flush(): void;
@@ -92,7 +96,7 @@ export class CallClient {
     try {
       await this.audio.open();
     } catch {
-      this.finish("failed", new CallError("microphone"));
+      this.finish("microphone");
       throw new CallError("microphone");
     }
     // `end` was called while the person was deciding about the microphone.
@@ -104,7 +108,12 @@ export class CallClient {
       this.settleStart = (error) => (error === undefined ? resolve() : reject(error));
       this.timer = setTimeout(() => this.finish("network"), READY_TIMEOUT_MS);
       const { url, createSocket } = this.options;
-      const socket = createSocket?.(url) ?? new WebSocket(url);
+      let socket: WebSocket;
+      try {
+        socket = createSocket?.(url) ?? new WebSocket(url);
+      } catch {
+        return this.finish("failed");
+      }
       this.socket = socket;
       socket.binaryType = "arraybuffer";
       socket.onopen = () => {
@@ -197,6 +206,7 @@ export class CallClient {
         if (socket.readyState === 1 && socket.bufferedAmount < MAX_UNSENT_BYTES) socket.send(pcm);
       },
       (sequence) => this.send({ type: "played", sequence }),
+      () => this.finish("microphone"),
     );
     this.settleStart?.();
   }
@@ -205,7 +215,7 @@ export class CallClient {
     if (this.socket?.readyState === 1) this.socket.send(JSON.stringify(message));
   }
 
-  private finish(reason: CallEndReason, error?: CallError): void {
+  private finish(reason: CallEndReason): void {
     if (this.phase === "ended") return;
     const wasRunning = this.phase === "running";
     this.phase = "ended";
@@ -218,7 +228,7 @@ export class CallClient {
       socket.close();
     }
     if (wasRunning) this.options.onEnded?.(reason);
-    else this.settleStart?.(error ?? new CallError(reason));
+    else this.settleStart?.(new CallError(reason));
   }
 }
 
@@ -268,8 +278,13 @@ class BrowserCallAudio implements CallAudio {
     captureRate: number,
     onCapture: (pcm: ArrayBuffer) => void,
     onPlayed: (sequence: number) => void,
+    onLost: () => void,
   ): void {
     if (this.node === undefined) return;
+    for (const track of this.stream?.getTracks() ?? []) {
+      if (track.readyState === "ended") return onLost();
+      track.onended = onLost;
+    }
     this.node.port.onmessage = (event: MessageEvent<WorkletReport>) => {
       if (event.data.type === "capture") onCapture(event.data.pcm);
       else onPlayed(event.data.sequence);

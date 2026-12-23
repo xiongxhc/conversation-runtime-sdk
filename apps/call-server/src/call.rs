@@ -238,6 +238,11 @@ impl Call {
                     }
                     Some(Err(_)) | None => Some(EndReason::Network),
                 },
+                _ = until(self.link.stalls_at()) => {
+                    self.link.forget_unplayed();
+                    self.send(ServerMessage::Problem { code: ProblemCode::Playback }).await;
+                    None
+                }
                 _ = tokio::time::sleep_until(idle_at), if quiet => Some(EndReason::Idle),
                 _ = ping.tick() => {
                     let _ = self.outbound.try_send(Outbound::Ping);
@@ -299,10 +304,10 @@ impl Call {
         if self.audio_time > self.started.elapsed() + MAX_AUDIO_LEAD {
             return Some(EndReason::Protocol);
         }
+        self.report_lost_audio();
         if self.muted {
             return None;
         }
-        self.report_lost_audio();
         if self.lost_audio {
             return None;
         }
@@ -447,6 +452,13 @@ impl Call {
     async fn send(&self, message: ServerMessage) {
         // Fails only when the writer has gone, which ends the call by itself.
         let _ = self.outbound.send(Outbound::Message(message)).await;
+    }
+}
+
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 

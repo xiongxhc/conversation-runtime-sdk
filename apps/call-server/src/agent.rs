@@ -14,20 +14,28 @@ use conversation_model_adapters::{
 use conversation_protocol::RuntimeStage;
 use serde_json::Value;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::config::{AgentConfig, CONVERSATION_PLACEHOLDER};
 use crate::tickets::AgentGrant;
-use crate::wire::{Outbound, ServerMessage, MAX_TEXT_MESSAGE_BYTES};
+use crate::wire::{Outbound, ServerMessage};
 
 const DELTA_CAPACITY: usize = 32;
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
+const MAX_FORWARDED_EVENT_BYTES: usize = 64 * 1024;
+const MAX_CONVERSATION_ID_BYTES: usize = 256;
 /// How long an interrupted turn waits to learn which run it must abort.
 const ABORT_GRACE: Duration = Duration::from_secs(3);
 
 /// Request fields the server fills in.
 pub(crate) const RESERVED_BODY_FIELDS: [&str; 2] = ["query", "conversationId"];
+
+/// The id becomes one segment of the abort URL, where `.` and `..` would name another path.
+pub(crate) fn is_usable_conversation_id(id: &str) -> bool {
+    id.len() <= MAX_CONVERSATION_ID_BYTES && id != "." && id != ".."
+}
 
 pub(crate) struct AgentModel(Arc<Shared>);
 
@@ -99,6 +107,7 @@ impl Shared {
         let mut turn = Turn {
             deltas: Some(deltas),
             cancellation,
+            give_up: None,
         };
         if let Err(error) = self.exchange(&request, &mut turn).await {
             if let Some(deltas) = turn.deltas.take() {
@@ -130,11 +139,18 @@ impl Shared {
         }
 
         let stall = self.config.stall;
-        let response = match turn.wait(post.send(), stall).await {
+        // An abort that overtakes its own run would stop nothing, so an interruption waits here.
+        let response = match turn.wait(post.send(), stall, true).await {
             Waited::Done(Ok(response)) => response,
             Waited::Done(Err(_)) => return Err(agent_error("the agent request failed")),
-            Waited::Stalled => return Err(agent_error("the agent did not answer in time")),
-            Waited::Abandoned => return Ok(()),
+            Waited::Stalled => {
+                self.abort().await;
+                return Err(agent_error("the agent did not answer in time"));
+            }
+            Waited::Abandoned => {
+                self.abort().await;
+                return Ok(());
+            }
         };
         if !response.status().is_success() {
             return Err(agent_error(format!(
@@ -150,17 +166,18 @@ impl Shared {
         let mut spoke = false;
         let mut forwarded = false;
         loop {
-            if turn.interrupted() && !self.conversation().is_empty() {
-                self.abort().await;
-                return Ok(());
-            }
-            let frame = match turn.wait(frames.next(), stall).await {
+            // Without an id there is nothing to abort yet; the next events may bring one.
+            let unnamed = self.conversation().is_empty();
+            let frame = match turn.wait(frames.next(), stall, unnamed).await {
                 Waited::Done(frame) => frame?,
                 Waited::Stalled => {
                     self.abort().await;
                     return Err(agent_error("the agent stopped answering"));
                 }
-                Waited::Abandoned => return Ok(()),
+                Waited::Abandoned => {
+                    self.abort().await;
+                    return Ok(());
+                }
             };
             let Some(frame) = frame else {
                 return Err(agent_error("the agent stream ended early"));
@@ -173,6 +190,9 @@ impl Shared {
                 "conversation_bound" => {
                     let id = field("conversation_id");
                     if !id.is_empty() {
+                        if !is_usable_conversation_id(id) {
+                            return Err(agent_error("the agent sent an unusable conversation id"));
+                        }
                         *self
                             .conversation_id
                             .lock()
@@ -197,7 +217,7 @@ impl Shared {
                     && !turn.interrupted() =>
                 {
                     forwarded = true;
-                    self.forward(Value::Object(frame)).await;
+                    self.forward(Value::Object(frame)).await?;
                 }
                 _ => {}
             }
@@ -211,13 +231,15 @@ impl Shared {
             .clone()
     }
 
-    async fn forward(&self, event: Value) {
-        if event.to_string().len() <= MAX_TEXT_MESSAGE_BYTES {
-            let _ = self
-                .outbound
-                .send(Outbound::Message(ServerMessage::AgentEvent { event }))
-                .await;
+    async fn forward(&self, event: Value) -> Result<(), AdapterError> {
+        if event.to_string().len() > MAX_FORWARDED_EVENT_BYTES {
+            return Err(agent_error("an agent event was too large to forward"));
         }
+        let _ = self
+            .outbound
+            .send(Outbound::Message(ServerMessage::AgentEvent { event }))
+            .await;
+        Ok(())
     }
 
     async fn abort(&self) {
@@ -252,12 +274,14 @@ struct Turn {
     /// Dropped as soon as the turn is interrupted, so the runtime never waits for the abort.
     deltas: Option<Deltas>,
     cancellation: CancellationToken,
+    /// When an interrupted turn stops waiting, however lively its agent is.
+    give_up: Option<Instant>,
 }
 
 enum Waited<T> {
     Done(T),
     Stalled,
-    /// Interrupted, and the grace period passed.
+    /// Interrupted, and there is nothing left to wait for.
     Abandoned,
 }
 
@@ -274,10 +298,13 @@ impl Turn {
         self.deltas.is_none()
     }
 
+    /// Waits for `work`. An interrupted turn goes on waiting only when `linger` is set, and then no
+    /// longer than the grace period in all.
     async fn wait<T>(
         &mut self,
         work: impl std::future::Future<Output = T>,
         stall: Duration,
+        linger: bool,
     ) -> Waited<T> {
         tokio::pin!(work);
         if !self.interrupted() {
@@ -288,7 +315,13 @@ impl Turn {
                 _ = tokio::time::sleep(stall) => return Waited::Stalled,
             }
         }
-        match tokio::time::timeout(ABORT_GRACE, work).await {
+        if !linger {
+            return Waited::Abandoned;
+        }
+        let give_up = *self
+            .give_up
+            .get_or_insert_with(|| Instant::now() + ABORT_GRACE);
+        match tokio::time::timeout_at(give_up, work).await {
             Ok(done) => Waited::Done(done),
             Err(_) => Waited::Abandoned,
         }

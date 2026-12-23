@@ -44,6 +44,7 @@ class FakeAudio implements CallAudio {
   log: string[] = [];
   capture: ((pcm: ArrayBuffer) => void) | undefined;
   played: ((sequence: number) => void) | undefined;
+  lose: (() => void) | undefined;
   refuse = false;
   opening: Promise<void> = Promise.resolve();
 
@@ -51,10 +52,16 @@ class FakeAudio implements CallAudio {
     await this.opening;
     if (this.refuse) throw new Error("private browser words");
   }
-  begin(rate: number, capture: (pcm: ArrayBuffer) => void, played: (n: number) => void): void {
+  begin(
+    rate: number,
+    capture: (pcm: ArrayBuffer) => void,
+    played: (sequence: number) => void,
+    lose: () => void,
+  ): void {
     this.log.push(`begin ${rate}`);
     this.capture = capture;
     this.played = played;
+    this.lose = lose;
   }
   play(sequence: number, rate: number, pcm: ArrayBuffer): void {
     this.log.push(`play ${sequence} ${rate} ${pcm.byteLength}`);
@@ -203,6 +210,25 @@ test("a call that cannot start rejects with the reason and releases the micropho
     return error instanceof CallError && error.reason === "microphone";
   });
   assert.deepEqual(denied.socket.sent, []);
+});
+
+test("an address the browser refuses fails the start and releases the microphone at once", async () => {
+  const { audio, call } = setUp({
+    createSocket: () => {
+      throw new SyntaxError("private browser words");
+    },
+  });
+  await assert.rejects(call.start(), (error) => {
+    return error instanceof CallError && error.reason === "failed";
+  });
+  assert.deepEqual(audio.log, ["close"]);
+});
+
+test("losing the microphone ends the call and says so", async () => {
+  const { socket, audio, events } = await running();
+  audio.lose?.();
+  assert.deepEqual(events, [["ended", "microphone"]]);
+  assert.ok(socket.closed);
 });
 
 test("ending while the microphone question is open never opens a socket", async () => {

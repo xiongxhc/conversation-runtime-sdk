@@ -32,10 +32,16 @@ only fixes defects.
 - A configuration with `[memory]` and a remote language model is refused, because stored memories were
   sent to that provider. With `[speaker_identity]` it loads and keeps memories out of the conversation.
 - `[memory.extraction]` with a remote language model is refused. It could never work.
-- Voice settings that no session could start with are refused at startup.
+- Voice settings that no session could start with are refused at startup. This includes local voice whose
+  only remote part is diarization.
+- A client on protocol 1 or 2 cannot start voice when the response mode is `external_gate`, because it has
+  no command to authorize a reply.
 - `[voice] response_mode` now applies when a client does not name one.
 - SIGTERM and SIGHUP make the gateway shut down in order. SIGINT does so only at a terminal.
 - `StdioGatewayTransport` gives the gateway up to 3 s, 2 s and 1 s to stop, not 100 ms each.
+- An owned provider host gets 1 s to stop before it is killed, not 250 ms.
+- `conversation-node-chat` answers every line of piped input before it closes. At a terminal, the end of
+  input still stops it at once.
 - Ollama errors no longer carry the server's own text.
 - The npm package holds only built code.
 

@@ -36,6 +36,9 @@ const SESSION_EVENT_BUFFER_SIZE: usize = 32;
 const SESSION_COMMAND_BUFFER_SIZE: usize = 8;
 const RELIABLE_EVENT_RESERVE: usize = 4;
 const MAX_PENDING_RELIABLE_EVENTS: usize = SESSION_EVENT_BUFFER_SIZE;
+/// Replies stop producing well before input does, so that speech over the reply being played is
+/// still heard, and its flush still sent, while the client is behind.
+const MAX_PENDING_EVENTS_FOR_REPLIES: usize = MAX_PENDING_RELIABLE_EVENTS / 2;
 const MAX_PENDING_PARTIAL_SEGMENTS: usize = SESSION_EVENT_BUFFER_SIZE;
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 const LATE_RECOGNITION_SETTLE_MS: u64 = 120;
@@ -796,6 +799,10 @@ impl VoiceLoop {
         }
     }
 
+    fn replies_may_produce(&self) -> bool {
+        self.reliable_events.len() < MAX_PENDING_EVENTS_FOR_REPLIES
+    }
+
     /// Hands a client that fell behind the reliable events still queued for it, among them the
     /// end of a turn that the session's own end cut short.
     async fn deliver_waiting_events(&mut self) {
@@ -819,6 +826,7 @@ impl VoiceLoop {
             let has_pending_delivery = pending_delivery.is_some();
             let poll_producers = self.reliable_events.len()
                 < MAX_PENDING_RELIABLE_EVENTS.saturating_sub(RELIABLE_EVENT_RESERVE);
+            let poll_replies = self.replies_may_produce();
             let signal = tokio::select! {
                 biased;
                 _ = self.cancellation.cancelled() => LoopSignal::ConsumerDropped,
@@ -831,16 +839,16 @@ impl VoiceLoop {
                 notice = wait_for_recorder_notice(&mut self.capture_recorder),
                     if poll_producers => LoopSignal::Recorder(notice),
                 _ = wait_for_free_context(&self.context),
-                    if poll_producers && self.state == VoiceLoopState::Listening
+                    if poll_replies && self.state == VoiceLoopState::Listening
                         && self.turn_events.is_none() && !self.user_speaking
                         && !self.automatic_responses.is_empty()
                     => LoopSignal::AutomaticResponse,
                 input = self.input.recv(),
                     if poll_producers => LoopSignal::Input(input),
                 turn = recv_turn_event(&mut self.turn_events),
-                    if poll_producers && self.turn_events.is_some() => LoopSignal::Turn(turn),
+                    if poll_replies && self.turn_events.is_some() => LoopSignal::Turn(turn),
                 _ = self.deadline.wait(),
-                    if poll_producers => LoopSignal::Deadline,
+                    if poll_replies => LoopSignal::Deadline,
                 delivery = deliver_pending_event(
                     self.events.clone(),
                     self.session_id,
@@ -1469,10 +1477,13 @@ impl VoiceLoop {
             activity,
             VoiceActivity::SpeechStarted { .. } | VoiceActivity::SpeechContinued { .. }
         );
-        if !self.publish_best_effort(VoiceSessionEvent::VoiceActivity {
-            session_id: self.session_id,
-            activity,
-        }) {
+        if !self
+            .publish_reliable(VoiceSessionEvent::VoiceActivity {
+                session_id: self.session_id,
+                activity,
+            })
+            .await
+        {
             return Some(LoopExit::ConsumerDropped);
         }
 
@@ -1670,6 +1681,7 @@ impl VoiceLoop {
         if self.state != VoiceLoopState::Listening
             || self.turn_events.is_some()
             || self.user_speaking
+            || !self.replies_may_produce()
             || self.typed_turn_active().await
         {
             return Ok(());
@@ -2228,10 +2240,7 @@ impl VoiceLoop {
             }
             _ => {}
         }
-        let reliable = matches!(
-            event,
-            RuntimeEvent::TranscriptFinal { .. } | RuntimeEvent::TextCompleted { .. }
-        ) || event.is_terminal();
+        let reliable = !matches!(event, RuntimeEvent::Timing { .. });
         let event = VoiceSessionEvent::Turn {
             session_id: self.session_id,
             generation_id,
@@ -2250,6 +2259,10 @@ impl VoiceLoop {
             self.partials.retain(|held, _| held > segment_id);
         }
         if !self.reliable_events.is_empty() {
+            let event = match merge_into_last(&mut self.reliable_events, event) {
+                Ok(()) => return !self.events.is_closed(),
+                Err(event) => event,
+            };
             if self.reliable_events.len() >= MAX_PENDING_RELIABLE_EVENTS {
                 let oldest = self
                     .reliable_events
@@ -2392,6 +2405,46 @@ enum LoopSignal {
     Turn(Option<RuntimeEvent>),
     Deadline,
     Delivery(Option<PendingDelivery>),
+}
+
+/// Joins an event onto the last one waiting for a slow client when the two say no more than one
+/// would: text continuing the same reply, or speech still going on. This is what bounds a long
+/// reply to one waiting event, itself bounded by the reply's maximum size.
+fn merge_into_last(
+    waiting: &mut VecDeque<VoiceSessionEvent>,
+    event: VoiceSessionEvent,
+) -> Result<(), VoiceSessionEvent> {
+    match (waiting.back_mut(), event) {
+        (
+            Some(VoiceSessionEvent::Turn {
+                generation_id: last_generation,
+                event: RuntimeEvent::TextDelta { delta: text, .. },
+                ..
+            }),
+            VoiceSessionEvent::Turn {
+                generation_id,
+                event: RuntimeEvent::TextDelta { delta, .. },
+                ..
+            },
+        ) if *last_generation == generation_id => {
+            text.push_str(&delta);
+            Ok(())
+        }
+        (
+            Some(VoiceSessionEvent::VoiceActivity {
+                activity: last @ VoiceActivity::SpeechContinued { .. },
+                ..
+            }),
+            VoiceSessionEvent::VoiceActivity {
+                activity: activity @ VoiceActivity::SpeechContinued { .. },
+                ..
+            },
+        ) => {
+            *last = activity;
+            Ok(())
+        }
+        (_, event) => Err(event),
+    }
 }
 
 async fn wait_for_capture_operation(
@@ -4412,6 +4465,40 @@ mod tests {
 
         assert_eq!(wording, [(9, "final"), (1, "final"), (2, "partial")]);
         loop_.cleanup_active_turn().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn voice_activity_is_kept_in_order_while_the_event_channel_is_full() {
+        let (mut loop_, mut events, _) =
+            responding_loop_with_playback(Arc::new(MockContinuousAudioOutput::new())).await;
+        fill_events_leaving(&loop_, 0);
+        let spoken = [
+            VoiceActivity::SpeechStarted { at_ms: 1 },
+            VoiceActivity::SpeechContinued { at_ms: 2 },
+            VoiceActivity::SpeechContinued { at_ms: 3 },
+            VoiceActivity::SpeechEnded { at_ms: 4 },
+        ];
+        for activity in spoken {
+            assert!(loop_.handle_activity(activity).await.is_none());
+        }
+
+        let mut observed = Vec::new();
+        loop {
+            while let Ok(event) = events.try_recv() {
+                if let VoiceSessionEvent::VoiceActivity { activity, .. } = event {
+                    if activity != (VoiceActivity::SpeechContinued { at_ms: 0 }) {
+                        observed.push(activity);
+                    }
+                }
+            }
+            if loop_.reliable_events.is_empty() {
+                break;
+            }
+            assert!(loop_.flush_pending_events());
+        }
+
+        // Only the newest of consecutive reports that speech goes on is held.
+        assert_eq!(observed, [spoken[0], spoken[2], spoken[3]]);
     }
 
     #[tokio::test]

@@ -514,6 +514,83 @@ async fn a_queued_reply_waits_until_the_person_has_finished_speaking() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_burst_of_text_reaches_a_client_that_was_not_reading_whole_and_in_order() {
+    let words: Vec<_> = (0..600).map(|word| format!("w{word} ")).collect();
+    let mut harness = VoiceSessionHarness::new();
+    harness.language = Arc::new(MockGenerationLanguageModel::new(words.clone()));
+    harness.runtime = VoiceSessionRuntime::new(
+        conversation_context(),
+        VoiceSessionAdapters::new(
+            harness.factory.clone(),
+            harness.language.clone(),
+            Arc::new(PerTurnSpeech),
+        ),
+    );
+    let mut events = harness.start().await;
+    harness.engine_final(1, "a long question").await;
+    harness.speech_ended(0).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    let observed: Vec<_> = drain_until_turn_terminal(&mut events)
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            VoiceSessionEvent::Turn { event, .. } => Some(event),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(
+        observed.first(),
+        Some(RuntimeEvent::TurnStarted { .. })
+    ));
+    let mut published = String::new();
+    let mut deltas = 0;
+    let mut completed = None;
+    for event in &observed {
+        match event {
+            RuntimeEvent::TextDelta { delta, .. } => {
+                assert_eq!(completed, None, "a delta followed the completed text");
+                published.push_str(delta);
+                deltas += 1;
+            }
+            RuntimeEvent::TextCompleted { text, .. } => completed = Some(text.clone()),
+            _ => {}
+        }
+    }
+    assert_eq!(published, words.concat());
+    assert_eq!(completed.as_deref(), Some(published.as_str()));
+    assert!(
+        deltas <= 33,
+        "{deltas} deltas were held for a stalled client"
+    );
+    harness.shutdown(&mut events).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_that_stopped_reading_does_not_delay_a_barge_in() {
+    let output = Arc::new(MockContinuousAudioOutput::new());
+    let harness = VoiceSessionHarness::with_output(output.clone());
+    let events = harness.start().await;
+
+    for segment_id in 1..=12 {
+        harness.engine_final(segment_id, "question").await;
+        harness.speech_ended(0).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        harness.speech_started(0).await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(
+            output
+                .flushed_generations()
+                .last()
+                .map(|(_, generation)| *generation),
+            output.frames().last().map(AudioFrame::generation_id),
+            "reply {segment_id} kept playing over the person speaking"
+        );
+    }
+    drop(events);
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_empty_reply_fails_its_turn_with_events_the_wire_accepts() {
     let harness = VoiceSessionHarness::with_context_for_turn(
         conversation_context(),
@@ -1439,7 +1516,7 @@ async fn stalled_consumer_backpressures_sustained_multi_turn_reliable_events() {
     let mut events = harness.start().await;
     assert_session_started(events.recv().await);
 
-    for segment_id in 1..=4 {
+    for segment_id in 1..=3 {
         harness.speech_started((segment_id - 1) * 600).await;
         harness
             .partial(segment_id, &format!("partial-{segment_id}"))

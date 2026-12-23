@@ -82,10 +82,10 @@ v24.9.0 and npm 11.6.0 from the explicit PATH below:
 cargo fmt --all -- --check
 passed
 
-CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo clippy --locked --workspace --all-targets -- -D warnings
+CARGO_TARGET_DIR=$REPO/target cargo clippy --locked --workspace --all-targets -- -D warnings
 passed
 
-CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked --workspace -- --test-threads=1
+CARGO_TARGET_DIR=$REPO/target cargo test --locked --workspace -- --test-threads=1
 passed; all workspace targets and doc tests completed with zero failures
 
 env PATH=/opt/homebrew/bin:/opt/homebrew/opt/rustup/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm test

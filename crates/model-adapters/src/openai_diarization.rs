@@ -255,7 +255,6 @@ struct Reconciliation {
     segments: Vec<DiarizedSegment>,
     clusters: SpeakerClusters,
     text_bytes: usize,
-    windows: u64,
 }
 
 impl Reconciliation {
@@ -264,8 +263,8 @@ impl Reconciliation {
         window: &MeetingAudioWindow,
         answer: ProviderAnswer,
     ) -> Result<(), AdapterError> {
-        let window_index = self.windows;
-        self.windows = self.windows.checked_add(1).ok_or_else(unsupported_answer)?;
+        // The provider clusters each window on its own: its "A" here is not its "A" there.
+        self.clusters.begin_pass();
         if answer.task != "transcribe"
             || !answer.duration.is_finite()
             || answer.duration < 0.0
@@ -313,9 +312,7 @@ impl Reconciliation {
                 .filter(|used| *used <= MAX_DIARIZED_TEXT_BYTES)
                 .ok_or_else(|| AdapterError::new("diarization exceeded its text limit"))?;
 
-            let cluster = self
-                .clusters
-                .label_for(&format!("window-{window_index}:{}", segment.speaker))?;
+            let cluster = self.clusters.label_for(&segment.speaker)?;
             let floor_sample = |seconds: f64| -> Result<u64, AdapterError> {
                 let product = seconds * f64::from(rate);
                 if !product.is_finite() || product.floor() > samples as f64 {

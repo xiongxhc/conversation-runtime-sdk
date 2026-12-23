@@ -647,7 +647,7 @@ async fn serializes_each_configured_thinking_level() {
 
 #[tokio::test]
 async fn reports_one_error_for_http_failures() {
-    let server = FakeOllamaServer::failure(500, "model unavailable").await;
+    let server = FakeOllamaServer::failure(500, "echoed private prompt").await;
     let model = OllamaLanguageModel::new(
         OllamaConfig::new("test-model")
             .unwrap()
@@ -661,32 +661,10 @@ async fn reports_one_error_for_http_failures() {
 
     let error = output.recv().await.unwrap().unwrap_err();
 
-    assert!(error.message().contains("500"));
-    assert!(error.message().contains("model unavailable"));
-    assert!(output.recv().await.is_none());
-}
-
-#[tokio::test]
-async fn bounds_truncated_http_failure_bodies() {
-    let prefix = "model unavailable: ";
-    let suffix = "untrusted-body-data".repeat(1024);
-    let server = FakeOllamaServer::failure(500, format!("{prefix}{suffix}")).await;
-    let model = OllamaLanguageModel::new(
-        OllamaConfig::new("test-model")
-            .unwrap()
-            .with_endpoint(server.endpoint())
-            .unwrap(),
+    assert_eq!(
+        error.message(),
+        "Ollama request failed with HTTP status 500"
     );
-    let mut output = model.stream(
-        LanguageModelRequest::new(TurnId::new(1), "hi"),
-        CancellationToken::new(),
-    );
-
-    let error = output.recv().await.unwrap().unwrap_err();
-
-    assert!(error.message().contains(prefix));
-    assert!(error.message().contains("truncated"));
-    assert!(!error.message().contains(&suffix));
     assert!(output.recv().await.is_none());
 }
 
@@ -800,7 +778,8 @@ async fn rejects_one_byte_over_the_default_assistant_content_limit() {
 
 #[tokio::test]
 async fn reports_one_error_for_malformed_ndjson() {
-    let server = FakeOllamaServer::streaming(["not json"]).await;
+    // A JSON type error would quote the offending string.
+    let server = FakeOllamaServer::streaming([r#"{"done":"echoed private prompt"}"#]).await;
     let model = OllamaLanguageModel::new(
         OllamaConfig::new("test-model")
             .unwrap()
@@ -814,13 +793,13 @@ async fn reports_one_error_for_malformed_ndjson() {
 
     let error = output.recv().await.unwrap().unwrap_err();
 
-    assert!(error.message().contains("Ollama response"));
+    assert_eq!(error.message(), "Ollama response is malformed");
     assert!(output.recv().await.is_none());
 }
 
 #[tokio::test]
 async fn reports_one_error_for_ollama_error_records() {
-    let server = FakeOllamaServer::streaming([r#"{"error":"model unavailable"}"#]).await;
+    let server = FakeOllamaServer::streaming([r#"{"error":"echoed private prompt"}"#]).await;
     let model = OllamaLanguageModel::new(
         OllamaConfig::new("test-model")
             .unwrap()
@@ -834,7 +813,7 @@ async fn reports_one_error_for_ollama_error_records() {
 
     let error = output.recv().await.unwrap().unwrap_err();
 
-    assert!(error.message().contains("model unavailable"));
+    assert_eq!(error.message(), "Ollama returned an error");
     assert!(output.recv().await.is_none());
 }
 

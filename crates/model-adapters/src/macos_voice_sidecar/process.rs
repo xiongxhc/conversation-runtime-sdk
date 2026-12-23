@@ -2310,6 +2310,9 @@ impl SessionShared {
                 .flushed_through
                 .is_some_and(|flushed| identity.generation_id <= flushed)
             {
+                if flush_is_unacknowledged(&state, identity.generation_id) {
+                    return Ok(ResolveMedia::Complete);
+                }
                 return Err(AdapterError::new("voice sidecar generation is stale"));
             }
             validate_generation(&state, identity.generation_id, true)?;
@@ -2388,6 +2391,9 @@ impl SessionShared {
             .flushed_through
             .is_some_and(|flushed| identity.generation_id <= flushed)
         {
+            if flush_is_unacknowledged(&state, identity.generation_id) {
+                return Ok(false);
+            }
             return Err(AdapterError::new("voice sidecar generation is stale"));
         }
         validate_generation(&state, identity.generation_id, true)?;
@@ -2492,9 +2498,6 @@ impl SessionShared {
             }
         }
         state.cancelled_media = retained_cancelled;
-        state
-            .cancelled_flushes
-            .retain(|cancelled| cancelled.generation_id > generation_id);
         state.flush_operations.push_back(FlushOperation {
             operation_id,
             generation_id,
@@ -2621,6 +2624,22 @@ impl SessionShared {
             let _ = operation.completion.send(Err(error.clone()));
         }
     }
+}
+
+/// Whether a flush covering this generation still awaits its acknowledgement.
+/// The sidecar may have reported playback before it read that flush.
+fn flush_is_unacknowledged(state: &SessionState, generation_id: GenerationId) -> bool {
+    state
+        .flush_operations
+        .iter()
+        .map(|flush| flush.generation_id)
+        .chain(
+            state
+                .cancelled_flushes
+                .iter()
+                .map(|flush| flush.generation_id),
+        )
+        .any(|flushed| generation_id <= flushed)
 }
 
 fn validate_flush_request(

@@ -644,6 +644,18 @@ fn control_events_round_trip_existing_voice_types() {
 }
 
 #[test]
+fn a_hypothesis_whose_json_text_is_escaped_round_trips() {
+    for text in [r#"say "hi" \ now"#, "first line\nsecond line"] {
+        let frame = SidecarFrame::control(SidecarControl::TranscriptHypothesis {
+            session_id: SessionId::new(1),
+            hypothesis: RecognitionHypothesis::engine_final(2, text),
+        });
+        let encoded = encode_frame(&frame).unwrap();
+        assert_eq!(decode_frame(&encoded), Ok(frame));
+    }
+}
+
+#[test]
 fn every_control_kind_round_trips_with_exact_identity_fields() {
     let controls = [
         SidecarControl::StartSession {

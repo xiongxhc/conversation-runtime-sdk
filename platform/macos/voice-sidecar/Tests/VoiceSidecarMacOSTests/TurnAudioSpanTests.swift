@@ -337,3 +337,119 @@ func aTurnEndAfterTheTransitionOpenedNamesTheTransitionSamplesFirstSample() asyn
 
     #expect(end.capture?.nextTurnEarliestNanoseconds == s(5.8))
 }
+
+private enum IdleCut {
+    case never
+    /// As SenseVoice cuts it, within one voice window.
+    case atOnce
+    /// As WhisperKit cuts it: capture goes on while the transcriber stops.
+    case overTwoWindows
+}
+
+/// One turn after `idleWindows` windows of silence, with capture running
+/// `lag` windows ahead of the voice windows, as a backend feeds it. Every
+/// sample has its own value. Returns the turn's end and what a decoder is
+/// given just before it.
+private func turnAfterIdle(
+    windows idleWindows: Int,
+    lag: Int,
+    configuration: SidecarConfiguration,
+    cut: IdleCut
+) throws -> (end: RecognitionTurnEnd, decoded: [Float], largest: Int) {
+    let turn = TurnAudioProcessor()
+    try turn.startRecordingLive(inputDeviceID: nil, callback: nil)
+    var gate = RecognitionSpeechGate(
+        thresholdMilliseconds: configuration.speechStartMilliseconds
+    )
+    var turnHoldsSpeech = false
+    var restartsAt: Int?
+    var largest = 0
+    let speech = idleWindows..<(idleWindows + 15)
+    let count = speech.upperBound + 6
+    for captured in 0..<(count + lag) {
+        turn.append(
+            (0..<1_600).map { Float(captured * 1_600 + $0) },
+            arrivedAtNanoseconds: s(1) + UInt64(captured + 1) * 100_000_000
+        )
+        largest = max(largest, turn.audioSamples.count)
+        if captured == restartsAt {
+            try turn.startRecordingLive(inputDeviceID: nil, callback: nil)
+            restartsAt = nil
+        }
+        let window = captured - lag
+        guard window >= 0 else {
+            continue
+        }
+        let position = UInt64(window + 1) * 1_600
+        let isSpeech = speech.contains(window)
+        let transition = gate.observe(isSpeech: isSpeech)
+        turn.observe(transition, windowEndingAt: position)
+        turnHoldsSpeech = turnHoldsSpeech || transition == .started
+        guard cut != .never, !isSpeech, !turnHoldsSpeech, turn.exceedsIdleLimit else {
+            continue
+        }
+        turn.beginIdleTransition(windowEndingAt: position, configuration: configuration)
+        if cut == .overTwoWindows {
+            turn.stopRecording()
+            restartsAt = captured + 2
+        } else {
+            try turn.startRecordingLive(inputDeviceID: nil, callback: nil)
+        }
+    }
+    let decoded = turn.samples(from: 0).samples
+    return (turn.turnEnd(configuration: configuration, discontinuities: 0), decoded, largest)
+}
+
+@Test(arguments: [UInt64(100), 250, 1_000], [IdleCut.atOnce, .overTwoWindows])
+private func cuttingIdleAudioChangesNoTurn(
+    speechStartMilliseconds: UInt64,
+    cut: IdleCut
+) throws {
+    let configuration = SidecarConfiguration(
+        sessionID: 7,
+        speechStartMilliseconds: speechStartMilliseconds,
+        finalSilenceMilliseconds: 600,
+        collectsTurnAudio: true
+    )
+    // Speech starting on, and around, the window that cuts the buffer.
+    for idleWindows in [0, 30, 99, 100, 101, 102, 103, 150] {
+        for lag in [0, 7] {
+            let whole = try turnAfterIdle(
+                windows: idleWindows, lag: lag, configuration: configuration, cut: .never
+            )
+            let bounded = try turnAfterIdle(
+                windows: idleWindows, lag: lag, configuration: configuration, cut: cut
+            )
+            #expect(!whole.end.samples.isEmpty)
+            #expect(bounded.end == whole.end)
+            // The decoder's audio is the same up to where it was cut.
+            #expect(whole.decoded.suffix(bounded.decoded.count) == bounded.decoded[...])
+            if idleWindows + lag < 100 {
+                #expect(bounded.decoded == whole.decoded)
+            }
+        }
+    }
+}
+
+@Test
+func idleAudioIsCutToTheLeadASpeechStartCanTake() throws {
+    let turn = TurnAudioProcessor()
+    try turn.startRecordingLive(inputDeviceID: nil, callback: nil)
+    for window in 1...101 {
+        turn.append(
+            [Float](repeating: 0, count: 1_600),
+            arrivedAtNanoseconds: s(1) + UInt64(window) * 100_000_000
+        )
+    }
+    #expect(turn.exceedsIdleLimit)
+
+    turn.beginIdleTransition(
+        windowEndingAt: turn.capturePosition,
+        configuration: configuration
+    )
+    try turn.startRecordingLive(inputDeviceID: nil, callback: nil)
+
+    // The 200 ms speech-start threshold and the 300 ms pre-roll.
+    #expect(turn.audioSamples.count == 8_000)
+    #expect(turn.samples(from: 0).endPosition == turn.capturePosition)
+}

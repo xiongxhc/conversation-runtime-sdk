@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -19,8 +19,8 @@ import { StdioGatewayTransport } from "../src/stdio.js";
 
 const execFileAsync = promisify(execFile);
 
-// This test spawns the *compiled* gateway binary against the real fake voice sidecar binary,
-// so it needs a `cargo build` (usually a fast no-op against the already-built target/debug used
+// These tests spawn the *compiled* gateway binary against the real fake voice sidecar binary,
+// so they need a `cargo build` (usually a fast no-op against the already-built target/debug used
 // by apps/runtime-gateway/tests/voice_session.rs) plus a full voice round trip.
 const CARGO_BUILD_TIMEOUT_MS = 5 * 60 * 1000;
 const TEST_TIMEOUT_MS = 60 * 1000;
@@ -36,15 +36,21 @@ const EXPLICIT_CONTROL_CAPABILITIES: RuntimeStatus["capabilities"] = [
   "memory_mutation",
 ];
 
+let gatewayPath: string;
+let sidecarPath: string;
+let memoryProbePath: string;
+
+// The builds have their own limit, so a cold target folder cannot use up a test's time.
+before(async () => {
+  gatewayPath = await buildCargoBinary("conversation-runtime-gateway", "conversation-runtime-gateway");
+  sidecarPath = await buildCargoBinary("conversation-voice-probe", "conversation-fake-voice-sidecar");
+  memoryProbePath = await buildCargoBinary("conversation-memory-probe", "conversation-memory-probe");
+}, { timeout: 3 * CARGO_BUILD_TIMEOUT_MS });
+
 test(
   "a 16-pair seed supports typed and spoken follow-ups through the public SDK",
   { timeout: TEST_TIMEOUT_MS },
   async () => {
-    const [gatewayPath, sidecarPath] = await Promise.all([
-      buildCargoBinary("conversation-runtime-gateway", "conversation-runtime-gateway"),
-      buildCargoBinary("conversation-voice-probe", "conversation-fake-voice-sidecar"),
-    ]);
-
     const chat = await FakeChatServer.start();
     const speech = await FakeSpeechServer.start();
     const directory = await mkdtemp(join(tmpdir(), "conversation-runtime-voice-"));
@@ -141,10 +147,6 @@ test(
   "compiled gateway exposes explicit controls through the public SDK",
   { timeout: TEST_TIMEOUT_MS },
   async () => {
-    const [gatewayPath, memoryProbePath] = await Promise.all([
-      buildCargoBinary("conversation-runtime-gateway", "conversation-runtime-gateway"),
-      buildCargoBinary("conversation-memory-probe", "conversation-memory-probe"),
-    ]);
     const directory = await mkdtemp(join(tmpdir(), "conversation-runtime-controls-"));
     const databasePath = join(directory, "memory.sqlite3");
     const configPath = join(directory, "gateway.toml");

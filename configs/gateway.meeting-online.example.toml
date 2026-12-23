@@ -43,7 +43,8 @@ follow_up_frequency = 25
 [voice]
 # "external_gate" keeps listening and transcription running while a response is
 # produced only for a segment the meeting client authorizes. "automatic"
-# answers every finalized segment.
+# answers every finalized segment. A client that names a mode when it starts a
+# session gets that one instead.
 response_mode = "external_gate"
 
 [media]

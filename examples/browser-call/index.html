@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Browser call example</title>
+    <style>
+      :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+      body { max-width: 40rem; margin: 3rem auto; padding: 0 1rem; }
+      button { font: inherit; padding: 0.5rem 1rem; margin-right: 0.5rem; }
+      #log p { margin: 0.5rem 0; white-space: pre-wrap; }
+      #log .you { font-weight: 600; }
+      #log .draft, #log .interrupted { opacity: 0.6; }
+    </style>
+    <script type="importmap">
+      { "imports": { "@conversation/runtime/call": "/sdk/call.js" } }
+    </script>
+  </head>
+  <body>
+    <h1>Browser call example</h1>
+    <p>
+      <button id="call">Call</button>
+      <button id="mute" disabled>Mute</button>
+      <output id="state">Not in a call</output>
+    </p>
+    <div id="log" aria-live="polite"></div>
+    <script type="module" src="/page.js"></script>
+  </body>
+</html>

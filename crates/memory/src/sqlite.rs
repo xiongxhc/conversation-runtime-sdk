@@ -6,10 +6,13 @@ use conversation_protocol::{
     MemoryApproval, MemoryApprovalEvidence, MemoryConfidence, MemoryContextItem, MemoryDraft,
     MemoryId, MemoryInspection, MemoryKind, MemoryPatch, MemoryProvenance, MemoryProvenanceKind,
     MemoryRecord, MemoryRetention, MemoryRetrievalReason, MemoryRetrievalRequest,
-    MemoryRetrievalTrace, MemoryState, MemoryTraceItem, PersonId, RetrievalTraceId, SessionId,
-    UnixTimestampMillis, MAX_MEMORY_INSPECTION_HISTORY_ITEMS, MAX_MEMORY_LIST_PAGE_ITEMS,
+    MemoryRetrievalTrace, MemoryState, MemoryTraceExclusions, MemoryTraceItem, PersonId,
+    RetrievalTraceId, SessionId, UnixTimestampMillis, MAX_MEMORY_INSPECTION_HISTORY_ITEMS,
+    MAX_MEMORY_LIST_PAGE_ITEMS,
 };
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{
+    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
 
 mod people;
 mod signatures;
@@ -154,8 +157,11 @@ impl MemoryStore for SqliteMemoryStore {
             draft.provenance(),
             draft.created_at(),
         )?;
-        transaction.commit().map_err(map_sqlite_error)?;
-        self.inspect(checked_memory_id(memory_id)?, draft.created_at())
+        commit_and_read(
+            transaction,
+            checked_memory_id(memory_id)?,
+            draft.created_at(),
+        )
     }
 
     fn list(&self, now: UnixTimestampMillis) -> MemoryStoreResult<Vec<MemoryRecord>> {
@@ -215,15 +221,7 @@ impl MemoryStore for SqliteMemoryStore {
     ) -> MemoryStoreResult<MemoryRecord> {
         let mut connection = self.connection()?;
         expire_due(&mut connection, now)?;
-        connection
-            .query_row(
-                &format!("{RECORD_QUERY} WHERE m.id = ?1"),
-                [sqlite_integer(memory_id.get())?],
-                row_to_record,
-            )
-            .optional()
-            .map_err(map_sqlite_error)?
-            .ok_or_else(not_found_error)
+        read_record(&connection, memory_id)
     }
 
     fn inspect_with_sources(
@@ -410,8 +408,7 @@ impl MemoryStore for SqliteMemoryStore {
             patch.provenance(),
             patch.edited_at(),
         )?;
-        transaction.commit().map_err(map_sqlite_error)?;
-        self.inspect(memory_id, patch.edited_at())
+        commit_and_read(transaction, memory_id, patch.edited_at())
     }
 
     fn approve(
@@ -456,8 +453,7 @@ impl MemoryStore for SqliteMemoryStore {
             &evidence,
             approval.confirmed_at(),
         )?;
-        transaction.commit().map_err(map_sqlite_error)?;
-        self.inspect(memory_id, approval.confirmed_at())
+        commit_and_read(transaction, memory_id, approval.confirmed_at())
     }
 
     fn set_pinned(
@@ -517,8 +513,7 @@ impl MemoryStore for SqliteMemoryStore {
         if changed != 1 {
             return Err(conflict_error());
         }
-        transaction.commit().map_err(map_sqlite_error)?;
-        self.inspect(memory_id, changed_at)
+        commit_and_read(transaction, memory_id, changed_at)
     }
 
     fn prune_expired(&self, now: UnixTimestampMillis) -> MemoryStoreResult<usize> {
@@ -561,16 +556,16 @@ impl MemoryStore for SqliteMemoryStore {
             .map_err(map_sqlite_error)?;
         expire_due_in(&transaction, request.now())?;
         check_cancellation(cancellation)?;
+        let subject = request
+            .subject()
+            .map(|subject| sqlite_integer(subject.get()))
+            .transpose()?;
         let records = {
             let mut statement = transaction
                 .prepare(&format!(
-                    "{RECORD_QUERY} WHERE (?2 IS NULL OR m.subject_person_id = ?2) ORDER BY m.id LIMIT ?1"
+                    "{RECORD_QUERY} WHERE m.state = 'active' AND (?2 IS NULL OR m.subject_person_id = ?2) ORDER BY m.id LIMIT ?1"
                 ))
                 .map_err(map_sqlite_error)?;
-            let subject = request
-                .subject()
-                .map(|subject| sqlite_integer(subject.get()))
-                .transpose()?;
             let records = statement
                 .query_map(
                     params![
@@ -598,6 +593,14 @@ impl MemoryStore for SqliteMemoryStore {
             request.maximum_bytes(),
             cancellation,
         )?;
+        let (inactive, expired) = inactive_counts(&transaction, subject, request.now())?;
+        let exclusions = MemoryTraceExclusions::new(
+            selection.exclusions.by_state() + inactive - expired,
+            selection.exclusions.by_expiry() + expired,
+            selection.exclusions.by_relevance(),
+            selection.exclusions.by_item_limit(),
+            selection.exclusions.by_byte_limit(),
+        );
         check_cancellation(cancellation)?;
 
         let used_bytes = selection
@@ -620,11 +623,11 @@ impl MemoryStore for SqliteMemoryStore {
                     sqlite_integer(request.maximum_bytes() as u64)?,
                     sqlite_integer(selection.selected.len() as u64)?,
                     sqlite_integer(used_bytes as u64)?,
-                    sqlite_integer(selection.exclusions.by_state() as u64)?,
-                    sqlite_integer(selection.exclusions.by_expiry() as u64)?,
-                    sqlite_integer(selection.exclusions.by_relevance() as u64)?,
-                    sqlite_integer(selection.exclusions.by_item_limit() as u64)?,
-                    sqlite_integer(selection.exclusions.by_byte_limit() as u64)?,
+                    sqlite_integer(exclusions.by_state() as u64)?,
+                    sqlite_integer(exclusions.by_expiry() as u64)?,
+                    sqlite_integer(exclusions.by_relevance() as u64)?,
+                    sqlite_integer(exclusions.by_item_limit() as u64)?,
+                    sqlite_integer(exclusions.by_byte_limit() as u64)?,
                 ],
             )
             .map_err(map_sqlite_error)?;
@@ -684,11 +687,28 @@ impl MemoryStore for SqliteMemoryStore {
             request.turn_id(),
             request.now(),
             trace_items,
-            selection.exclusions,
+            exclusions,
         )
         .map_err(|_| invalid_database_error())?;
         transaction.commit().map_err(map_sqlite_error)?;
         Ok(MemoryRetrieval::new(context_items, trace))
+    }
+
+    fn unexpired_count(
+        &self,
+        subject: PersonId,
+        now: UnixTimestampMillis,
+    ) -> MemoryStoreResult<usize> {
+        let mut connection = self.connection()?;
+        expire_due(&mut connection, now)?;
+        let count = connection
+            .query_row(
+                "SELECT count(*) FROM memories WHERE subject_person_id = ?1 AND state != 'expired'",
+                [sqlite_integer(subject.get())?],
+                |row| row.get(0),
+            )
+            .map_err(map_sqlite_error)?;
+        checked_count(count)
     }
 
     fn delete(&self, memory_id: MemoryId, expected_revision: u64) -> MemoryStoreResult<()> {
@@ -740,6 +760,31 @@ const RECORD_QUERY: &str = concat!(
     "LEFT JOIN memory_sources a ON a.id = (SELECT max(approval.id) FROM memory_sources approval ",
     "WHERE approval.memory_id = m.id AND approval.kind = 'user_approved')"
 );
+
+fn read_record(connection: &Connection, memory_id: MemoryId) -> MemoryStoreResult<MemoryRecord> {
+    connection
+        .query_row(
+            &format!("{RECORD_QUERY} WHERE m.id = ?1"),
+            [sqlite_integer(memory_id.get())?],
+            row_to_record,
+        )
+        .optional()
+        .map_err(map_sqlite_error)?
+        .ok_or_else(not_found_error)
+}
+
+/// Commits a change and returns the record as `inspect` would at `now`. The record is read
+/// before the commit, so a stored change is never reported as `Busy`.
+fn commit_and_read(
+    transaction: Transaction<'_>,
+    memory_id: MemoryId,
+    now: UnixTimestampMillis,
+) -> MemoryStoreResult<MemoryRecord> {
+    expire_due_in(&transaction, now)?;
+    let record = read_record(&transaction, memory_id)?;
+    transaction.commit().map_err(map_sqlite_error)?;
+    Ok(record)
+}
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRecord> {
     let kind = parse_kind(row.get::<_, String>(1)?).map_err(store_to_sql_conversion_error)?;
@@ -945,6 +990,33 @@ fn expire_due_in(connection: &Connection, now: UnixTimestampMillis) -> MemorySto
             [now.get()],
         )
         .map_err(map_sqlite_error)
+}
+
+/// How many of the subject's records are not active, and how many of those a retrieval at
+/// `now` leaves out for having expired. One stamped after `now` counts by state, as an active
+/// record does.
+fn inactive_counts(
+    connection: &Connection,
+    subject: Option<i64>,
+    now: UnixTimestampMillis,
+) -> MemoryStoreResult<(usize, usize)> {
+    let (inactive, expired) = connection
+        .query_row(
+            concat!(
+                "SELECT count(*), count(*) FILTER (WHERE state = 'expired' ",
+                "AND max(created_at_ms, updated_at_ms, coalesce(last_used_at_ms, 0)) <= ?2) ",
+                "FROM memories WHERE state != 'active' ",
+                "AND (?1 IS NULL OR subject_person_id = ?1)"
+            ),
+            params![subject, now.get()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(map_sqlite_error)?;
+    Ok((checked_count(inactive)?, checked_count(expired)?))
+}
+
+fn checked_count(value: i64) -> MemoryStoreResult<usize> {
+    usize::try_from(value).map_err(|_| invalid_database_error())
 }
 
 fn initialize_database(database_path: &Path) -> MemoryStoreResult<()> {

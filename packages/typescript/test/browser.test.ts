@@ -160,3 +160,30 @@ test("browser entry exports complete voice surface without Node builtins", () =>
   // Verify no Node builtins are reachable from browser entry
   assert.equal("StdioGatewayTransport" in browser, false);
 });
+
+/** Compiles only while the entries export every type `RuntimeClient` hands out. */
+export type PublicTypes = readonly [
+  browser.AlignmentPolicy,
+  browser.CaptureClockPair,
+  browser.CaptureEpoch,
+  browser.DrainableTimedMediaLease,
+  browser.DrainableTimedVoiceSession,
+  browser.FinalizedRecordingCapability,
+  browser.FinalizedRecordingForVersion<4>,
+  browser.FrameProvenance,
+  browser.LocalWallEstimate,
+  browser.NominalCaptureSpan,
+  browser.RecordingAlignmentComplete,
+  browser.RecordingAlignmentEntry,
+  browser.RecordingAlignmentPage,
+  browser.RecordingIdentity,
+  browser.RecordingLimit,
+  browser.TimedMediaLease,
+  browser.TimedVoiceSession,
+  browser.VoiceCaptureHealthEvent,
+  browser.VoiceIdentityLateEvent,
+  browser.VoiceRecordingLimitEvent,
+  browser.VoiceSessionEventForVersion<4>,
+  browser.VoiceSpeakerEvent,
+  root.VoiceSessionEventForVersion<4>,
+];

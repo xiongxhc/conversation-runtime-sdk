@@ -1,6 +1,6 @@
-# Human-gated steps — online meeting profile
+# Human-gated steps
 
-Steps in the online-profile plan that an automated run must not attempt. Each is
+Steps that an automated run must not attempt. Each is
 recorded with the exact command or action a person runs. The code and tests around
 each step are implemented; only the step itself is deferred.
 
@@ -19,7 +19,7 @@ Task 8's real-provider latency tests are opt-in and must never run unattended. T
 a paid provider and report distributions rather than a pass/fail from one sample.
 
 ```bash
-cd /Users/cx/Workspace/conversation-runtime-sdk
+# from the repository root
 export OPENAI_API_KEY=...
 export GATEWAY_ONLINE_LATENCY_REAL_PROVIDER=1
 export GATEWAY_ONLINE_LATENCY_CONFIG=/absolute/path/to/private/online-gateway.toml
@@ -62,7 +62,7 @@ the provider refuses outright rather than degrades. Confirm before the first rea
 synthesis, and decide whether the runtime should reject such a schema up front.
 
 ```bash
-cd /Users/cx/Workspace/conversation-runtime-sdk
+# from the repository root
 export OPENAI_API_KEY=...            # never commit; never echo
 cargo test -p conversation-runtime-gateway --test text_processing -- --ignored --nocapture
 ```
@@ -87,9 +87,8 @@ response schema, cancellation, limits and deployment TLS without logging audio, 
 or credentials. The normal adapter tests do not call a live provider; `--ignored` is not a
 live-provider harness. No such paid run has been performed here.
 
-Keep labels window-scoped and final attribution anonymous across requests. Cross-window
-voice matching, speaker enrollment and embeddings are not implemented or authorized by this
-wire correction. Do not infer stable identity from a repeated provider label.
+Keep labels window-scoped and final attribution anonymous across requests. Diarization does no
+cross-window voice matching; naming an enrolled person is speaker identity's work (section 10). Do not infer stable identity from a repeated provider label.
 
 ## 3. Feishu client, test tenant, and real meeting acceptance
 
@@ -106,7 +105,7 @@ model download is the reason they are human-gated: it reaches Hugging Face, once
 after it runs offline.
 
 ```bash
-cd /Users/cx/Workspace/conversation-runtime-sdk/platform/diarization-sidecar
+cd $REPO/platform/diarization-sidecar
 python3.12 -m venv .venv
 .venv/bin/pip install -e .                   # pulls SpeechBrain and the torch stack, ~2.5 GB
 
@@ -118,7 +117,7 @@ from speechbrain.inference.speaker import EncoderClassifier
 
 EncoderClassifier.from_hparams(
     source="speechbrain/spkrec-ecapa-voxceleb",
-    savedir="/Users/cx/.cache/conversation-runtime/diarization",
+    savedir="$HOME/.cache/conversation-runtime/diarization",
     run_opts={"device": "cpu"},
 )
 PY
@@ -131,16 +130,16 @@ Then point the gateway at the installed console script and that directory:
 backend = "speechbrain-sidecar"
 execution = "local"
 provider = "speechbrain"
-sidecar_executable = "/Users/cx/Workspace/conversation-runtime-sdk/platform/diarization-sidecar/.venv/bin/diarization-sidecar"
+sidecar_executable = "$REPO/platform/diarization-sidecar/.venv/bin/diarization-sidecar"
 model = "speechbrain/spkrec-ecapa-voxceleb"
-model_cache_dir = "/Users/cx/.cache/conversation-runtime/diarization"
+model_cache_dir = "$HOME/.cache/conversation-runtime/diarization"
 max_speakers = 12
 ```
 
 The test-only install, which is what an automated run does, deliberately skips the heavy stack:
 
 ```bash
-cd /Users/cx/Workspace/conversation-runtime-sdk/platform/diarization-sidecar
+cd $REPO/platform/diarization-sidecar
 python3.12 -m venv .venv
 .venv/bin/pip install --no-deps -e .
 .venv/bin/pip install "pytest>=8" "numpy>=1.26,<3"
@@ -199,7 +198,9 @@ do not run it from CI, a developer laptop on a public network, or an untrusted b
    Keep the reconnect window no greater than the credential lifetime and the queue time no
    greater than the reconnect window. `packet_read_timeout_ms` bounds only completion of an
    already-started authenticated media packet; an idle authenticated bridge remains connected
-   until normal cancellation, disconnect, or lease expiry. Confirm that removing either TLS file
+   until normal cancellation, disconnect, replacement by a newer connection with the same
+   credential, or lease expiry. A bridge whose host vanishes without closing is reported lost after
+   about 35 seconds; unplug its network once and confirm that. Confirm that removing either TLS file
    reference makes startup fail, and that the listener does not start before the configuration is
    valid.
 
@@ -440,6 +441,43 @@ as a `started` line; a turn shows in the app. One turn can hold several segments
    or less in the private configuration. Each spoken sentence must give at least one `started`
    line in the diagnostic and become a turn in the app. A reply from the companion longer than
    15 s must not be cut off by its own sound.
+3. On the WhisperKit backend, leave one session open and silent for 11 minutes, then speak one
+   sentence. The session must report no recognition failure in that time, and the sentence must
+   become a turn in the app with its first word intact. While no speech has started, the turn
+   buffer is cut back to the speech-start threshold and the 300 ms pre-roll each time it passes
+   10 s. An automated test runs 11 silent minutes through the SenseVoice backend when its model is
+   installed, and others show that the cut changes no sample of the turn audio that follows; the
+   WhisperKit transcriber that the cut replaces is not run by any test.
+4. While the companion is speaking a long reply, connect or disconnect a headset, so that the
+   input or output device changes. The session must end with a reported failure, not with an
+   unexplained exit of the voice sidecar. The automated test stops an engine that renders offline
+   under a playing reply and shows that the next frame is refused; it changes no real device.
+5. Start a session and change the input device in the same moment, several times. Each session
+   must either hear speech or report `audio_device_unavailable`; none may report that capture
+   started and then stay silent. The automated tests record a capture fault, and stop an offline
+   engine, before the engine is marked running and show that the start fails; none changes a real
+   device or runs the whole start.
 
 Write down the device used for input and the device used for output, the backend and the
 `speech_start_ms` for each session, and whether each condition held.
+
+## 12. A call from a browser
+
+`conversation-call-server` has been tested with scripted services, and once in Chrome with a
+synthetic microphone and local models. Echo, how an interruption feels, and other browsers need a
+person. Set it up with [`examples/browser-call`](../examples/browser-call/README.md).
+
+Run each step in Chrome, Safari and Firefox:
+
+1. On the laptop's own microphone and speakers at normal volume, ask a question with a long answer
+   and stay silent. The answer must play to its end without the page showing `hearing`.
+2. Speak over an answer. The sound must stop, and what you said must be answered.
+3. Speak a sentence with a pause of about half a second in it. It must become one turn.
+4. Mute during an answer and talk. Nothing you say may appear. Unmute and ask again.
+5. Repeat steps 1 and 2 on a wireless headset.
+6. Switch to another tab during an answer. The answer must go on, and the page must hear you.
+7. Refuse the microphone. The page must say so, and a second try must ask again.
+
+Write down the browser and version, the devices, and for each step whether it held. For step 2 also
+write down about how long the sound went on after you began to speak. Measure the time from the end
+of a question to the first sound ten times, with the services you will deploy.

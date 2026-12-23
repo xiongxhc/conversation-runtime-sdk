@@ -1,0 +1,59 @@
+# Changelog
+
+## What a version promises
+
+Until 1.0.0, a minor version may change any interface below, and this file says so. A patch version
+only fixes defects.
+
+| Interface | Kept across versions |
+|---|---|
+| Client protocol 1 to 4 | Frozen. A released version's messages never change; see [finalized recording recovery](docs/finalized-recording-recovery.md) |
+| Recording format | A newer runtime reads every older recording |
+| Memory database | Upgraded in place, forwards only. Keep a copy before upgrading |
+| Gateway and call server configuration | Unknown or removed keys stop startup and are named; nothing is silently reinterpreted |
+| Call protocol 1 | May change before 1.0.0; the page and the server must come from the same version |
+| `@conversation/runtime` | The exports of `.`, `./browser` and `./call` |
+| Rust crates | None. Use them from this workspace or by git revision |
+
+1.0.0 waits for the open steps in [the human checklist](docs/HUMAN-CHECKLIST.md) and for a licence.
+
+## 0.2.0 — 2026-12-23
+
+### Added
+
+- Browser voice calls: `conversation-call-server`, the `@conversation/runtime/call` client and
+  `examples/browser-call`. See [the contract](docs/browser-call-server.md).
+- Live recognition on a server that only takes whole clips.
+- Speaker identity can use a configured local voice model, and people can be enrolled from a recording.
+- Speech detection on the Mac follows the microphone's own floor, so a quiet headset is heard.
+
+### Changed
+
+- A configuration with `[memory]` and a remote language model is refused, because stored memories were
+  sent to that provider. With `[speaker_identity]` it loads and keeps memories out of the conversation.
+- `[memory.extraction]` with a remote language model is refused. It could never work.
+- Voice settings that no session could start with are refused at startup.
+- `[voice] response_mode` now applies when a client does not name one.
+- SIGTERM and SIGHUP make the gateway shut down in order. SIGINT does so only at a terminal.
+- `StdioGatewayTransport` gives the gateway up to 3 s, 2 s and 1 s to stop, not 100 ms each.
+- Ollama errors no longer carry the server's own text.
+- The npm package holds only built code.
+
+### Fixed
+
+A review of the whole code base found these. The ones a person would have met:
+
+- Voice sessions no longer end when someone says something transcribed with a quotation mark, mutes
+  during a reply, interrupts at an unlucky moment, stays silent for ten minutes, or gets an empty reply.
+- Interrupting now also stops the end of a reply that had finished being made.
+- What someone says while a typed answer runs, or just after a pause, is answered and not lost.
+- Local diarization works again; it had failed on every recording. Online diarization no longer fails
+  on long meetings.
+- One failed disk write no longer makes the rest of a recording unreadable.
+- A media bridge can reconnect after its network vanished, and a lost one is reported.
+- A command that arrives in pieces no longer ends the session, and text with half an emoji is refused
+  before it is sent.
+- A full memory store no longer stops every answer, and the same fact can be kept for two people.
+- Desktop: Stop, Return to setup, very long messages, long sessions and page reloads no longer leave
+  the app stuck or lose text.
+- Tests that failed under load now wait for events and not for the clock.

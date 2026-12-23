@@ -30,12 +30,13 @@ verbosity = 20
 follow_up_frequency = 25
 
 # Optional; when present, this file must already exist and be initialized.
+# Needs a local language model: stored memories are never sent to a remote one.
 # [memory]
 # database = "/absolute/path/to/runtime.sqlite3"
 # maximum_items = 4
 # maximum_bytes = 4096
 #
-# Optional, requires [memory]. When present, the gateway extracts memory
+# Optional, requires [memory] and a local language model. When present, the gateway extracts memory
 # candidates from completed exchanges using a dedicated prompt-free instance
 # of the configured language model. Identity and relationship memories still
 # require explicit approval before they become active.

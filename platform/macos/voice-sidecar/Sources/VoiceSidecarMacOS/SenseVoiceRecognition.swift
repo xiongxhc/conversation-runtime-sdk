@@ -41,11 +41,11 @@ final class SenseVoiceEngine: @unchecked Sendable {
 }
 
 // Whole-buffer offline decoding has no per-segment alignment, so segment
-// bookkeeping is sample-offset based: each engine-final decode advances the
-// finalized prefix and the next segment decodes only the audio after it.
+// bookkeeping is by capture position: each engine-final decode advances the
+// finalized position and the next segment decodes only the audio after it.
 struct SenseVoiceSegmentTracker: Sendable {
     private(set) var segmentID: UInt64 = 1
-    private(set) var finalizedSampleCount = 0
+    private(set) var finalizedPosition: UInt64 = 0
     private var lastPartialText: String?
 
     mutating func partialHypothesis(text: String) -> RecognitionHypothesis? {
@@ -62,9 +62,9 @@ struct SenseVoiceSegmentTracker: Sendable {
 
     mutating func finalHypothesis(
         text: String,
-        decodedThrough sampleCount: Int
+        decodedThrough position: UInt64
     ) -> RecognitionHypothesis? {
-        finalizedSampleCount = max(finalizedSampleCount, sampleCount)
+        finalizedPosition = max(finalizedPosition, position)
         lastPartialText = nil
         guard isEmittable(text) else {
             return nil
@@ -90,7 +90,9 @@ struct SenseVoiceSegmentTracker: Sendable {
 
 enum SenseVoiceDecodeRequest: Equatable, Sendable {
     case partial
-    case final
+    /// Decodes up to the capture position the speech ended at, however much
+    /// has been captured by the time the request runs.
+    case final(speechEnd: UInt64)
     case reset
 }
 
@@ -164,13 +166,13 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
     private struct DecodeJob: Sendable {
         let engine: SenseVoiceEngine
         let samples: [Float]
-        let snapshotCount: Int
+        let endPosition: UInt64
         let epoch: UInt64
     }
 
     private let modelPath: String
     private let audioProcessor: VoiceProcessingAudioProcessor
-    private let turnAudioProcessor: TurnAudioProcessor
+    let turnAudioProcessor: TurnAudioProcessor
     private let language: String?
     private var windowSpeech = VoiceWindowSpeech()
     private let eventRelay = RecognitionEventRelay()
@@ -190,7 +192,9 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
         thresholdMilliseconds: 200
     )
     private var finalSilenceWait = FinalSilenceWait()
-    private var tracker = SenseVoiceSegmentTracker()
+    /// Speech started since the turn buffer last restarted.
+    private var turnHoldsSpeech = false
+    private(set) var tracker = SenseVoiceSegmentTracker()
     private var turnEpoch: UInt64 = 0
     /// Capture discontinuities published to the session, which counts them
     /// too; a turn end carries the count it was taken at.
@@ -295,6 +299,7 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
         )
         windowSpeech = VoiceWindowSpeech()
         finalSilenceWait = FinalSilenceWait()
+        turnHoldsSpeech = false
         tracker = SenseVoiceSegmentTracker()
         lastPartialRequestMilliseconds = 0
         startTimeNanoseconds = DispatchTime.now().uptimeNanoseconds
@@ -445,7 +450,11 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
         case .reset:
             try resetTurnBuffer()
         case .partial, .final:
-            guard let job = beginDecode() else {
+            var speechEnd = UInt64.max
+            if case .final(let position) = request {
+                speechEnd = position
+            }
+            guard let job = beginDecode(through: speechEnd) else {
                 return
             }
             let engine = job.engine
@@ -457,22 +466,23 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
         }
     }
 
-    private func beginDecode() -> DecodeJob? {
+    private func beginDecode(through position: UInt64) -> DecodeJob? {
         guard let engine,
             !workerStopState.isStopping
         else {
             return nil
         }
-        let samples = turnAudioProcessor.audioSamples
-        let finalized = min(tracker.finalizedSampleCount, samples.count)
-        let slice = Array(samples[finalized...])
-        guard slice.count >= Self.minimumDecodeSamples else {
+        let (samples, endPosition) = turnAudioProcessor.samples(
+            from: tracker.finalizedPosition,
+            through: position
+        )
+        guard samples.count >= Self.minimumDecodeSamples else {
             return nil
         }
         return DecodeJob(
             engine: engine,
-            samples: slice,
-            snapshotCount: samples.count,
+            samples: samples,
+            endPosition: endPosition,
             epoch: turnEpoch
         )
     }
@@ -495,7 +505,7 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
         case .final:
             hypothesis = tracker.finalHypothesis(
                 text: text,
-                decodedThrough: job.snapshotCount
+                decodedThrough: job.endPosition
             )
         case .reset:
             return
@@ -525,6 +535,7 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
             )
         }
         turnEpoch += 1
+        turnHoldsSpeech = false
         tracker.resetForNewTurn()
         lastPartialRequestMilliseconds = 0
         turnAudioProcessor.beginTransition()
@@ -585,6 +596,7 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
             speechGate.resetForDiscontinuity()
             windowSpeech.reset()
             finalSilenceWait.discontinuity()
+            turnHoldsSpeech = false
             turnEpoch += 1
             tracker.resetForNewTurn()
             lastPartialRequestMilliseconds = 0
@@ -635,6 +647,9 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
 
         let transition = speechGate.observe(isSpeech: isSpeech)
         windowSpeech.gateObserved(segmentOpen: speechGate.isSpeaking)
+        if transition == .started {
+            turnHoldsSpeech = true
+        }
         VoiceWindowDiagnostic.log(
             atMilliseconds: atMilliseconds,
             decision: decision,
@@ -680,10 +695,24 @@ public actor SenseVoiceRecognition: SidecarRecognitionService {
                     )
                 )
             )
-            decodeMailbox?.enqueue(.final)
+            decodeMailbox?.enqueue(.final(speechEnd: capturePosition))
         }
         if finalSilenceWait.observe(isSpeech: isSpeech, transition: transition) {
             scheduleRecognitionReset()
+        }
+        if !isSpeech,
+            !turnHoldsSpeech,
+            turnAudioProcessor.exceedsIdleLimit,
+            let configuration = preparedConfiguration
+        {
+            turnAudioProcessor.beginIdleTransition(
+                windowEndingAt: capturePosition,
+                configuration: configuration
+            )
+            try turnAudioProcessor.startRecordingLive(
+                inputDeviceID: nil,
+                callback: nil
+            )
         }
     }
 

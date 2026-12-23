@@ -88,8 +88,8 @@ the integration and evidence gate.
 - [x] **Step 2: Run focused tests and verify RED**
 
   ```bash
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked -p conversation-protocol --test quality_contracts
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked -p conversation-runtime --test conversation_quality
+  CARGO_TARGET_DIR=$REPO/target cargo test --locked -p conversation-protocol --test quality_contracts
+  CARGO_TARGET_DIR=$REPO/target cargo test --locked -p conversation-runtime --test conversation_quality
   ```
 
   Expected: assertions fail on the current 16-message/eight-exchange/16-KiB
@@ -128,9 +128,9 @@ the integration and evidence gate.
 - [x] **Step 6: Verify GREEN**
 
   ```bash
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked -p conversation-protocol --test quality_contracts
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked -p conversation-runtime --test conversation_quality
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked -p conversation-model-adapters
+  CARGO_TARGET_DIR=$REPO/target cargo test --locked -p conversation-protocol --test quality_contracts
+  CARGO_TARGET_DIR=$REPO/target cargo test --locked -p conversation-runtime --test conversation_quality
+  CARGO_TARGET_DIR=$REPO/target cargo test --locked -p conversation-model-adapters
   ```
 
   Expected: all focused suites exit 0.
@@ -171,7 +171,7 @@ the integration and evidence gate.
 - [x] **Step 2: Run native history tests and verify RED**
 
   ```bash
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked -p conversation-desktop --test history_store -- --test-threads=1
+  CARGO_TARGET_DIR=$REPO/target cargo test --locked -p conversation-desktop --test history_store -- --test-threads=1
   ```
 
   Expected: new fields/methods are missing and legacy migration assertions fail.
@@ -200,7 +200,7 @@ the integration and evidence gate.
 - [x] **Step 4: Verify native GREEN**
 
   ```bash
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked -p conversation-desktop --test history_store -- --test-threads=1
+  CARGO_TARGET_DIR=$REPO/target cargo test --locked -p conversation-desktop --test history_store -- --test-threads=1
   ```
 
   Expected: migration, revision, stale-save, not-found, and cascade tests pass.
@@ -233,7 +233,7 @@ the integration and evidence gate.
 - [x] **Step 2: Run native tests and verify RED**
 
   ```bash
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked -p conversation-desktop --test history_store -- --test-threads=1
+  CARGO_TARGET_DIR=$REPO/target cargo test --locked -p conversation-desktop --test history_store -- --test-threads=1
   ```
 
   Expected: continuation preparation/state methods and selection behavior are
@@ -270,7 +270,7 @@ the integration and evidence gate.
 - [x] **Step 5: Verify GREEN**
 
   ```bash
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked -p conversation-desktop --test history_store -- --test-threads=1
+  CARGO_TARGET_DIR=$REPO/target cargo test --locked -p conversation-desktop --test history_store -- --test-threads=1
   env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm test --workspace conversation-desktop -- --run test/conversation-history.test.ts
   ```
 
@@ -319,7 +319,7 @@ the integration and evidence gate.
   Run:
 
   ```bash
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked -p conversation-protocol --test client_wire
+  CARGO_TARGET_DIR=$REPO/target cargo test --locked -p conversation-protocol --test client_wire
   env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm test --workspace @conversation/runtime -- --test-name-pattern="protocol"
   ```
 
@@ -424,8 +424,8 @@ the integration and evidence gate.
 - [x] **Step 6: Verify GREEN**
 
   ```bash
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked -p conversation-runtime
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked -p conversation-runtime-gateway
+  CARGO_TARGET_DIR=$REPO/target cargo test --locked -p conversation-runtime
+  CARGO_TARGET_DIR=$REPO/target cargo test --locked -p conversation-runtime-gateway
   ```
 
 ### Task 5: Make the Public TypeScript Client Version-Aware and Seed-Capable
@@ -635,7 +635,7 @@ the integration and evidence gate.
 
   ```bash
   cargo fmt --all -- --check
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo clippy --locked --workspace --all-targets -- -D warnings
+  CARGO_TARGET_DIR=$REPO/target cargo clippy --locked --workspace --all-targets -- -D warnings
   env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm run build --workspace @conversation/runtime
   env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm run build --workspace conversation-desktop
   ```
@@ -643,7 +643,7 @@ the integration and evidence gate.
 - [x] **Step 3: Run complete automated tests**
 
   ```bash
-  CARGO_TARGET_DIR=/Users/cx/Workspace/conversation-runtime-sdk/target cargo test --locked --workspace -- --test-threads=1
+  CARGO_TARGET_DIR=$REPO/target cargo test --locked --workspace -- --test-threads=1
   env PATH=/opt/homebrew/bin:/opt/homebrew/opt/rustup/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm test
   ```
 

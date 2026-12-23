@@ -18,7 +18,6 @@ const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const DEFAULT_MAX_ASSISTANT_CONTENT_BYTES: usize = 64 * 1024;
 const DEFAULT_RESPONSE_START_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_RESPONSE_CHUNK_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_ERROR_BODY_PREFIX_BYTES: usize = 4 * 1024;
 const MAX_GENERATION_TOKENS_PER_SPOKEN_SECOND: usize = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
@@ -388,17 +387,14 @@ async fn run_chat(
         ) => {
             result
                 .map_err(|_| AdapterError::new("Ollama response did not start before the timeout"))?
-                .map_err(|error| AdapterError::new(format!("Ollama request failed: {error}")))?
+                .map_err(|_| AdapterError::new("Ollama request failed"))?
         }
     };
 
     if !response.status().is_success() {
-        let status = response.status();
-        let (body, truncated) =
-            read_error_body(&mut response, &cancellation, config.response_chunk_timeout).await?;
         return Err(AdapterError::new(format!(
-            "Ollama request failed with status {status}: {body}{}",
-            if truncated { " [truncated]" } else { "" }
+            "Ollama request failed with HTTP status {}",
+            response.status().as_u16()
         )));
     }
 
@@ -423,7 +419,7 @@ async fn run_chat(
                     } else {
                         "Ollama response did not start before the timeout"
                     }))?
-                    .map_err(|error| AdapterError::new(format!("Ollama response could not be read: {error}")))?
+                    .map_err(|_| AdapterError::new("Ollama response could not be read"))?
             }
         };
         let Some(chunk) = chunk else {
@@ -466,10 +462,8 @@ async fn process_response(
     assistant_content_bytes: &mut usize,
     max_assistant_content_bytes: usize,
 ) -> Result<RecordOutcome, AdapterError> {
-    if let Some(error) = response.error {
-        return Err(AdapterError::new(format!(
-            "Ollama returned an error: {error}"
-        )));
+    if response.error.is_some() {
+        return Err(AdapterError::new("Ollama returned an error"));
     }
     if let Some(content) = response.message.and_then(|message| message.content) {
         if !content.is_empty() {
@@ -528,60 +522,6 @@ fn chat_url(endpoint: &reqwest::Url) -> reqwest::Url {
     chat_url.set_query(None);
     chat_url.set_fragment(None);
     chat_url
-}
-
-async fn read_error_body(
-    response: &mut reqwest::Response,
-    cancellation: &CancellationToken,
-    response_chunk_timeout: Duration,
-) -> Result<(String, bool), AdapterError> {
-    let mut prefix = ErrorBodyPrefix::new();
-
-    loop {
-        let chunk = tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => return Ok((String::new(), false)),
-            result = tokio::time::timeout(response_chunk_timeout, response.chunk()) => {
-                result
-                    .map_err(|_| AdapterError::new("Ollama error response stalled between chunks"))?
-                    .map_err(|error| AdapterError::new(format!("Ollama error response could not be read: {error}")))?
-            }
-        };
-        let Some(chunk) = chunk else {
-            return Ok((prefix.into_string(), false));
-        };
-
-        if prefix.append(&chunk) {
-            return Ok((prefix.into_string(), true));
-        }
-    }
-}
-
-struct ErrorBodyPrefix {
-    bytes: Vec<u8>,
-}
-
-impl ErrorBodyPrefix {
-    fn new() -> Self {
-        Self {
-            bytes: Vec::with_capacity(MAX_ERROR_BODY_PREFIX_BYTES),
-        }
-    }
-
-    fn append(&mut self, chunk: &[u8]) -> bool {
-        let remaining = MAX_ERROR_BODY_PREFIX_BYTES.saturating_sub(self.bytes.len());
-        if chunk.len() > remaining {
-            self.bytes.extend_from_slice(&chunk[..remaining]);
-            return true;
-        }
-
-        self.bytes.extend_from_slice(chunk);
-        false
-    }
-
-    fn into_string(self) -> String {
-        String::from_utf8_lossy(&self.bytes).into_owned()
-    }
 }
 
 async fn send_error(
@@ -846,7 +786,7 @@ fn parse_response(record: &[u8]) -> Result<Option<ChatResponse>, AdapterError> {
     }
 
     let record = std::str::from_utf8(record)
-        .map_err(|error| AdapterError::new(format!("Ollama response is malformed: {error}")))?
+        .map_err(|_| AdapterError::new("Ollama response is malformed"))?
         .trim();
     if record.is_empty() {
         return Ok(None);
@@ -854,7 +794,7 @@ fn parse_response(record: &[u8]) -> Result<Option<ChatResponse>, AdapterError> {
 
     serde_json::from_str(record)
         .map(Some)
-        .map_err(|error| AdapterError::new(format!("Ollama response is malformed: {error}")))
+        .map_err(|_| AdapterError::new("Ollama response is malformed"))
 }
 
 fn record_size_error() -> AdapterError {
@@ -865,44 +805,7 @@ fn record_size_error() -> AdapterError {
 
 #[cfg(test)]
 mod tests {
-    use super::{ErrorBodyPrefix, NdjsonResponseParser, MAX_ERROR_BODY_PREFIX_BYTES};
-
-    #[test]
-    fn error_body_prefix_truncates_a_forced_oversized_chunk() {
-        let mut prefix = ErrorBodyPrefix::new();
-        let chunk = vec![b'a'; MAX_ERROR_BODY_PREFIX_BYTES + 1];
-
-        assert!(prefix.append(&chunk));
-        assert_eq!(
-            prefix.into_string(),
-            "a".repeat(MAX_ERROR_BODY_PREFIX_BYTES)
-        );
-    }
-
-    #[test]
-    fn error_body_prefix_preserves_an_exact_limit_chunk() {
-        let mut prefix = ErrorBodyPrefix::new();
-        let chunk = vec![b'a'; MAX_ERROR_BODY_PREFIX_BYTES];
-
-        assert!(!prefix.append(&chunk));
-        assert_eq!(
-            prefix.into_string(),
-            "a".repeat(MAX_ERROR_BODY_PREFIX_BYTES)
-        );
-    }
-
-    #[test]
-    fn error_body_prefix_truncates_across_chunks() {
-        let mut prefix = ErrorBodyPrefix::new();
-        let first_chunk = vec![b'a'; MAX_ERROR_BODY_PREFIX_BYTES - 1];
-
-        assert!(!prefix.append(&first_chunk));
-        assert!(prefix.append(b"bc"));
-        assert_eq!(
-            prefix.into_string(),
-            format!("{}b", "a".repeat(MAX_ERROR_BODY_PREFIX_BYTES - 1))
-        );
-    }
+    use super::NdjsonResponseParser;
 
     #[test]
     fn reassembles_a_record_from_explicit_fragments() {

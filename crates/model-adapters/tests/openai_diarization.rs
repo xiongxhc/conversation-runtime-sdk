@@ -25,7 +25,7 @@ const CREDENTIAL_VALUE: &str = "fake-not-a-real-credential-0000";
 const CREDENTIAL_ENV: &str = "CONVERSATION_TEST_ONLINE_DIARIZATION_CREDENTIAL";
 const PRIVATE_TEXT: &str = "private meeting transcript";
 /// The identity a provider might volunteer. It must never reach the result.
-const PROVIDER_IDENTITY: &str = "Chris Xiong";
+const PROVIDER_IDENTITY: &str = "Dana Smith";
 /// Three seconds of 16 kHz mono signed 16-bit audio, so a provider timing beyond three
 /// seconds is outside the window it was cut from.
 const WINDOW_BYTES: usize = 96_000;
@@ -498,6 +498,30 @@ async fn clustered_segments_carry_anonymous_labels_on_the_media_timeline() {
         server.request(1).await,
         "equal PCM windows upload identically without disclosing media origins"
     );
+}
+
+#[tokio::test]
+async fn a_long_recording_may_mint_more_clusters_than_one_window_may() {
+    set_credential();
+    let answer = json!({"task":"transcribe","duration":3.0,"text":"one two","segments":[
+        {"id":"p0","type":"transcript.text.segment","start":0.0,"end":0.5,"text":"one","speaker":"A"},
+        {"id":"p1","type":"transcript.text.segment","start":0.5,"end":1.0,"text":"two","speaker":"B"},
+    ]});
+    let server = DiarizationServer::start((0..33).map(|_| Reply::body(answer.clone()))).await;
+    let result = diarize(
+        &server,
+        (0..33).map(|index| window(index * 3000)),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let clusters: Vec<_> = result
+        .segments()
+        .iter()
+        .map(|segment| segment.speaker_cluster().unwrap().to_owned())
+        .collect();
+    let expected: Vec<_> = (1..=66).map(|index| format!("cluster-{index}")).collect();
+    assert_eq!(clusters, expected);
 }
 
 #[tokio::test]

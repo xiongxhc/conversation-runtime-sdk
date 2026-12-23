@@ -140,7 +140,7 @@ is present.
 
 ## Protocol Compatibility
 
-The current gateway speaks protocol v2. The updated `@conversation/runtime`
+The current gateway speaks protocol v3 by default and v4 on request. The updated `@conversation/runtime`
 client reads the Ready version once and uses the matching strict codec: its
 existing status, text, voice, persona, and memory operations continue to work
 with a v1 server, while context seeding is locally unavailable unless v2 and

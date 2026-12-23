@@ -6,8 +6,8 @@ exact-replacement `env` object, `startupAbortSignal`, and
 legacy inheritance. Pass only non-secret allowlisted loader values to a private
 executable that loads Runtime-owned credentials and `exec`s the gateway; the SDK
 still uses `shell:false`, exact gateway argv, and only three stdio pipes. The
-first application profile selects `5000/1000/1000` ms; SDK defaults remain
-`100/100/1000` ms. Each phase is an integer 1..30000 ms and the sum is at most
+first application profile selects `5000/1000/1000` ms; SDK defaults are
+`3000/2000/1000` ms, which let a gateway stop the providers it owns. Each phase is an integer 1..30000 ms and the sum is at most
 60000 ms. Phase deadlines use a monotonic elapsed-time clock, so wall-clock
 adjustments neither extend nor truncate cleanup grace. `cleanupOutcome` is a
 read-only content-free terminal snapshot:
@@ -41,7 +41,8 @@ through configuration.
 
 Provider commit predecessors order completed items. Completed text replaces the
 provisional delta candidate; deltas alone never emit a final. A later item that
-completes first waits for its predecessor. Unknown/forked/conflicting order or
+completes first waits for its predecessor. An item that completes with no words
+keeps its place in that order and emits no final. Unknown/forked/conflicting order or
 expired progress yields an explicit incomplete recognition failure.
 
 The new provider-neutral `FinalizedUtterance` bypasses the offline hypothesis/
@@ -57,7 +58,8 @@ response is active, leaving the segment pending. Overflow/start failure/shutdown
 with unadmitted work is explicit. Legacy offline hypotheses are unchanged.
 
 Socket/provider failure or actual capture loss ends the recognition epoch; there
-is no replay. The media-owned capacity-one forwarding/drain worker retains the
+is no replay. A gap reported before an epoch has taken its first frame is not a
+loss to that epoch and does not end it. The media-owned capacity-one forwarding/drain worker retains the
 original network consumer after the provider ends, so encrypted recording keeps
 receiving the independent atomic fan-out copy. It holds at most one queued and
 one pending 64 KiB frame beyond the existing network queue. Parent cancellation
@@ -97,7 +99,9 @@ whole touched source-frame span (or equally authoritative finer producer evidenc
 
 One connection holds 32 unresolved items/edges, 64 retired item identities,
 256-byte provider IDs, 16 KiB candidate/completed text, 128 KiB WS frames/messages,
-16 outbound frames and 1 MiB raw PCM, and 4096 submitted metadata spans. Early-known
+16 outbound frames and 1 MiB raw PCM, and 4096 submitted metadata spans. Events
+wait beside capture for a busy consumer, at most 5 s each; the provider is not read
+while 32 or more wait. Early-known
 long speech folds evicted prefixes; a late boundary outside that ring is unknown.
 No full recording/audio ledger or unbounded index is retained.
 

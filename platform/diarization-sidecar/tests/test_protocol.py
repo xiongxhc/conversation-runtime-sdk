@@ -77,17 +77,17 @@ def test_a_request_naming_a_person_or_a_reference_embedding_is_refused() -> None
     # The hard non-goal, asserted as a property of the wire: this sidecar has no field that
     # could carry who someone is, and no field that could carry an enrolled voiceprint.
     identity_fields = {
-        "speaker_name": "Chris Xiong",
-        "speaker_names": ["Chris Xiong"],
-        "participants": ["Chris Xiong"],
+        "speaker_name": "Dana Smith",
+        "speaker_names": ["Dana Smith"],
+        "participants": ["Dana Smith"],
         "participant_ids": ["ou_1234567890"],
         "feishu_user_id": "ou_1234567890",
-        "identity": "Chris Xiong",
+        "identity": "Dana Smith",
         "reference_embedding": [0.1, 0.2, 0.3],
-        "reference_embeddings": {"Chris Xiong": [0.1]},
-        "enrolled_speakers": {"Chris Xiong": [0.1]},
+        "reference_embeddings": {"Dana Smith": [0.1]},
+        "enrolled_speakers": {"Dana Smith": [0.1]},
         "voiceprint": "AAAA",
-        "speaker_labels": ["Chris Xiong"],
+        "speaker_labels": ["Dana Smith"],
     }
     for field, value in identity_fields.items():
         with pytest.raises(protocol.ProtocolError) as start_error:
@@ -197,7 +197,7 @@ def test_a_result_the_runtime_could_not_state_is_refused_rather_than_truncated()
     for unusable in (
         protocol.Segment(10, 5, "spk-1"),
         protocol.Segment(-1, 5, "spk-1"),
-        protocol.Segment(0, 5, "Chris Xiong"),
+        protocol.Segment(0, 5, "Dana Smith"),
         protocol.Segment(0, 5, "spk-0"),
         protocol.Segment(0, 5, ""),
     ):
@@ -314,7 +314,7 @@ def test_a_pipeline_that_cannot_load_is_reported_as_a_bounded_code() -> None:
 
 def test_an_unexpected_pipeline_failure_never_quotes_its_own_prose() -> None:
     def explode(_start: protocol.StartRequest) -> StubPipeline:
-        raise RuntimeError("/Users/cx/private/meeting.wav could not be opened")
+        raise RuntimeError("/home/someone/private/meeting.wav could not be opened")
 
     stdout = io.BytesIO()
     status = run(io.BytesIO(line(start_payload())), stdout, pipeline_factory=explode)

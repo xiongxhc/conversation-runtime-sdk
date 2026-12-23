@@ -3,14 +3,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use conversation_memory::{
-    PeopleStore, SignatureKey, SignatureModel, SignatureRole, SignatureSource, SqliteMemoryStore,
-    VoiceSignatureDraft,
+    MemoryStore, PeopleStore, SignatureKey, SignatureModel, SignatureRole, SignatureSource,
+    SqliteMemoryStore, VoiceSignatureDraft,
 };
-use conversation_protocol::{PersonId, RuntimeError, SessionId, UnixTimestampMillis};
-use conversation_runtime::{IdentityPolicy, SpeakerFuture, VoiceEmbedder};
+use conversation_protocol::{
+    MemoryConfidence, MemoryDraft, MemoryKind, MemoryProvenance, MemoryProvenanceKind,
+    MemoryRetention, PersonId, RuntimeError, SessionId, UnixTimestampMillis,
+};
+use conversation_runtime::{IdentityPolicy, SpeakerFuture, TextTurnRuntime, VoiceEmbedder};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use super::{GatewayConfig, SpeakerIdentityConfig};
+use super::{load_toml, GatewayConfig, ProviderEndpointOverrides, SpeakerIdentityConfig};
 
 /// Deliberately fake signature keys: 64 hexadecimal characters, nothing more.
 const SPEAKER_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -487,4 +492,112 @@ fn file_min_mature_windows_is_optional_and_checked_when_present() {
                 .to_owned()
         )
     );
+}
+
+/// A language endpoint that answers one request with an empty completion and returns its body.
+async fn one_language_request(listener: TcpListener) -> String {
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let mut request = Vec::new();
+    let body_start = loop {
+        let mut buffer = [0_u8; 4_096];
+        let read = stream.read(&mut buffer).await.unwrap();
+        assert_ne!(read, 0, "the request ended early");
+        request.extend_from_slice(&buffer[..read]);
+        if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+            break end + 4;
+        }
+    };
+    let length: usize = String::from_utf8_lossy(&request[..body_start])
+        .to_lowercase()
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
+        .unwrap();
+    while request.len() < body_start + length {
+        let mut buffer = [0_u8; 4_096];
+        let read = stream.read(&mut buffer).await.unwrap();
+        assert_ne!(read, 0, "the request ended early");
+        request.extend_from_slice(&buffer[..read]);
+    }
+    stream
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: [DONE]\n\n")
+        .await
+        .unwrap();
+    String::from_utf8_lossy(&request[body_start..]).into_owned()
+}
+
+#[tokio::test]
+async fn a_remote_language_model_is_never_sent_a_stored_memory() {
+    let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_REMOTE_LANGUAGE";
+    let credential_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_LANGUAGE_CREDENTIAL";
+    std::env::set_var(key_env, SPEAKER_KEY);
+    std::env::set_var(credential_env, "fake-not-a-real-credential-0000");
+    let fixture = tempfile::tempdir().unwrap();
+    let (database, store) = initialized_store(fixture.path());
+    let at = UnixTimestampMillis::new(1_000).unwrap();
+    store
+        .create(
+            MemoryDraft::new(
+                MemoryKind::Semantic,
+                "the dentist appointment is on friday",
+                MemoryProvenance::new(
+                    MemoryProvenanceKind::UserProvided,
+                    "config-test",
+                    at,
+                    "local-user",
+                    None,
+                )
+                .unwrap(),
+                MemoryConfidence::new(900).unwrap(),
+                at,
+                MemoryRetention::UntilDeleted,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let path = fixture.path().join("gateway.toml");
+    let online = config(&database, key_env)
+        .replacen(
+            "privacy_mode = \"local-only\"",
+            "profile = \"online\"\nprivacy_mode = \"cloud\"",
+            1,
+        )
+        .replacen("\"ollama-compatible\"", "\"openai-compatible\"", 1)
+        .replacen("execution = \"local\"", "execution = \"remote\"", 1)
+        .replacen(
+            "provider_host = \"language-host\"",
+            &format!("credential_env = \"{credential_env}\""),
+            1,
+        )
+        .replacen(
+            "endpoint = \"http://127.0.0.1:11434\"",
+            "endpoint = \"https://api.example.invalid/v1\"",
+            1,
+        );
+    std::fs::write(&path, online).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let language = format!("http://{}/v1", listener.local_addr().unwrap());
+    let adapters = load_toml(&path)
+        .unwrap()
+        .build_adapters_with_provider_endpoints(
+            Some(ProviderEndpointOverrides {
+                language: &language,
+                recognition: "",
+                speech: "",
+            }),
+            Some(stand_in_embedder()),
+        )
+        .unwrap();
+    let request = tokio::spawn(one_language_request(listener));
+
+    let _turn = TextTurnRuntime::new(adapters.context, adapters.language)
+        .start_turn("when is the dentist appointment")
+        .await
+        .unwrap();
+    let body = tokio::time::timeout(Duration::from_secs(10), request)
+        .await
+        .expect("the language model was asked")
+        .unwrap();
+
+    assert!(body.contains("when is the dentist appointment"), "{body}");
+    assert!(!body.contains("on friday"), "{body}");
 }

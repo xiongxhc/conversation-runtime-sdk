@@ -12,6 +12,9 @@ use serde_json::Value;
 use tauri::ipc::Channel;
 use tokio::time::timeout;
 
+/// macOS checks a newly written executable on its first run, which takes seconds under load.
+const FIXTURE_DEADLINE: Duration = Duration::from_secs(60);
+
 #[test]
 fn rejects_relative_gateway_path() {
     let error = ValidatedPaths::new("target/debug/gateway", "/tmp/runtime.toml")
@@ -80,6 +83,46 @@ async fn app_exit_cleanup_waits_for_gateway_reaping() {
     );
     let error = bridge.send("{}").await.expect_err("gateway must be closed");
     assert_eq!(error.to_string(), "runtime is not open");
+}
+
+#[tokio::test]
+async fn close_interrupts_a_send_the_gateway_never_reads() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let gateway = temporary.path().join("gateway.sh");
+    let config = temporary.path().join("runtime.toml");
+    fs::write(&gateway, "#!/bin/sh\nexec /bin/sleep 60\n").expect("gateway fixture");
+    fs::set_permissions(&gateway, fs::Permissions::from_mode(0o755)).expect("fixture permissions");
+    fs::write(&config, "").expect("gateway fixture configuration");
+    let bridge = Arc::new(GatewayBridge::default());
+    bridge
+        .open(
+            ValidatedPaths::new(&gateway, &config).expect("fixture paths"),
+            channel(),
+        )
+        .await
+        .expect("open gateway");
+
+    let sending_bridge = Arc::clone(&bridge);
+    let mut sending = tokio::spawn(async move {
+        let payload = format!("\"{}\"", "x".repeat(512 * 1024 - 2));
+        sending_bridge.send(&payload).await
+    });
+    assert!(
+        timeout(Duration::from_millis(50), &mut sending)
+            .await
+            .is_err(),
+        "the pipe must be full before the gateway is closed"
+    );
+
+    timeout(FIXTURE_DEADLINE, bridge.close())
+        .await
+        .expect("close must not wait for the blocked send")
+        .expect("close gateway");
+    let error = sending
+        .await
+        .expect("send task")
+        .expect_err("blocked send must fail");
+    assert_eq!(error.to_string(), "runtime I/O failed");
 }
 
 #[tokio::test]
@@ -153,7 +196,7 @@ async fn gateway_diagnostics_reject_a_named_pipe() {
     });
 
     receiver
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(FIXTURE_DEADLINE)
         .expect("gateway startup must not block on a named pipe")
         .expect("open gateway without unsafe diagnostic sink");
     assert!(fs::metadata(&log).unwrap().file_type().is_fifo());
@@ -189,7 +232,7 @@ async fn unexpected_gateway_exit_is_forwarded_to_the_desktop() {
         .await
         .expect("open gateway");
 
-    timeout(Duration::from_secs(5), async {
+    timeout(FIXTURE_DEADLINE, async {
         while events.lock().expect("event capture").is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -253,7 +296,7 @@ fn channel() -> Channel<Value> {
 }
 
 async fn wait_for_path(path: &Path) {
-    timeout(Duration::from_secs(5), async {
+    timeout(FIXTURE_DEADLINE, async {
         while !path.exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

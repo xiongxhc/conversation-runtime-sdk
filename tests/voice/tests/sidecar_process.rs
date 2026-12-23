@@ -933,6 +933,75 @@ async fn dropped_flush_removes_its_exact_operation_and_allows_retry() {
 }
 
 #[tokio::test]
+async fn a_late_acknowledgement_of_an_abandoned_flush_keeps_the_session() {
+    let harness = FakeSidecarHarness::new("late-first-flush-ack");
+    let cancellation = CancellationToken::new();
+    let session = harness.start(cancellation.clone()).await.unwrap();
+    let output = Arc::clone(&session.output);
+    let dropped =
+        tokio::spawn(async move { output.flush(SESSION_ID, GenerationId::new(15)).await });
+    harness.wait_for_marker(harness.held_marker()).await;
+    dropped.abort();
+    assert!(dropped.await.unwrap_err().is_cancelled());
+
+    session
+        .output
+        .flush(SESSION_ID, GenerationId::new(16))
+        .await
+        .unwrap();
+    session
+        .output
+        .enqueue(frame(GenerationId::new(17), 0), CancellationToken::new())
+        .await
+        .unwrap();
+
+    cancellation.cancel();
+    assert!(await_completion(session.completion).await.is_ok());
+    harness.assert_process_gone().await;
+}
+
+#[tokio::test]
+async fn playback_events_sent_before_a_flush_is_acknowledged_keep_the_session() {
+    for scenario in ["accepted-before-flush-ack", "rendered-before-flush-ack"] {
+        let harness = FakeSidecarHarness::new(scenario);
+        let cancellation = CancellationToken::new();
+        let session = harness.start(cancellation.clone()).await.unwrap();
+        let output = Arc::clone(&session.output);
+        let enqueued = tokio::spawn(async move {
+            output
+                .enqueue(frame(GenerationId::new(16), 0), CancellationToken::new())
+                .await
+        });
+        if scenario == "accepted-before-flush-ack" {
+            harness.wait_for_marker(harness.held_marker()).await;
+        } else {
+            enqueued.await.unwrap().unwrap();
+        }
+
+        let flushed = session
+            .output
+            .flush(SESSION_ID, GenerationId::new(16))
+            .await
+            .unwrap();
+        assert_eq!(flushed.state(), PlaybackState::Flushed);
+        session
+            .output
+            .enqueue(frame(GenerationId::new(17), 0), CancellationToken::new())
+            .await
+            .unwrap();
+        session
+            .output
+            .flush(SESSION_ID, GenerationId::new(17))
+            .await
+            .unwrap();
+
+        cancellation.cancel();
+        assert!(await_completion(session.completion).await.is_ok());
+        harness.assert_process_gone().await;
+    }
+}
+
+#[tokio::test]
 async fn post_flush_accepted_rendered_and_flushed_events_fail_the_session() {
     for scenario in [
         "stale-accepted-after-flush",

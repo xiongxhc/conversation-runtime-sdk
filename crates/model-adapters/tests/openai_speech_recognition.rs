@@ -605,6 +605,28 @@ fn held_recognizer(
     )
 }
 
+fn profile_frame(sequence: u64) -> AudioFrame {
+    AudioFrame::new(
+        TurnId::new(1),
+        GenerationId::new(1),
+        UtteranceId::new(1),
+        sequence,
+        PcmFormat::new(24_000, 1, PcmSampleFormat::Signed16LittleEndian).unwrap(),
+        vec![0; 960],
+    )
+    .unwrap()
+}
+
+async fn wait_for_appends(provider: &ScriptedProvider, count: usize) -> bool {
+    timeout(Duration::from_secs(2), async {
+        while provider.appends.load(std::sync::atomic::Ordering::SeqCst) < count {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
 async fn join_owned<T>(mut worker: JoinHandle<T>) -> Result<T, &'static str> {
     match timeout(Duration::from_secs(2), &mut worker).await {
         Ok(result) => result.map_err(|_| "owned task panicked"),
@@ -854,6 +876,10 @@ async fn capture_discontinuity_and_capture_eof_end_asr_with_owned_completion() {
             .unwrap();
         if gap {
             capture
+                .send(Ok(CaptureEvent::Frame(profile_frame(1))))
+                .await
+                .unwrap();
+            capture
                 .send(Ok(CaptureEvent::Discontinuity { at_ms: 42 }))
                 .await
                 .unwrap();
@@ -942,6 +968,139 @@ async fn pending_wire_items_obey_fixed_commit_predecessor_and_missing_stop_deadl
         }
         assert_eq!(server, Ok(Ok(())));
     }
+}
+
+// A reconnecting capture source reports its gap to the epoch that replaces the
+// one the disconnect already ended. That epoch has lost nothing.
+#[tokio::test]
+async fn a_gap_before_the_first_frame_does_not_end_a_new_epoch() {
+    set_credential();
+    let provider = ScriptedProvider::start(vec![], ScriptEnd::Hold).await;
+    let (recognizer, capture) = held_recognizer(&provider.endpoint);
+    let cancellation = CancellationToken::new();
+    let mut stream = recognizer
+        .start_segments(SESSION, cancellation.clone())
+        .await
+        .unwrap();
+    for event in [
+        CaptureEvent::Discontinuity { at_ms: 42 },
+        CaptureEvent::Frame(profile_frame(1)),
+        CaptureEvent::Frame(profile_frame(2)),
+    ] {
+        let _ = capture.send(Ok(event)).await;
+    }
+    let appended = wait_for_appends(&provider, 2).await;
+    let failure = stream.events.try_recv();
+    let (actor, server) = finish(stream, cancellation, provider).await;
+    assert!(appended, "frames after the gap never reached the provider");
+    assert!(failure.is_err(), "{failure:?}");
+    assert_eq!(actor, Ok(Ok(())));
+    assert_eq!(server, Ok(Ok(())));
+}
+
+#[tokio::test]
+async fn capture_keeps_draining_while_the_event_consumer_is_busy() {
+    set_credential();
+    let mut provider =
+        ScriptedProvider::start(item_events("A", None, "kept"), ScriptEnd::Hold).await;
+    let (recognizer, capture) = held_recognizer(&provider.endpoint);
+    let cancellation = CancellationToken::new();
+    let mut stream = recognizer
+        .start(SESSION, cancellation.clone())
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(2), &mut provider.sent)
+        .await
+        .unwrap()
+        .unwrap();
+    // One event fills the channel; the rest wait for a consumer that is busy.
+    timeout(Duration::from_secs(2), async {
+        while stream.events.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let delivered = timeout(Duration::from_secs(2), async {
+        for sequence in 1..=100 {
+            let frame = CaptureEvent::Frame(profile_frame(sequence));
+            capture.send(Ok(frame)).await.unwrap();
+        }
+    })
+    .await;
+    let appended = wait_for_appends(&provider, 100).await;
+    let mut events = Vec::new();
+    for _ in 0..3 {
+        events.push(timeout(Duration::from_secs(2), stream.recv()).await);
+    }
+    let (actor, server) = finish(stream, cancellation, provider).await;
+    assert!(delivered.is_ok() && appended, "capture stopped draining");
+    assert_eq!(events[0], Ok(Some(Ok(RecognitionEvent::SpeechStarted))));
+    assert_eq!(events[1], Ok(Some(Ok(RecognitionEvent::SpeechEnded))));
+    assert!(matches!(
+        &events[2],
+        Ok(Some(Ok(RecognitionEvent::FinalizedUtterance(utterance)))) if utterance.text() == "kept"
+    ));
+    assert_eq!(actor, Ok(Ok(())));
+    assert_eq!(server, Ok(Ok(())));
+}
+
+#[tokio::test]
+async fn events_waiting_for_a_busy_consumer_precede_the_failure_that_follows_them() {
+    set_credential();
+    let mut provider =
+        ScriptedProvider::start(item_events("A", None, "kept"), ScriptEnd::Close).await;
+    let (recognizer, _capture) = held_recognizer(&provider.endpoint);
+    let cancellation = CancellationToken::new();
+    let mut stream = recognizer
+        .start(SESSION, cancellation.clone())
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(2), &mut provider.sent)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut events = Vec::new();
+    for _ in 0..4 {
+        events.push(timeout(Duration::from_secs(2), stream.recv()).await);
+    }
+    let (actor, server) = finish(stream, cancellation, provider).await;
+    assert!(matches!(
+        &events[2],
+        Ok(Some(Ok(RecognitionEvent::FinalizedUtterance(utterance)))) if utterance.text() == "kept"
+    ));
+    assert!(matches!(&events[3], Ok(Some(Err(_)))));
+    assert!(actor.unwrap().is_err());
+    assert_eq!(server, Ok(Ok(())));
+}
+
+#[tokio::test]
+async fn an_event_consumer_that_never_reads_ends_the_epoch_at_the_stall_limit() {
+    set_credential();
+    let mut provider =
+        ScriptedProvider::start(item_events("A", None, "kept"), ScriptEnd::Hold).await;
+    let (_sender, receiver) = mpsc::channel(1);
+    let recognizer = OpenAiSpeechRecognizer::new(
+        configured(&provider.endpoint)
+            .with_stall_timeout(Duration::from_millis(100))
+            .unwrap(),
+        Arc::new(HeldCapture(std::sync::Mutex::new(Some(receiver)))),
+    );
+    let mut stream = recognizer
+        .start(SESSION, CancellationToken::new())
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(2), &mut provider.sent)
+        .await
+        .unwrap()
+        .unwrap();
+    let actor = timeout(Duration::from_secs(2), &mut stream.completion).await;
+    provider.cancellation.cancel();
+    let server = join_owned(provider.worker).await;
+    let error = actor.unwrap().unwrap().unwrap_err();
+    assert!(error.to_string().contains("delivery deadline"), "{error}");
+    assert_eq!(server, Ok(Ok(())));
 }
 
 #[tokio::test]

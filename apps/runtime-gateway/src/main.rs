@@ -2,6 +2,7 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use conversation_memory::{MemoryClock, MemoryStore, SystemMemoryClock};
 use conversation_runtime::TextTurnRuntime;
@@ -12,14 +13,23 @@ use conversation_runtime_gateway::{
 };
 use tokio_util::sync::CancellationToken;
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let mut arguments = env::args_os().skip(1);
-    let result = if arguments.next().is_some_and(|first| first == "people") {
-        run_people(arguments).await
-    } else {
-        run().await
-    };
+/// Bounds the wait for blocking work at exit: a write to an output nobody reads never returns.
+const BLOCKING_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
+
+fn main() -> ExitCode {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("the async runtime could not start");
+    let result = runtime.block_on(async {
+        let mut arguments = env::args_os().skip(1);
+        if arguments.next().is_some_and(|first| first == "people") {
+            run_people(arguments).await
+        } else {
+            run().await
+        }
+    });
+    runtime.shutdown_timeout(BLOCKING_SHUTDOWN_TIMEOUT);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(()) => ExitCode::FAILURE,
@@ -84,6 +94,10 @@ async fn run() -> Result<(), ()> {
         None => None,
     };
     let cancellation = CancellationToken::new();
+    #[cfg(unix)]
+    stop_on_signal(cancellation.clone()).map_err(|_| {
+        eprintln!("gateway signal handling failed");
+    })?;
     let relay = input_relay(std::io::stdin(), cancellation.clone());
     let mut providers = match ProviderSupervisor::start(provider_hosts, relay.ended.clone()).await {
         Ok(providers) => providers,
@@ -199,6 +213,30 @@ async fn run() -> Result<(), ()> {
         eprintln!("{failure}");
         return Err(());
     }
+    Ok(())
+}
+
+/// Ends the client input on a termination signal, so it takes the same path as end of input:
+/// the recording is closed and owned providers, which run in their own process groups, stop.
+#[cfg(unix)]
+fn stop_on_signal(stop: CancellationToken) -> std::io::Result<()> {
+    use std::io::IsTerminal;
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    // Ctrl-C reaches the whole foreground group. A client that owns the input decides what it
+    // means and ends the gateway itself, so the gateway only acts on it when run by hand.
+    let interactive = std::io::stdin().is_terminal();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = hangup.recv() => {}
+            _ = interrupt.recv(), if interactive => {}
+        }
+        stop.cancel();
+    });
     Ok(())
 }
 

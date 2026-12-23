@@ -468,6 +468,12 @@ export class RuntimeClient<Version extends ClientProtocolVersion = ClientProtoco
 
   startVoiceSession(options?: { profile?: RuntimeProfile; responseMode?: VoiceResponseMode }): Promise<VoiceSession<Version>> {
     const requestId = this.nextRequestId();
+    const command: ClientCommand = { type: "start_voice_session", requestId, ...options };
+    try {
+      if (this.protocolVersion !== undefined) validateClientCommand(command, this.protocolVersion);
+    } catch (error) {
+      return Promise.reject(asError(error));
+    }
     const result = new Deferred<VoiceSession<Version>>();
     this.controls.set(requestId, {
       kind: "start_voice_session",
@@ -475,7 +481,7 @@ export class RuntimeClient<Version extends ClientProtocolVersion = ClientProtoco
       result,
       fail: (error) => result.reject(error),
     });
-    this.send({ type: "start_voice_session", requestId, ...options });
+    this.send(command);
     return result.promise;
   }
 
@@ -600,6 +606,12 @@ export class RuntimeClient<Version extends ClientProtocolVersion = ClientProtoco
 
   interrupt(turnId: bigint): Promise<void> {
     const requestId = this.nextRequestId();
+    const command: ClientCommand = { type: "interrupt_turn", requestId, turnId };
+    try {
+      validateClientCommand(command);
+    } catch (error) {
+      return Promise.reject(asError(error));
+    }
     const result = new Deferred<void>();
     this.controls.set(requestId, {
       kind: "interrupt_turn",
@@ -607,7 +619,7 @@ export class RuntimeClient<Version extends ClientProtocolVersion = ClientProtoco
       result,
       fail: (error) => result.reject(error),
     });
-    this.send({ type: "interrupt_turn", requestId, turnId });
+    this.send(command);
     return result.promise;
   }
 

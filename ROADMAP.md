@@ -372,8 +372,8 @@ opaque operation ID. A source can later be deleted without cascading into the
 branch. Opening a saved Session remains read-only; continuation is an explicit
 new runtime operation, not a reopened provider session.
 
-The public gateway protocol is now v2 and adds bounded structured context
-seeding. The updated TypeScript client reads the server's authoritative Ready
+The public gateway protocol is v3 by default, with v4 on request. Version 2 added bounded structured
+context seeding. The updated TypeScript client reads the server's authoritative Ready
 version and preserves existing status, text, voice, persona, and memory
 operations with a v1 server; context seeding requires v2. Existing v1-only
 client binaries are incompatible with the v2 gateway.
@@ -474,7 +474,6 @@ and [implementation plan](docs/superpowers/plans/2026-09-01-r6-ui-ux-foundation.
 - Product-owner native visual acceptance of the UI/UX Foundation at the
   documented window sizes, including the remaining human visual and
   real-device checks.
-- Guided React setup UI and user-facing benchmark reporting.
 - Packaging, signing, installation, and private configuration workflows that
   contain no model weights.
 - Native desktop observation of permission, one spoken turn, playback, audible
@@ -535,12 +534,54 @@ and [implementation plan](docs/superpowers/plans/2026-09-01-r6-ui-ux-foundation.
 
 Each platform receives its own measured hardware profile and end-to-end exit criteria. Cross-platform support is not declared from successful compilation alone.
 
+## Online Meeting Profile
+
+**Outcome:** One explicit profile in which the runtime hears a meeting through a media bridge, records
+it encrypted, and turns the finished recording into text and speakers.
+
+### Source Status
+
+Implemented and covered by deterministic tests: the pinned `online` profile and the per-part local/API
+toggle, the TLS media bridge with session leases, ordered online transcription, externally gated
+responses, encrypted recording with recovery and adoption, reconciliation, anonymous diarization
+through a provider or a local sidecar, structured text processing, and protocol v4 timing evidence.
+Speaker identity can name an enrolled person's turns; it is off unless configured, and
+[its measurements](docs/speaker-identity-evaluation.md) are modest.
+
+### Remaining Deliverables
+
+- Sections 1 to 10 of [the human checklist](docs/HUMAN-CHECKLIST.md): real providers, latency, a real
+  meeting, the TLS bridge, and speaker identity on real hardware.
+
+## R9 — Browser Call Server
+
+**Outcome:** A person talks to a web product's own agent from its page, on this runtime.
+
+### Source Status
+
+Version 1 is implemented: `conversation-call-server`, the `@conversation/runtime/call` browser
+client, and a runnable example. The product's backend creates each call, the product keeps identity,
+permissions, history and memory, and the server stores nothing. Scripted services cover turns,
+interruption, isolation between calls and every way a call can end; one call has run in a real browser
+with a synthetic microphone and local models. See [the contract](docs/browser-call-server.md) and
+[the design](docs/superpowers/specs/2026-12-23-browser-call-server-design.md).
+
+### Remaining Deliverables
+
+- The human checks in section 12 of [the human checklist](docs/HUMAN-CHECKLIST.md).
+- Measured time to first sound, and measured capacity, with the services of a real deployment.
+
+### Not in this release
+
+Phone apps, telephone numbers, resuming a dropped call, recording, and tools or confirmations by
+voice.
+
 ## Explicitly Deferred
 
 - Cloud synchronization
 - Model marketplaces
-- Hosted inference
-- Additional cloud/provider adapters and failover policy
+- Hosted inference operated by this project
+- Provider failover policy
 - Multi-agent orchestration
 - Organization or team memory
 - Android and remote-internet mobile clients

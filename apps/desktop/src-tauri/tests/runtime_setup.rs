@@ -8,14 +8,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use conversation_desktop::runtime_setup::{
-    check_local_model_latency_at, check_local_model_latency_request, discover_local_models_at,
-    prepare_runtime_config_at, resolve_runtime_paths, LocalModelLatencyRequest,
-    LocalModelLatencyResponse, ManagedProviderLaunch, RuntimeSetupState,
+    self, check_local_model_latency_at, check_local_model_latency_request,
+    discover_local_models_at, prepare_runtime_config_at, resolve_runtime_paths,
+    LocalModelLatencyRequest, LocalModelLatencyResponse, ManagedProviderLaunch, RuntimeSetupState,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
+
+/// Compiles only while the page can name an endpoint and nothing to launch.
+#[allow(dead_code)]
+fn the_discovery_command_takes_only_an_endpoint(state: tauri::State<'_, RuntimeSetupState>) {
+    drop(runtime_setup::discover_local_models(String::new(), state));
+}
 
 #[tokio::test]
 async fn discovery_rejects_non_loopback_endpoints_without_contacting_them() {
@@ -268,7 +274,7 @@ async fn preparing_config_reaps_a_temporary_managed_provider_before_gateway_owns
         .await
         .expect("config after managed discovery");
 
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         while !marker.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -514,7 +520,7 @@ async fn app_exit_cleanup_reaps_a_temporary_managed_provider() {
         .expect("managed provider discovery");
     state.shutdown().await.expect("explicit setup cleanup");
 
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         while !marker.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -599,7 +605,7 @@ fn http_ok(body: &str) -> String {
 }
 
 async fn wait_for_path(path: &std::path::Path) {
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         while !path.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -620,12 +626,19 @@ fn python_executable() -> PathBuf {
     .expect("Python is required for the provider lifecycle fixture")
 }
 
+/// A free port that no other test gets, from below the range outgoing connections use. It is
+/// tried by connecting: a listener opened here would be inherited by a process another test is
+/// just starting, and would hold the port until that process runs its own program.
 fn unused_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let step = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let offset = (std::process::id().wrapping_mul(97).wrapping_add(step)) % 25_000;
+        let port = 20_000 + u16::try_from(offset).unwrap();
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            return port;
+        }
+    }
 }
 
 fn managed_provider_fixture() -> &'static str {
@@ -730,8 +743,10 @@ fn start_benchmark(
 fn managed_benchmark_provider_fixture() -> &'static str {
     r#"
 import http.server
+import os
 import signal
 import sys
+import time
 
 port, provider_stopped, benchmark_started, benchmark_dropped = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -745,17 +760,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         self.rfile.read(length)
         open(benchmark_started, "w", encoding="utf-8").write("started")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/x-ndjson")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.flush()
-        while self.connection.recv(1024):
+        # A client that leaves before reading the headers resets the connection.
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.flush()
+            while self.connection.recv(1024):
+                pass
+        except OSError:
             pass
         open(benchmark_dropped, "w", encoding="utf-8").write("dropped")
     def log_message(self, format, *args):
         pass
 def stop(signum, frame):
+    # A benchmark dropped before this signal is still being recorded by its own thread.
+    for _ in range(80):
+        if not os.path.exists(benchmark_started) or os.path.exists(benchmark_dropped):
+            break
+        time.sleep(0.01)
     open(provider_stopped, "w", encoding="utf-8").write("stopped")
     raise SystemExit(0)
 signal.signal(signal.SIGTERM, stop)

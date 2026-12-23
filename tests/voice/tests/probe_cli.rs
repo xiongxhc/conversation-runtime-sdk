@@ -24,6 +24,10 @@ const STORY_HEADING_NDJSON: &[u8] =
     "{\"message\":{\"content\":\"### 故事名：《第25小时的雨》\\n\\n#### 1. 初遇：咖啡馆的旧雨伞\\n\\n林默是一家专门\"},\"done\":true}\n"
         .as_bytes();
 
+/// Long enough for a loaded machine to start a newly built probe. Every wait ends on its event,
+/// not on this limit.
+const PROBE_DEADLINE: Duration = Duration::from_secs(60);
+
 const ONE_SENTENCE_NDJSON: &[u8] =
     b"{\"message\":{\"content\":\"Input response.\"},\"done\":true}\n";
 
@@ -566,7 +570,7 @@ fn sigint_interrupts_the_runtime_and_cleans_active_playback() {
     wait_for_path(&player_started);
     let player_guard = PlayerGuard::new(&player_pid);
     send_sigint(&child);
-    let output = wait_for_output_with_deadline(child, Duration::from_secs(3));
+    let output = wait_for_output(child);
 
     assert!(!output.status.success());
     assert_eq!(
@@ -618,7 +622,7 @@ fn sigint_interrupts_while_stdout_is_blocked_and_cleans_active_playback() {
     wait_for_path(&player_started);
     let player_guard = PlayerGuard::new(&player_pid);
     send_sigint(&child);
-    let output = wait_for_output_with_deadline(child, Duration::from_secs(3));
+    let output = wait_for_output(child);
 
     assert!(!output.status.success());
     assert_stderr(
@@ -666,7 +670,7 @@ fn broken_stdout_interrupts_and_drains_active_playback_before_reporting_output_f
     wait_for_path(&player_started);
     let player_guard = PlayerGuard::new(&player_pid);
     drop(blocked_reader);
-    let output = wait_for_output_with_deadline(child, Duration::from_secs(3));
+    let output = wait_for_output(child);
 
     assert!(!output.status.success());
     assert_stderr(
@@ -730,7 +734,7 @@ fn broken_stdout_write_drains_active_playback_before_reporting_output_failure() 
     let player_guard = PlayerGuard::new(&player_pid);
     drop(stdout_reader);
     std::fs::write(&second_delta_release, []).unwrap();
-    let output = wait_for_output_with_deadline(child, Duration::from_secs(3));
+    let output = wait_for_output(child);
 
     assert!(!output.status.success());
     assert_stderr(
@@ -795,7 +799,7 @@ fn sigint_after_playback_completion_drains_the_already_queued_terminal() {
         0
     );
     send_sigint(&child);
-    let output = wait_for_output_with_deadline(child, Duration::from_secs(3));
+    let output = wait_for_output(child);
 
     assert!(output.status.success(), "{output:?}");
     assert_stderr(
@@ -917,7 +921,7 @@ fn write_blocking_player(directory: &Path, started: &Path, pid: &Path) -> PathBu
     write_executable(
         directory.join("blocking-player"),
         &format!(
-            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$$\" > {}\n: > {}\nexec /bin/sleep 10\n",
+            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$$\" > {}\n: > {}\nexec /bin/sleep 600\n",
             shell_quote(pid),
             shell_quote(started),
         ),
@@ -931,9 +935,13 @@ fn write_completion_player(directory: &Path, completed: &Path) -> PathBuf {
     )
 }
 
+/// Writes a player script and runs it once without a file to play. macOS checks a newly written
+/// executable on its first run, which under load outlasts the probe's own provider limits.
 fn write_executable(path: PathBuf, contents: &str) -> PathBuf {
-    std::fs::write(&path, contents).unwrap();
+    let body = contents.strip_prefix("#!/bin/sh\n").unwrap();
+    std::fs::write(&path, format!("#!/bin/sh\n[ $# -gt 0 ] || exit 0\n{body}")).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(Command::new(&path).status().unwrap().success());
     path
 }
 
@@ -977,12 +985,8 @@ fn connected_stdout() -> (Stdio, UnixStream) {
     (Stdio::from(child_stdout), stdout_reader)
 }
 
-fn wait_for_output(child: Child) -> Output {
-    wait_for_output_with_deadline(child, Duration::from_secs(5))
-}
-
-fn wait_for_output_with_deadline(mut child: Child, timeout: Duration) -> Output {
-    let deadline = Instant::now() + timeout;
+fn wait_for_output(mut child: Child) -> Output {
+    let deadline = Instant::now() + PROBE_DEADLINE;
     loop {
         if child.try_wait().unwrap().is_some() {
             return child.wait_with_output().unwrap();
@@ -1005,7 +1009,7 @@ fn send_sigint(child: &Child) {
 }
 
 fn wait_for_path(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + PROBE_DEADLINE;
     while !path.exists() {
         assert!(
             Instant::now() < deadline,
@@ -1017,7 +1021,7 @@ fn wait_for_path(path: &Path) {
 }
 
 fn wait_for_path_or_kill(path: &Path, child: &mut Child) {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + PROBE_DEADLINE;
     while !path.exists() {
         if Instant::now() >= deadline {
             child.kill().unwrap();
@@ -1209,7 +1213,7 @@ impl FixtureServer {
         listener.set_nonblocking(true).unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let worker = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(8);
+            let deadline = Instant::now() + PROBE_DEADLINE;
             let mut requests = Vec::with_capacity(responses.len());
             for response in responses {
                 let HttpResponse {
@@ -1232,12 +1236,8 @@ impl FixtureServer {
                     }
                 };
                 stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .unwrap();
-                stream
-                    .set_write_timeout(Some(Duration::from_secs(2)))
-                    .unwrap();
+                stream.set_read_timeout(Some(PROBE_DEADLINE)).unwrap();
+                stream.set_write_timeout(Some(PROBE_DEADLINE)).unwrap();
                 requests.push(read_http_request(&mut stream));
                 write!(
                     stream,

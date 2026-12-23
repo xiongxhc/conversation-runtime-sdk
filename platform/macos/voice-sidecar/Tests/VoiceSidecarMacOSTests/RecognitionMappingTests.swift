@@ -1755,7 +1755,7 @@ private final class LockedSignal: @unchecked Sendable {
     }
 
     func wait() -> DispatchTimeoutResult {
-        semaphore.wait(timeout: .now() + 2)
+        semaphore.wait(timeout: .now() + 30)
     }
 }
 
@@ -1809,4 +1809,143 @@ private func pcmFrame(
         ),
         bytes: withUnsafeBytes(of: sample) { Data($0) }
     )
+}
+
+private let confirmedHello = [RecognitionSegmentSnapshot(id: 0, text: " hello there")]
+
+private func confirmingHello() -> (RecognitionChangeFilter, RecognitionStateSnapshot) {
+    var filter = RecognitionChangeFilter(mapper: RecognitionMapper())
+    let confirmed = RecognitionStateSnapshot(
+        confirmedSegments: confirmedHello,
+        lastBufferSize: 32_000
+    )
+    let changes = filter.changes(
+        from: RecognitionStateSnapshot(lastBufferSize: 32_000),
+        to: confirmed
+    )
+    #expect(changes.map(\.engineFinal) == [true])
+    return (filter, confirmed)
+}
+
+@Test(arguments: [" hello there", " hello", " yellow there"])
+func progressArrivingAfterItsPassEndedPublishesNothing(text: String) {
+    var (filter, confirmed) = confirmingHello()
+
+    // No pass has started since the confirmation, so any text is late.
+    #expect(
+        filter.changes(
+            from: confirmed,
+            to: RecognitionStateSnapshot(
+                currentText: text,
+                confirmedSegments: confirmedHello,
+                lastBufferSize: 32_000
+            )
+        ).isEmpty
+    )
+}
+
+@Test
+func progressOfThePassBeforeIsDroppedUntilTheNextPassSaysMore() {
+    var (filter, state) = confirmingHello()
+    var published: [RecognitionHypothesis] = []
+    // Late progress, then the next pass, which repeats the word at first.
+    for text in [" hello there", " hello", " hello again", " hello"] {
+        let next = RecognitionStateSnapshot(
+            currentText: text,
+            confirmedSegments: confirmedHello,
+            lastBufferSize: 64_000
+        )
+        published += filter.changes(from: state, to: next)
+        state = next
+    }
+
+    #expect(
+        published
+            == [
+                RecognitionHypothesis(segmentID: 2, text: " hello again", engineFinal: false),
+                RecognitionHypothesis(segmentID: 2, text: " hello", engineFinal: false),
+            ]
+    )
+}
+
+@Test
+func aFinalThatRepeatsTheSegmentBeforeIsPublished() {
+    var (filter, state) = confirmingHello()
+    let changes = filter.changes(
+        from: state,
+        to: RecognitionStateSnapshot(
+            confirmedSegments: confirmedHello + [
+                RecognitionSegmentSnapshot(id: 1, text: " hello there")
+            ],
+            lastBufferSize: 64_000
+        )
+    )
+
+    #expect(
+        changes
+            == [RecognitionHypothesis(segmentID: 2, text: " hello there", engineFinal: true)]
+    )
+}
+
+/// A turn whose final silence ran out while a restart was still running.
+private func refusedReset() -> (RecognitionSpeechGate, FinalSilenceWait) {
+    var gate = RecognitionSpeechGate(thresholdMilliseconds: 200)
+    var wait = FinalSilenceWait()
+    #expect(
+        finalSilenceTimerStarts([true, true, false, false], gate: &gate, wait: &wait)
+            == [false, false, true, false]
+    )
+    wait.resetRefused()
+    return (gate, wait)
+}
+
+@Test
+func aResetRefusedByARunningRestartIsTimedAgainWhenTheRestartFinishes() {
+    var (gate, wait) = refusedReset()
+
+    #expect(
+        finalSilenceTimerStarts([false, false], gate: &gate, wait: &wait)
+            == [false, false]
+    )
+    let timed1 = wait.restartFinished()
+    #expect(timed1)
+    // Once, and a stray speech window still only puts it off.
+    let timed2 = wait.restartFinished()
+    #expect(!timed2)
+    #expect(
+        finalSilenceTimerStarts([true, false], gate: &gate, wait: &wait)
+            == [false, true]
+    )
+}
+
+@Test
+func newSpeechAfterARefusedResetLeavesTheResetToItsOwnEnd() {
+    var (gate, wait) = refusedReset()
+
+    #expect(
+        finalSilenceTimerStarts([true, true], gate: &gate, wait: &wait)
+            == [false, false]
+    )
+    let timed3 = wait.restartFinished()
+    #expect(!timed3)
+    #expect(
+        finalSilenceTimerStarts([true, false], gate: &gate, wait: &wait)
+            == [false, true]
+    )
+}
+
+@Test
+func aRestartThatRefusedNoResetTimesNone() {
+    var gate = RecognitionSpeechGate(thresholdMilliseconds: 200)
+    var wait = FinalSilenceWait()
+    let timed4 = wait.restartFinished()
+    #expect(!timed4)
+    _ = finalSilenceTimerStarts([true, true, false], gate: &gate, wait: &wait)
+    let timed5 = wait.restartFinished()
+    #expect(!timed5)
+
+    var (_, dropped) = refusedReset()
+    dropped.discontinuity()
+    let timed6 = dropped.restartFinished()
+    #expect(!timed6)
 }

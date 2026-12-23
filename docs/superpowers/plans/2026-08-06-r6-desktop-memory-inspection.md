@@ -531,7 +531,7 @@ EOF
 chmod 600 "$ACCEPTANCE_DIR/gateway.toml" "$MEMORY_DB"
 ```
 
-Do not substitute `/Users/cx/.config/conversation-runtime/gateway.toml` or any existing database. Record the temporary directory for cleanup after acceptance.
+Do not substitute `$HOME/.config/conversation-runtime/gateway.toml` or any existing database. Record the temporary directory for cleanup after acceptance.
 
 - [ ] **Step 3: Run the complete mechanical gate**
 

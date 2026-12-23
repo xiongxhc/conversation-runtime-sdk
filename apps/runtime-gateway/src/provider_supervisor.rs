@@ -17,7 +17,10 @@ const READINESS_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Bounds one readiness probe so a hung endpoint cannot stall polling; the
 /// host's startup timeout bounds readiness as a whole.
 const READINESS_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
-const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
+/// A model server needs a moment to let go of its memory, more so on a busy machine.
+const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+#[cfg(unix)]
+const GROUP_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const KILL_WAIT_TIMEOUT: Duration = Duration::from_secs(1);
 const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 const OUTPUT_BUFFER_BYTES: usize = 8 * 1024;
@@ -80,6 +83,8 @@ impl fmt::Display for ProviderSupervisorError {
 impl std::error::Error for ProviderSupervisorError {}
 
 struct RunningProvider {
+    /// Also the id of its process group, which can outlive the child.
+    pid: Option<u32>,
     child: Child,
     stdout: JoinHandle<()>,
     stderr: JoinHandle<()>,
@@ -220,6 +225,7 @@ async fn start_owned_provider(
             .ok_or_else(|| supervisor_error(ProviderSupervisorErrorKind::Spawn))?,
     );
     let mut provider = RunningProvider {
+        pid: child.id(),
         child,
         stdout,
         stderr,
@@ -247,6 +253,7 @@ async fn start_owned_provider(
     match outcome {
         StartupOutcome::Ready => Ok(provider),
         StartupOutcome::Exited => {
+            stop_left_behind(&provider).await;
             finish_output_drains(&mut provider).await;
             Err(supervisor_error(
                 ProviderSupervisorErrorKind::ExitedBeforeReady,
@@ -295,17 +302,11 @@ async fn monitor_owned_provider(
     shutdown: oneshot::Receiver<()>,
     exit_sender: mpsc::UnboundedSender<ProviderSupervisorError>,
 ) -> Result<(), ProviderSupervisorError> {
-    #[cfg(unix)]
-    let pid = provider.child.id();
     tokio::select! {
         result = provider.child.wait() => {
             let _ = result;
             let error = supervisor_error(ProviderSupervisorErrorKind::ExitedAfterReady);
-            // Whatever the exited process left behind in its group goes with it.
-            #[cfg(unix)]
-            if let Some(pid) = pid {
-                let _ = signal_group(pid, "-TERM").await;
-            }
+            stop_left_behind(&provider).await;
             finish_output_drains(&mut provider).await;
             let _ = exit_sender.send(error);
             Ok(())
@@ -315,20 +316,24 @@ async fn monitor_owned_provider(
 }
 
 async fn stop_provider(provider: &mut RunningProvider) -> Result<(), ProviderSupervisorError> {
-    let result = terminate_and_wait(&mut provider.child).await;
+    let result = terminate_and_wait(provider).await;
     finish_output_drains(provider).await;
     result
 }
 
-async fn terminate_and_wait(child: &mut Child) -> Result<(), ProviderSupervisorError> {
-    match child.try_wait() {
-        Ok(Some(_)) => return Ok(()),
+async fn terminate_and_wait(provider: &mut RunningProvider) -> Result<(), ProviderSupervisorError> {
+    match provider.child.try_wait() {
+        Ok(Some(_)) => {
+            stop_left_behind(provider).await;
+            return Ok(());
+        }
         Ok(None) => {}
         Err(_) => return Err(supervisor_error(ProviderSupervisorErrorKind::Shutdown)),
     }
 
     #[cfg(unix)]
-    let pid = child.id();
+    let pid = provider.pid;
+    let child = &mut provider.child;
     #[cfg(unix)]
     let graceful = match pid {
         Some(pid) => signal_group(pid, "-TERM").await,
@@ -339,7 +344,13 @@ async fn terminate_and_wait(child: &mut Child) -> Result<(), ProviderSupervisorE
 
     if graceful {
         match timeout(GRACEFUL_SHUTDOWN_TIMEOUT, child.wait()).await {
-            Ok(Ok(_)) => return Ok(()),
+            Ok(Ok(_)) => {
+                #[cfg(unix)]
+                if let Some(pid) = pid {
+                    kill_group_after_grace(pid).await;
+                }
+                return Ok(());
+            }
             Ok(Err(_)) => {
                 return Err(supervisor_error(ProviderSupervisorErrorKind::Shutdown));
             }
@@ -357,6 +368,32 @@ async fn terminate_and_wait(child: &mut Child) -> Result<(), ProviderSupervisorE
     match timeout(KILL_WAIT_TIMEOUT, child.wait()).await {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(_)) | Err(_) => Err(supervisor_error(ProviderSupervisorErrorKind::Shutdown)),
+    }
+}
+
+/// Stops whatever an exited provider left behind in its process group, such as the server a
+/// wrapper started.
+async fn stop_left_behind(provider: &RunningProvider) {
+    #[cfg(unix)]
+    if let Some(pid) = provider.pid {
+        if signal_group(pid, "-TERM").await {
+            kill_group_after_grace(pid).await;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = provider;
+}
+
+/// Gives a group that was asked to stop the graceful period, then kills what is left of it.
+#[cfg(unix)]
+async fn kill_group_after_grace(pid: u32) {
+    let emptied = async {
+        while signal_group(pid, "-0").await {
+            sleep(GROUP_POLL_INTERVAL).await;
+        }
+    };
+    if timeout(GRACEFUL_SHUTDOWN_TIMEOUT, emptied).await.is_err() {
+        let _ = signal_group(pid, "-KILL").await;
     }
 }
 

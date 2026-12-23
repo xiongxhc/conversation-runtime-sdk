@@ -1,6 +1,6 @@
 {
   "name": "@conversation/runtime",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "exports": {
     ".": {
@@ -10,14 +10,22 @@
     "./browser": {
       "types": "./dist/src/browser.d.ts",
       "import": "./dist/src/browser.js"
+    },
+    "./call": {
+      "types": "./dist/src/call.d.ts",
+      "import": "./dist/src/call.js"
+    },
+    "./call-worklet": {
+      "import": "./dist/src/call-worklet.js"
     }
   },
   "types": "./dist/src/index.d.ts",
   "files": [
-    "dist"
+    "dist/src"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test --test-timeout=60000 dist/test/*.test.js"
+    "prepack": "npm run build",
+    "test": "npm run build && node --test --test-concurrency=1 --test-timeout=60000 dist/test/*.test.js"
   }
 }

@@ -20,9 +20,10 @@ R0 through R5 are complete. R3 (real-time voice loop and barge-in) was closed
 by product-owner acceptance on 2026-08-23. R6 (desktop reference app and SDK
 boundary) is in progress: the local gateway, public TypeScript SDK, Node
 example, and macOS desktop app with shared typed/spoken conversation, Voice
-Focus, persona controls, memory review, and session continuation are built and
-covered by deterministic gates. Guided setup UI, packaging and signing, and
-product-owner visual acceptance remain open.
+Focus, persona controls, memory review, guided setup, and session continuation are
+built and covered by deterministic gates. Packaging and signing, and
+product-owner visual acceptance, remain open. The online meeting profile and the
+browser call server are implemented and wait for their human checks.
 
 What the repository contains today:
 
@@ -47,10 +48,16 @@ What the repository contains today:
   JSON over child-process stdin and stdout. Its configured media endpoint is
   loopback-only in deterministic tests and requires TLS plus a session
   credential when non-loopback; provider and sidecar ownership stay explicit.
+- **Online meeting profile**: a TLS media bridge, ordered online transcription,
+  encrypted recording with recovery, reconciliation with anonymous speakers,
+  and optional naming of enrolled people.
+- **Browser call server**: voice calls between a web page and a product's own
+  agent. See [docs/browser-call-server.md](docs/browser-call-server.md).
 - **Public TypeScript SDK** (`@conversation/runtime`) with a Node stdio
-  transport and a browser-safe entry, speaking public protocol v3.
-- **Reference clients**: a minimal Node chat example and a macOS Tauri desktop
-  app.
+  transport, a browser-safe entry, and a browser call client, speaking public
+  protocol v3 by default and v4 on request.
+- **Reference clients**: a minimal Node chat example, a browser call example,
+  and a macOS Tauri desktop app.
 
 The complete Rust workspace, strict Clippy and formatting gates, the acceptance
 harness suite, the Swift sidecar tests, and the TypeScript workspaces pass.
@@ -99,7 +106,8 @@ ownership rules, invariants, and cancellation semantics.
 ## Quick Start
 
 Install Rust with [rustup](https://www.rust-lang.org/tools/install) (the
-workspace pins its toolchain in `rust-toolchain.toml`) and Node, then build:
+workspace pins its toolchain in `rust-toolchain.toml`) and Node 22.12 or later,
+then build:
 
 ```bash
 npm ci
@@ -301,7 +309,9 @@ its provenance rows but is not secure erasure of filesystem or backup remnants.
 To use the store from a gateway or voice session, uncomment the memory block in
 the private configuration and set an absolute path to the initialized database.
 Memory and language execution must both be local; missing, relative, or remote
-configurations fail before startup.
+configurations fail before startup. The one exception is a gateway with a remote
+language model and `[speaker_identity]`: the store then holds people and voices
+only, no memory is retrieved, and the status reports memory as off.
 
 ## Probes and Evaluation Tools
 
@@ -380,13 +390,17 @@ cargo run -p conversation-latency-harness -- "hello runtime"
 
 ```text
 apps/desktop/          macOS Tauri desktop reference app
-apps/runtime-gateway/  Persistent local-only framed-stdio gateway
+apps/call-server/      Browser voice call server
+apps/runtime-gateway/  Persistent framed-stdio gateway
 configs/               Safe, portable configuration examples
 crates/protocol/       Public commands, events, identifiers, and errors
 crates/model-adapters/ Replaceable model contracts and test doubles
 crates/memory/         Backend-neutral memory contracts and SQLite reference store
 crates/runtime/        Turn orchestration and interruption behavior
+crates/speaker-embedding/
+                       Local voice embedding engine for speaker identity
 docs/                  Architecture, evaluations, and design history
+examples/browser-call/ Page and stand-in product for trying browser calls
 examples/node-chat/    Minimal persistent TypeScript chat client
 models/                Registry schema and local model instructions
 packages/typescript/   Public @conversation/runtime TypeScript SDK
@@ -396,6 +410,7 @@ platform/diarization-sidecar/
 tests/latency/         Runnable mock latency probe and metric definitions
 tests/memory/          Explicit local memory control probe
 tests/ollama/          Runnable local Ollama text probe
+tests/speaker/         Speaker identity measurement probe
 tests/tts/             Runnable macOS system-speech and playback probe
 tests/voice/           Typed and real-time voice CLIs, sidecar fixtures, and acceptance harnesses
 ```
@@ -406,10 +421,15 @@ tests/voice/           Typed and real-time voice CLIs, sidecar fixtures, and acc
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+cargo test -p conversation-runtime-gateway --features scripted-providers --test scripted_provider_entry --locked
 npm ci
 npm run build --workspaces
 npm test --workspaces
+xcrun swift test --package-path platform/macos/voice-sidecar
 ```
+
+Run them in this order: the npm tests use the gateway that the cargo tests build.
+[CHANGELOG.md](CHANGELOG.md) states what each version promises to keep.
 
 The Node example suite compiles the real Rust gateway and binds a temporary
 loopback-only deterministic provider to verify framed-pipe completion and

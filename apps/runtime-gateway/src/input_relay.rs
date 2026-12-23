@@ -60,7 +60,12 @@ where
                 // The consumer went away; that is the session's outcome, not an
                 // input failure.
                 Some(Ok(chunk)) => {
-                    if sink.write_all(&chunk).await.is_err() {
+                    let written = tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => break Ok(()),
+                        written = sink.write_all(&chunk) => written,
+                    };
+                    if written.is_err() {
                         break Ok(());
                     }
                 }

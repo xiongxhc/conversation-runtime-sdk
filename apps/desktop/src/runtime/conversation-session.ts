@@ -10,6 +10,7 @@ import {
   type RuntimeFailure,
   type RuntimeStatus,
   type RuntimeTransport,
+  type RuntimeTurn,
   type VoiceSession as RuntimeVoiceSession,
   type VoiceSessionEvent,
 } from "@conversation/runtime/browser";
@@ -138,14 +139,17 @@ export class ConversationSession {
   async send(transcript: string): Promise<bigint> {
     this.ensureReady();
     this.startPending = true;
-    const turn = await this.client.startTurn(transcript).catch((error: unknown) => {
+    let turn: RuntimeTurn;
+    try {
+      turn = await this.client.startTurn(transcript);
+    } catch (error) {
       const failure = asError(error);
       this.error = failure;
       this.publish();
       throw failure;
-    }).finally(() => {
+    } finally {
       this.startPending = false;
-    });
+    }
     const state: ConversationTurnState = {
       turnId: turn.turnId,
       transcript,
@@ -220,6 +224,11 @@ export class ConversationSession {
     const activeTurn = this.activeTurn;
     if (!activeTurn) {
       throw new Error("no active turn to interrupt");
+    }
+    if (this.activeTurnSource === "voice") {
+      // The gateway interrupts typed turns only; a spoken reply ends with its voice session.
+      await this.stopVoice();
+      return;
     }
     await this.client.interrupt(activeTurn.turnId);
   }
@@ -618,7 +627,7 @@ export class ConversationSession {
 
   private isVoiceIdle(): boolean {
     return (
-      this.voice.session === "idle"
+      (this.voice.session === "idle" || this.voice.session === "error")
       && this.voice.capture === "stopped"
       && this.voiceSession === undefined
       && this.voiceStartPromise === undefined

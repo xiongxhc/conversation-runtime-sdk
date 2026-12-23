@@ -208,10 +208,11 @@ async fn startup_timeout_reaps_the_owned_child() {
         port,
         temporary.path(),
         "literal",
-        1_000,
+        120_000,
         0,
         ProviderEnvironmentPolicy::Clear,
-        150,
+        // Long enough for the child to start on a busy machine, since it must exist to be reaped.
+        8_000,
     );
     let error = ProviderSupervisor::start(vec![host], CancellationToken::new())
         .await
@@ -355,6 +356,74 @@ async fn shutdown_terminates_providers_launched_through_a_wrapper() {
             .unwrap(),
         "received"
     );
+}
+
+fn wrapped_host(
+    id: &str,
+    script: &str,
+    mode: &str,
+    marker_dir: &Path,
+    delay_ms: u64,
+) -> ProviderHost {
+    let port = unused_port();
+    let mut argv = vec![
+        "-c".to_owned(),
+        script.to_owned(),
+        python_executable().display().to_string(),
+    ];
+    argv.extend(fixture_argv(mode, port, marker_dir, "literal", delay_ms, 0));
+    ProviderHost::gateway_owned(
+        id,
+        readiness_url(port),
+        10_000,
+        ProviderEnvironmentPolicy::Clear,
+        PathBuf::from("/bin/sh"),
+        argv,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_wrapper_that_exits_before_readiness_leaves_no_server_behind() {
+    for mode in ["persistent", "ignore-term"] {
+        let temporary = tempfile::tempdir().unwrap();
+        // The wrapper leaves only once the server it started has recorded its pid.
+        let script = format!(
+            "\"$0\" \"$@\" & while [ ! -s '{}' ]; do /bin/sleep 0.02; done; exit 1",
+            temporary.path().join("observation").display()
+        );
+        let host = wrapped_host(
+            "wrapper-exits",
+            &script,
+            mode,
+            temporary.path(),
+            // The server would become ready long after its wrapper has gone.
+            5_000,
+        );
+        let error = ProviderSupervisor::start(vec![host], CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(error.diagnostic_code(), "provider_exited_before_ready");
+        support::assert_process_reaped(read_pid(temporary.path()).await).await;
+    }
+}
+
+#[tokio::test]
+async fn shutdown_kills_a_descendant_that_ignores_term_after_its_wrapper_exits() {
+    let temporary = tempfile::tempdir().unwrap();
+    let host = wrapped_host(
+        "stubborn-descendant",
+        "\"$0\" \"$@\" & wait",
+        "ignore-term",
+        temporary.path(),
+        0,
+    );
+    let supervisor = ProviderSupervisor::start(vec![host], CancellationToken::new())
+        .await
+        .unwrap();
+    let server_pid = read_pid(temporary.path()).await;
+    supervisor.shutdown().await.unwrap();
+    support::assert_process_reaped(server_pid).await;
 }
 
 #[tokio::test]
@@ -534,10 +603,11 @@ async fn compiled_gateway_exits_cleanly_when_the_client_leaves_during_provider_s
         port,
         &provider_dir,
         "literal",
-        1_500,
+        // Far longer than the gateway may take to leave.
+        110_000,
         0,
         ProviderEnvironmentPolicy::Clear,
-        10_000,
+        120_000,
     );
     let config = GatewayDeploymentConfig::builder(LanguageDeployment::ollama_compatible(
         "fixture-provider",
@@ -551,7 +621,6 @@ async fn compiled_gateway_exits_cleanly_when_the_client_leaves_during_provider_s
     let config_path = temporary.path().join("gateway.toml");
     tokio::fs::write(&config_path, config).await.unwrap();
 
-    let started = Instant::now();
     let mut gateway = support::gateway_command(&config_path).spawn().unwrap();
     let stderr = gateway.stderr.take().unwrap();
     let stderr_task = tokio::spawn(async move {
@@ -565,6 +634,7 @@ async fn compiled_gateway_exits_cleanly_when_the_client_leaves_during_provider_s
     let provider_pid = read_pid(&provider_dir).await;
     // The client goes away while the provider is still becoming ready.
     drop(gateway.stdin.take());
+    let left = Instant::now();
 
     let status = match timeout(support::PROCESS_TIMEOUT, gateway.wait()).await {
         Ok(status) => status.unwrap(),
@@ -578,9 +648,9 @@ async fn compiled_gateway_exits_cleanly_when_the_client_leaves_during_provider_s
     // Nothing failed: the provider was abandoned because nobody was left to use it.
     assert!(status.success(), "exit status: {status:?}");
     assert!(
-        started.elapsed() < Duration::from_millis(1_400),
+        left.elapsed() < Duration::from_secs(30),
         "the gateway waited for readiness nobody needed: {:?}",
-        started.elapsed()
+        left.elapsed()
     );
     assert_eq!(String::from_utf8(stderr_task.await.unwrap()).unwrap(), "");
     support::assert_process_reaped(provider_pid).await;
@@ -588,6 +658,84 @@ async fn compiled_gateway_exits_cleanly_when_the_client_leaves_during_provider_s
 
 #[tokio::test]
 async fn compiled_gateway_stops_runtime_work_before_owned_providers() {
+    // `None` ends the client input; a signal must take the same path.
+    for signal in [None, Some("-TERM"), Some("-HUP")] {
+        stops_runtime_work_before_owned_providers(signal).await;
+    }
+}
+
+async fn send_signal(gateway: &Child, signal: &str) {
+    let status = Command::new("/bin/kill")
+        .args([signal, &gateway.id().unwrap().to_string()])
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success());
+}
+
+#[tokio::test]
+async fn compiled_gateway_ignores_an_interrupt_while_a_client_owns_its_input() {
+    let temporary = tempfile::tempdir().unwrap();
+    let config = support::config_contents(&format!("http://127.0.0.1:{}", unused_port()), None);
+    let config_path = temporary.path().join("gateway.toml");
+    tokio::fs::write(&config_path, config).await.unwrap();
+    let mut gateway = support::gateway_command(&config_path).spawn().unwrap();
+    let mut stdin = gateway.stdin.take().unwrap();
+    let mut frames = FrameReader::new(BufReader::new(gateway.stdout.take().unwrap()));
+    timeout(support::PROCESS_TIMEOUT, frames.read_frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    send_signal(&gateway, "-INT").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    write_frame(
+        &mut stdin,
+        r#"{"protocol_version":1,"type":"status","request_id":"after-interrupt"}"#,
+    )
+    .await;
+    let reply = timeout(support::PROCESS_TIMEOUT, frames.read_frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("the interrupt ended the gateway");
+    assert!(String::from_utf8(reply)
+        .unwrap()
+        .contains("after-interrupt"));
+    drop(stdin);
+    assert!(timeout(support::PROCESS_TIMEOUT, gateway.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+}
+
+#[tokio::test]
+async fn compiled_gateway_exits_while_its_output_is_stalled() {
+    let temporary = tempfile::tempdir().unwrap();
+    let config = support::config_contents(&format!("http://127.0.0.1:{}", unused_port()), None);
+    let config_path = temporary.path().join("gateway.toml");
+    tokio::fs::write(&config_path, config).await.unwrap();
+    // An output that is already full and is never read, so the first frame cannot be written.
+    let (_unread, mut output) = std::os::unix::net::UnixStream::pair().unwrap();
+    output.set_nonblocking(true).unwrap();
+    while std::io::Write::write(&mut output, &[0; 1024]).is_ok() {}
+    output.set_nonblocking(false).unwrap();
+    let mut gateway = support::gateway_command(&config_path)
+        .stdout(Stdio::from(std::os::fd::OwnedFd::from(output)))
+        .spawn()
+        .unwrap();
+    drop(gateway.stdin.take());
+    let exited = timeout(support::PROCESS_TIMEOUT, gateway.wait()).await;
+    gateway.start_kill().ok();
+    assert!(!exited
+        .expect("a stalled output kept the process alive")
+        .unwrap()
+        .success());
+}
+
+async fn stops_runtime_work_before_owned_providers(signal: Option<&str>) {
     let temporary = tempfile::tempdir().unwrap();
     let provider_dir = temporary.path().join("provider");
     std::fs::create_dir(&provider_dir).unwrap();
@@ -642,7 +790,16 @@ async fn compiled_gateway_stops_runtime_work_before_owned_providers() {
     )
     .await;
     support::wait_for_path(&provider_dir.join("runtime-active")).await;
-    drop(stdin);
+    let _stdin = match signal {
+        Some(signal) => {
+            send_signal(&gateway, signal).await;
+            Some(stdin)
+        }
+        None => {
+            drop(stdin);
+            None
+        }
+    };
 
     let status = timeout(support::PROCESS_TIMEOUT, gateway.wait())
         .await
@@ -772,12 +929,19 @@ fn python_executable() -> PathBuf {
     .expect("a real Python executable is required for provider process fixtures")
 }
 
+/// A free port that no other test gets, from below the range outgoing connections use. It is
+/// tried by connecting: a listener opened here would be inherited by a process another test is
+/// just starting, and would hold the port until that process runs its own program.
 fn unused_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let step = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let offset = (std::process::id().wrapping_mul(97).wrapping_add(step)) % 25_000;
+        let port = 20_000 + u16::try_from(offset).unwrap();
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            return port;
+        }
+    }
 }
 
 fn readiness_url(port: u16) -> String {

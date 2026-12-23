@@ -12,8 +12,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use conversation_memory::{
-    MemoryStoreError, MemoryStoreErrorKind, NewPerson, PeopleStore, Person, PersonMaturity,
-    PersonName, SignatureKey, SignatureModel, SignatureRole, SignatureSource, VoiceSignatureDraft,
+    EnrolmentBatch, EnrolmentSubject, MemoryStoreError, MemoryStoreErrorKind, NewPerson,
+    PeopleStore, Person, PersonMaturity, PersonName, SignatureKey, SignatureModel, SignatureRole,
+    SignatureSource, VoiceSignatureDraft,
 };
 use conversation_protocol::{PersonId, RuntimeError, SessionId, UnixTimestampMillis};
 
@@ -509,17 +510,18 @@ impl SpeakerIdentitySession {
         speech_ms: u32,
         at: UnixTimestampMillis,
     ) -> SpeakerIdentityResult<Option<PersonId>> {
-        // Build the anchor first, so a refused embedding never leaves a person without one.
-        let draft = self.draft(SignatureRole::Anchor, embedding, speech_ms, at)?;
-        let person = match self
-            .store
-            .create_person(NewPerson::new(name, needs_review, at))
-        {
+        // One write, so a refused voice never leaves a person without one, holding the name.
+        let batch = EnrolmentBatch {
+            subject: EnrolmentSubject::NewNamesake(NewPerson::new(name, needs_review, at)),
+            samples: vec![self.draft(SignatureRole::Anchor, embedding, speech_ms, at)?],
+            mark_mature: false,
+            mark_for_review: false,
+        };
+        let person = match self.store.apply_enrolment(&self.key, batch) {
             Ok(person) => person.id(),
             Err(error) if error.kind() == MemoryStoreErrorKind::LimitExceeded => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        self.store.add_signature(&self.key, person, draft)?;
         self.reload()?;
         self.confirm(person);
         Ok(Some(person))

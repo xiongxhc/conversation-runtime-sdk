@@ -1,16 +1,19 @@
 use std::sync::Arc;
 
 use conversation_model_adapters::{
-    AudioFormat, OpenAiCompatibleSpeechConfig, OpenAiCompatibleSpeechSynthesizer, SpeechRequest,
-    SpeechSynthesizer,
+    AudioFormat, OpenAiCompatibleSpeechConfig, OpenAiCompatibleSpeechSynthesizer,
+    OpenAiCompatibleStreamingSpeechConfig, OpenAiCompatibleStreamingSpeechSynthesizer,
+    SpeechRequest, SpeechSynthesizer, StreamingSpeechRequest, StreamingSpeechSynthesizer,
 };
-use conversation_protocol::TurnId;
+use conversation_protocol::{GenerationId, TurnId, UtteranceId};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tokio::time::{timeout, Duration};
 use tokio_util::sync::CancellationToken;
+
+const LOOPBACK_PROXY_TEST_CHILD: &str = "CONVERSATION_LOOPBACK_SPEECH_PROXY_TEST_CHILD";
 
 #[tokio::test]
 async fn posts_openai_compatible_wav_request_with_optional_configuration() {
@@ -381,6 +384,77 @@ async fn cancellation_resolves_a_stalled_request() {
     assert_eq!(error.message(), "speech synthesis cancelled");
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_server_that_never_answers_fails_at_the_default_start_limit() {
+    let server = FakeSpeechServer::stalled().await;
+    let speech = synthesizer(server.endpoint());
+    let started = tokio::time::Instant::now();
+    let error = timeout(
+        Duration::from_secs(600),
+        speech.synthesize(
+            SpeechRequest::new(TurnId::new(1), "private text"),
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("buffered synthesis has no start limit")
+    .unwrap_err();
+    assert_eq!(error.message(), "speech synthesis response stalled");
+    assert!(started.elapsed() >= Duration::from_secs(120));
+}
+
+#[tokio::test]
+async fn a_body_that_stops_part_way_fails_at_the_stall_limit() {
+    let server = FakeSpeechServer::start(Response::SlowBody {
+        first_byte_delay: Duration::ZERO,
+        body: minimal_pcm_wav()[..12].to_vec(),
+        declared_length: 44,
+    })
+    .await;
+    let speech = limited_synthesizer(server.endpoint());
+    let error = timeout(
+        Duration::from_secs(5),
+        speech.synthesize(
+            SpeechRequest::new(TurnId::new(1), "private text"),
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("buffered synthesis has no stall limit")
+    .unwrap_err();
+    assert_eq!(error.message(), "speech synthesis response stalled");
+}
+
+// A server may send its headers at once and synthesize before the first byte.
+#[tokio::test]
+async fn the_start_limit_covers_the_wait_for_the_first_audio_byte() {
+    let wav = minimal_pcm_wav();
+    let server = FakeSpeechServer::start(Response::SlowBody {
+        first_byte_delay: Duration::from_millis(400),
+        declared_length: wav.len(),
+        body: wav.clone(),
+    })
+    .await;
+    let audio = limited_synthesizer(server.endpoint())
+        .synthesize(
+            SpeechRequest::new(TurnId::new(1), "private text"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(audio.bytes(), wav);
+}
+
+#[test]
+fn buffered_limits_must_be_non_zero() {
+    let config = OpenAiCompatibleSpeechConfig::new("local-model").unwrap();
+    assert!(config
+        .clone()
+        .with_response_start_timeout(Duration::ZERO)
+        .is_err());
+    assert!(config.with_stall_timeout(Duration::ZERO).is_err());
+}
+
 #[tokio::test]
 async fn cancellation_after_completed_success_response_wins() {
     let cancellation = CancellationToken::new();
@@ -476,6 +550,82 @@ async fn cancellation_after_completed_empty_audio_error_wins() {
         .unwrap_err();
 
     assert_eq!(error.message(), "speech synthesis cancelled");
+}
+
+#[tokio::test]
+async fn loopback_speech_never_uses_an_environment_proxy() {
+    for mode in ["buffered", "streaming"] {
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_endpoint = format!("http://{}", proxy.local_addr().unwrap());
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "loopback_speech_proxy_child"])
+            .env(LOOPBACK_PROXY_TEST_CHILD, mode)
+            .env("HTTP_PROXY", &proxy_endpoint)
+            .env("http_proxy", &proxy_endpoint)
+            .env("ALL_PROXY", &proxy_endpoint)
+            .env("all_proxy", &proxy_endpoint)
+            .env("NO_PROXY", "")
+            .env("no_proxy", "")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let status = tokio::select! {
+            biased;
+            _ = proxy.accept() => None,
+            status = timeout(Duration::from_secs(10), child.wait()) => Some(status),
+        };
+        let _ = child.kill().await;
+        let status = status.unwrap_or_else(|| panic!("{mode} speech text went to the proxy"));
+        assert!(status.unwrap().unwrap().success());
+    }
+}
+
+#[tokio::test]
+async fn loopback_speech_proxy_child() {
+    let Some(mode) = std::env::var_os(LOOPBACK_PROXY_TEST_CHILD) else {
+        return;
+    };
+    let server = FakeSpeechServer::success(minimal_pcm_wav()).await;
+    let config = OpenAiCompatibleSpeechConfig::new("local-model")
+        .unwrap()
+        .with_endpoint(server.endpoint())
+        .unwrap();
+    if mode == "buffered" {
+        OpenAiCompatibleSpeechSynthesizer::new(config)
+            .synthesize(
+                SpeechRequest::new(TurnId::new(1), "private text"),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    } else {
+        let config = OpenAiCompatibleStreamingSpeechConfig::new(config, 0.32).unwrap();
+        let mut frames = OpenAiCompatibleStreamingSpeechSynthesizer::new(config).stream(
+            StreamingSpeechRequest::new(
+                TurnId::new(1),
+                GenerationId::new(1),
+                UtteranceId::new(1),
+                "private text",
+            ),
+            CancellationToken::new(),
+        );
+        // Only the route matters here, not whether the tiny container has a frame.
+        let _ = frames.recv().await;
+        assert!(server.request_received().await);
+    }
+}
+
+fn limited_synthesizer(endpoint: &str) -> OpenAiCompatibleSpeechSynthesizer {
+    OpenAiCompatibleSpeechSynthesizer::new(
+        OpenAiCompatibleSpeechConfig::new("local-model")
+            .unwrap()
+            .with_endpoint(endpoint)
+            .unwrap()
+            .with_response_start_timeout(Duration::from_secs(5))
+            .unwrap()
+            .with_stall_timeout(Duration::from_millis(100))
+            .unwrap(),
+    )
 }
 
 fn synthesizer(endpoint: &str) -> OpenAiCompatibleSpeechSynthesizer {
@@ -642,6 +792,12 @@ enum Response {
         location: String,
     },
     Stalled,
+    /// Headers at once, then the body, then an open connection.
+    SlowBody {
+        first_byte_delay: Duration,
+        body: Vec<u8>,
+        declared_length: usize,
+    },
 }
 
 async fn write_response(stream: &mut TcpStream, response: Response) {
@@ -675,6 +831,17 @@ async fn write_response(stream: &mut TcpStream, response: Response) {
             stream.write_all(response.as_bytes()).await.unwrap();
         }
         Response::Stalled => std::future::pending::<()>().await,
+        Response::SlowBody {
+            first_byte_delay,
+            body,
+            declared_length,
+        } => {
+            let headers = format!("HTTP/1.1 200 OK\r\nContent-Length: {declared_length}\r\n\r\n");
+            stream.write_all(headers.as_bytes()).await.unwrap();
+            tokio::time::sleep(first_byte_delay).await;
+            stream.write_all(&body).await.unwrap();
+            std::future::pending::<()>().await;
+        }
     }
 }
 

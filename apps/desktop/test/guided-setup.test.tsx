@@ -91,7 +91,7 @@ describe("guided local setup", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Use this model and connect" }));
 
-    await waitFor(() => expect(connect).toHaveBeenCalledWith(preparedPaths));
+    await waitFor(() => expect(connect).toHaveBeenCalledWith(preparedPaths, expect.any(AbortSignal)));
     expect(setup.prepareConnection).toHaveBeenCalledWith("http://127.0.0.1:11434", "second-local");
     expect(await screen.findByLabelText("Message")).toBeTruthy();
   });

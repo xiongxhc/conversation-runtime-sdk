@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 use std::str;
@@ -832,7 +833,7 @@ fn encode_control(control: &SidecarControl) -> Result<Vec<u8>, SidecarCodecError
         } => serialize(&TranscriptHypothesisDto {
             session_id: session_id.get(),
             segment_id: hypothesis.segment_id(),
-            text: hypothesis.text(),
+            text: Cow::Borrowed(hypothesis.text()),
             engine_final: hypothesis.is_engine_final(),
         }),
         SidecarControl::AudioDeviceStatus {
@@ -1125,8 +1126,9 @@ struct VoiceActivityDto {
 struct TranscriptHypothesisDto<'a> {
     session_id: u64,
     segment_id: u64,
+    /// Borrowed only when the JSON string has no escapes.
     #[serde(borrow)]
-    text: &'a str,
+    text: Cow<'a, str>,
     engine_final: bool,
 }
 

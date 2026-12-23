@@ -37,7 +37,9 @@ pub const MAX_DIARIZED_SEGMENTS: usize = 1024;
 pub const MAX_DIARIZED_SEGMENT_TEXT_BYTES: usize = 2048;
 /// The most text a whole diarization may carry, across every segment.
 pub const MAX_DIARIZED_TEXT_BYTES: usize = 128 * 1024;
-/// The most distinct speaker clusters one diarization may carry.
+/// The most distinct speaker clusters one clustering pass may produce. A provider that
+/// clusters each window on its own is held to it per window, so its whole result is bounded
+/// by [`MAX_DIARIZED_SEGMENTS`] instead.
 pub const MAX_SPEAKER_CLUSTERS: usize = 64;
 /// The most bytes one segment identifier may carry.
 pub const MAX_DIARIZED_SEGMENT_ID_BYTES: usize = 64;
@@ -347,7 +349,6 @@ impl DiarizationResult {
             return Err(AdapterError::new("diarization exceeded its segment limit"));
         }
         let mut used_bytes = 0_usize;
-        let mut clusters = Vec::new();
         for (index, segment) in segments.iter().enumerate() {
             used_bytes = used_bytes
                 .checked_add(segment.text.len())
@@ -361,16 +362,6 @@ impl DiarizationResult {
                     "diarization repeated a segment identifier",
                 ));
             }
-            if let Some(cluster) = segment.speaker_cluster.as_deref() {
-                if !clusters.iter().any(|known| known == cluster) {
-                    clusters.push(cluster.to_owned());
-                }
-            }
-        }
-        if clusters.len() > MAX_SPEAKER_CLUSTERS {
-            return Err(AdapterError::new(
-                "diarization exceeded its speaker cluster limit",
-            ));
         }
         let mut deduplicated = Vec::with_capacity(warnings.len());
         for warning in warnings {
@@ -424,13 +415,21 @@ pub trait TranscriptionDiarizer: Send + Sync {
 ///
 /// The provider's label never leaves this structure. That is what makes "the result never
 /// claims a person's identity" a property of the code rather than a hope about the provider:
-/// even a provider that answers `"speaker": "Chris Xiong"` produces `cluster-1`.
+/// even a provider that answers `"speaker": "Dana Smith"` produces `cluster-1`.
 #[derive(Debug, Default)]
 pub(crate) struct SpeakerClusters {
     provider_labels: Vec<String>,
+    /// Labels handed out by earlier clustering passes.
+    earlier: usize,
 }
 
 impl SpeakerClusters {
+    /// Starts a clustering pass whose provider labels are unrelated to the earlier ones.
+    pub(crate) fn begin_pass(&mut self) {
+        self.earlier += self.provider_labels.len();
+        self.provider_labels.clear();
+    }
+
     pub(crate) fn label_for(&mut self, provider_label: &str) -> Result<String, AdapterError> {
         let index = match self
             .provider_labels
@@ -448,7 +447,7 @@ impl SpeakerClusters {
                 self.provider_labels.len() - 1
             }
         };
-        Ok(format!("cluster-{}", index + 1))
+        Ok(format!("cluster-{}", self.earlier + index + 1))
     }
 }
 
@@ -527,11 +526,11 @@ mod tests {
     fn a_provider_label_never_survives_relabelling() {
         let mut clusters = SpeakerClusters::default();
 
-        assert_eq!(clusters.label_for("Chris Xiong").unwrap(), "cluster-1");
+        assert_eq!(clusters.label_for("Dana Smith").unwrap(), "cluster-1");
         assert_eq!(clusters.label_for("speaker_b").unwrap(), "cluster-2");
-        assert_eq!(clusters.label_for("Chris Xiong").unwrap(), "cluster-1");
+        assert_eq!(clusters.label_for("Dana Smith").unwrap(), "cluster-1");
         assert!(is_anonymous_cluster_label("cluster-1"));
-        assert!(!is_anonymous_cluster_label("Chris Xiong"));
+        assert!(!is_anonymous_cluster_label("Dana Smith"));
         assert!(!is_anonymous_cluster_label("cluster-"));
         assert!(!is_anonymous_cluster_label("cluster-01"));
     }
@@ -539,7 +538,7 @@ mod tests {
     #[test]
     fn a_segment_refuses_a_provider_label_and_inverted_timings() {
         assert!(
-            DiarizedSegment::new("seg-1", 0, 1, "text", Some("Chris Xiong".to_owned())).is_err()
+            DiarizedSegment::new("seg-1", 0, 1, "text", Some("Dana Smith".to_owned())).is_err()
         );
         assert!(DiarizedSegment::new("seg-1", 5, 4, "text", None).is_err());
         assert!(DiarizedSegment::new("", 0, 1, "text", None).is_err());

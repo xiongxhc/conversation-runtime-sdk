@@ -27,8 +27,12 @@ npm test --workspaces
 xcrun swift test --package-path platform/macos/voice-sidecar   # when the sidecar changes
 ```
 
-The diarization sidecar (`platform/diarization-sidecar`) has its own Python
-tests; see `docs/HUMAN-CHECKLIST.md` for the virtual-environment setup.
+The diarization sidecar's Python tests need no speech model. Run them in any Python 3.12
+environment that has `numpy` and `pytest`, whenever that sidecar changes:
+
+```bash
+(cd platform/diarization-sidecar && python -m pytest -q)
+```
 
 ## Already built: grep here before proposing it
 
@@ -51,6 +55,8 @@ tests; see `docs/HUMAN-CHECKLIST.md` for the virtual-environment setup.
 | People command (list, delete, enrol a voice from a recording) | `apps/runtime-gateway/src/people_command.rs`, `crates/runtime/src/speaker_enrolment.rs`, `docs/people-command.md` |
 | Speech level that follows the microphone's floor | `platform/macos/voice-sidecar/Sources/VoiceSidecarCore/AdaptiveSpeechLevel.swift` |
 | Voice embedding engine and speaker probe | `crates/speaker-embedding/src/speaker_embedding.rs`, `speaker_fbank.rs`, `speaker_embedder.rs`, `tests/speaker`, `docs/speaker-identity-evaluation.md` |
+| Browser voice calls (tickets, WebSocket, agent stream, browser client, example) | `apps/call-server/src/`, `packages/typescript/src/call.ts`, `examples/browser-call`, `docs/browser-call-server.md` |
+| Live recognition on an upload-a-clip server | `crates/model-adapters/src/clip_speech_recognition.rs`, `speech_level.rs` |
 | Desktop guided setup commands | `apps/desktop/src-tauri/src/runtime_setup.rs` |
 | Public SDK | `packages/typescript/src/` |
 

@@ -118,6 +118,7 @@ fn run() -> Result<(), String> {
     let mut reversed_media = Vec::new();
     let mut last_media = None;
     let mut held_flush = false;
+    let mut late_flush = None;
     let mut media_count = 0_u64;
     let mut second_turn_sent = false;
 
@@ -463,10 +464,32 @@ fn run() -> Result<(), String> {
                 generation,
                 operation,
             }) if ready => {
-                if scenario == "hold-first-flush-ack" && !held_flush {
+                if matches!(
+                    scenario.as_str(),
+                    "hold-first-flush-ack" | "late-first-flush-ack"
+                ) && !held_flush
+                {
                     held_flush = true;
+                    late_flush = Some((generation, operation));
                     write_marker_from_env(HELD_MARKER_ENV, "flush-held", false)?;
                     continue;
+                }
+                match scenario.as_str() {
+                    "accepted-before-flush-ack" => {
+                        write_media_event(
+                            &mut stdout,
+                            PLAYBACK_ACCEPTED,
+                            last_media.ok_or_else(|| "missing raced media".to_owned())?,
+                        )?;
+                    }
+                    "rendered-before-flush-ack" => {
+                        write_media_event(
+                            &mut stdout,
+                            PLAYBACK_RENDERED,
+                            last_media.ok_or_else(|| "missing raced media".to_owned())?,
+                        )?;
+                    }
+                    _ => {}
                 }
                 if scenario == "shutdown-order" {
                     wait_for_marker_from_env(ORDER_MARKER_ENV, "media-closed\n")?;
@@ -487,6 +510,19 @@ fn run() -> Result<(), String> {
                     }),
                 )?;
                 match scenario.as_str() {
+                    "late-first-flush-ack" => {
+                        if let Some((generation, operation)) = late_flush.take() {
+                            write_json_frame(
+                                &mut stdout,
+                                PLAYBACK_FLUSHED,
+                                json!({
+                                    "session_id": session,
+                                    "generation_id": generation,
+                                    "operation_id": operation
+                                }),
+                            )?;
+                        }
+                    }
                     "stale-accepted-after-flush" => {
                         write_media_event(
                             &mut stdout,
@@ -580,7 +616,11 @@ fn run() -> Result<(), String> {
                             true,
                         )?;
                     }
-                    "stale-accepted-after-flush"
+                    "accepted-before-flush-ack" if media_count == 1 => {
+                        write_marker_from_env(HELD_MARKER_ENV, "media-held", false)?;
+                    }
+                    "rendered-before-flush-ack"
+                    | "stale-accepted-after-flush"
                     | "stale-rendered-after-flush"
                     | "stale-flushed-after-flush" => {
                         write_media_event(&mut stdout, PLAYBACK_ACCEPTED, identity)?;

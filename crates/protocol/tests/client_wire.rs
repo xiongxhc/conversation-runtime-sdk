@@ -4087,7 +4087,7 @@ fn reconciliations_fail_closed_on_values_the_runtime_cannot_produce() {
     // A person's name is exactly what a cluster label must never be.
     refuse(
         with(ClientDiarizedSegment {
-            speaker_cluster: Some("Chris Xiong".to_owned()),
+            speaker_cluster: Some("Dana Smith".to_owned()),
             ..segment()
         }),
         "a provider identity is not an anonymous cluster",

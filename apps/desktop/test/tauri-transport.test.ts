@@ -126,6 +126,24 @@ describe("TauriGatewayTransport", () => {
     );
   });
 
+  it("closes a runtime left open by an earlier page and opens again", async () => {
+    const native = createFakeNativeBridge();
+    native.openError = "runtime is already open";
+    const invoke = native.invoke;
+    native.invoke = async (command, args) => {
+      await invoke(command, args);
+      if (command === "close_runtime") native.openError = undefined;
+    };
+
+    await TauriGatewayTransport.start(paths, native);
+
+    expect(native.invocations.map(({ command }) => command)).toEqual([
+      "open_runtime",
+      "close_runtime",
+      "open_runtime",
+    ]);
+  });
+
   it("preserves a safe busy category without exposing unknown native content", async () => {
     const busyNative = createFakeNativeBridge();
     busyNative.openError = new Error("runtime is already open");

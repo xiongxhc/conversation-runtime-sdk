@@ -101,6 +101,8 @@ export async function runChat(
     const transport = await dependencies.startTransport(options);
     client = await RuntimeClient.connect(transport);
     lines = createInterface({ input: io.input, crlfDelay: Infinity });
+    // Lines and the end of piped input are lost unless the iterator exists before the next await.
+    const iterator = lines[Symbol.asyncIterator]();
     io.signals.on("SIGINT", onSigint);
     io.input.on("end", onInputEnd);
 
@@ -108,7 +110,6 @@ export async function runChat(
     assertLocalOnly(status);
     io.output.write(privacyLine(status));
 
-    const iterator = lines[Symbol.asyncIterator]();
     while (!stopping) {
       io.output.write("you> ");
       const next = await iterator.next();

@@ -172,6 +172,8 @@ pub struct SignatureSourceCounts {
 #[derive(Clone, Debug, PartialEq)]
 pub enum EnrolmentSubject {
     New(NewPerson),
+    /// A new person created even when someone already holds the name.
+    NewNamesake(NewPerson),
     Existing {
         person: PersonId,
         /// Samples of every model.
@@ -253,7 +255,7 @@ pub trait PeopleStore: Send + Sync {
     /// Creates the person when the subject is new, stores every sample in order, and sets
     /// maturity and the review flag, in one transaction. Any refusal stores nothing.
     ///
-    /// Refused with `Conflict` for an empty batch, a new person whose name key anyone
+    /// Refused with `Conflict` for an empty batch, a `New` person whose name key anyone
     /// holds as a name or an alias, an existing person whose sample count or maturity
     /// differs from the expected values, or a review mark on the owner; `LimitExceeded`
     /// when the store holds `MAX_PEOPLE` or the person would hold more than

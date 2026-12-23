@@ -2205,3 +2205,425 @@ func aSessionAnswersInTheVersionOfItsStartSession() async throws {
             ]
     )
 }
+
+// MARK: - Pausing and resuming while a reply plays
+
+private func rendered(_ frame: PCMFrame) -> ChildFrame {
+    ChildFrame(
+        control: .playbackRendered(
+            sessionID: 7,
+            turnID: frame.turnID,
+            generationID: frame.generationID,
+            utteranceID: frame.utteranceID,
+            sequence: frame.sequence
+        )
+    )
+}
+
+private func accepted(_ frame: PCMFrame) -> ChildFrame {
+    ChildFrame(
+        control: .playbackAccepted(
+            sessionID: 7,
+            turnID: frame.turnID,
+            generationID: frame.generationID,
+            utteranceID: frame.utteranceID,
+            sequence: frame.sequence
+        )
+    )
+}
+
+private func hasFailure(_ events: RecordingEventSink) async -> Bool {
+    await events.frames.contains {
+        if case .failure = $0.control { true } else { false }
+    }
+}
+
+@Test(arguments: [SuspendingRecognitionService.Step.stop, .prepare])
+func aReplyKeepsPlayingWhileCaptureChanges(
+    suspendedStep: SuspendingRecognitionService.Step
+) async throws {
+    let recognition = SuspendingRecognitionService()
+    let events = RecordingEventSink()
+    let session = SidecarSession(
+        audioService: RecordingAudioService(),
+        recognitionService: recognition,
+        playbackService: RecordingPlaybackService(),
+        eventSink: events
+    )
+    try await startAndCapture(session)
+    let first = try pcmFrame(generationID: 5)
+    let second = try pcmFrame(generationID: 5, sequence: 1)
+    try await session.handleMedia(ChildFrame(audioSessionID: 7, frame: first))
+    let pause = ChildFrame(control: .pauseCapture(sessionID: 7, operationID: 2))
+    let resume = ChildFrame(control: .resumeCapture(sessionID: 7, operationID: 3))
+    if suspendedStep == .prepare {
+        try await session.handleControl(pause)
+    }
+    await recognition.suspend(at: suspendedStep)
+    let change = Task {
+        try await session.handleControl(suspendedStep == .stop ? pause : resume)
+    }
+    await recognition.waitUntilSuspended()
+
+    let playback = Task {
+        try await session.playbackRendered(first.identity)
+        try await session.handleMedia(ChildFrame(audioSessionID: 7, frame: second))
+        try await session.playbackRendered(second.identity)
+    }
+    #expect(await waitUntil { await events.frames.last == rendered(second) })
+    await recognition.release()
+    try await change.value
+    try await playback.value
+
+    #expect(await !hasFailure(events))
+    #expect(
+        await events.frames.suffix(4)
+            == [
+                rendered(first),
+                accepted(second),
+                rendered(second),
+                ChildFrame(
+                    control: suspendedStep == .stop
+                        ? .capturePaused(sessionID: 7, operationID: 2)
+                        : .captureResumed(sessionID: 7, operationID: 3)
+                ),
+            ]
+    )
+}
+
+@Test
+func aFrameTakenAsCapturePausesIsStillAccepted() async throws {
+    let playback = ControllablePlaybackService()
+    let events = RecordingEventSink()
+    let session = SidecarSession(
+        audioService: RecordingAudioService(),
+        recognitionService: RecordingRecognitionService(),
+        playbackService: playback,
+        eventSink: events
+    )
+    try await startAndCapture(session)
+    await playback.setSuspendEnqueue(true)
+    let frame = try pcmFrame(generationID: 5)
+    let media = Task {
+        try await session.handleMedia(ChildFrame(audioSessionID: 7, frame: frame))
+    }
+    await playback.waitUntilEnqueueStarted()
+    try await session.handleControl(
+        ChildFrame(control: .pauseCapture(sessionID: 7, operationID: 2))
+    )
+    await playback.releaseEnqueues()
+    try await media.value
+
+    #expect(await events.frames.last == accepted(frame))
+}
+
+// MARK: - Speech left open by a recognition stop
+
+private func activity(_ activity: VoiceActivity) -> ChildFrame {
+    ChildFrame(control: .voiceActivity(sessionID: 7, activity: activity))
+}
+
+private let recognitionFailed = SidecarServiceFailure(
+    stage: .speechRecognizer,
+    code: .recognitionFailed
+)
+
+@Test
+func pausingDuringSpeechEndsItBeforeTheAcknowledgement() async throws {
+    let (session, events) = try await capturingSession(version: 1)
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: 300)
+    )
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechContinued(atMilliseconds: 400)
+    )
+
+    try await session.handleControl(
+        ChildFrame(control: .pauseCapture(sessionID: 7, operationID: 2))
+    )
+    #expect(
+        await events.frames.suffix(2)
+            == [
+                activity(.speechEnded(atMilliseconds: 400)),
+                ChildFrame(control: .capturePaused(sessionID: 7, operationID: 2)),
+            ]
+    )
+
+    try await session.handleControl(
+        ChildFrame(control: .resumeCapture(sessionID: 7, operationID: 3))
+    )
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: 200)
+    )
+    #expect(
+        await events.frames.last == activity(.speechStarted(atMilliseconds: 200))
+    )
+}
+
+@Test
+func pausingOutsideSpeechReportsNoSpeechEnd() async throws {
+    let (session, events) = try await capturingSession(version: 1)
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: 300)
+    )
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechEnded(atMilliseconds: 900)
+    )
+    let before = await events.frames.count
+
+    try await session.handleControl(
+        ChildFrame(control: .pauseCapture(sessionID: 7, operationID: 2))
+    )
+    #expect(await events.frames.count == before + 1)
+}
+
+@Test
+func aRecognitionRestartDuringSpeechEndsItBeforeTheFailure() async throws {
+    let (session, events) = try await capturingSession(version: 1)
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: 300)
+    )
+
+    try await session.recoverFromRecognitionFailure(
+        recognitionFailed,
+        fallbackSessionID: 7
+    )
+    #expect(
+        await events.frames.suffix(2)
+            == [
+                activity(.speechEnded(atMilliseconds: 300)),
+                ChildFrame(
+                    control: .failure(
+                        sessionID: 7,
+                        stage: .speechRecognizer,
+                        code: .recognitionFailed
+                    )
+                ),
+            ]
+    )
+}
+
+// MARK: - Recognition failures outside steady capture
+
+private func sessionWithSuspendingRecognition(
+    playbackService: any SidecarPlaybackService = RecordingPlaybackService()
+) async throws -> (SidecarSession, SuspendingRecognitionService, RecordingEventSink) {
+    let recognition = SuspendingRecognitionService()
+    let events = RecordingEventSink()
+    let session = SidecarSession(
+        audioService: RecordingAudioService(),
+        recognitionService: recognition,
+        playbackService: playbackService,
+        eventSink: events
+    )
+    try await startAndCapture(session)
+    return (session, recognition, events)
+}
+
+@Test(arguments: [
+    ChildControl.pauseCapture(sessionID: 7, operationID: 2),
+    ChildControl.shutdown(sessionID: 7),
+])
+func aRecognitionFailureWhileRecognitionStopsIsIgnored(control: ChildControl) async throws {
+    let (session, recognition, events) = try await sessionWithSuspendingRecognition()
+    await recognition.suspend(at: .stop)
+    let stopping = Task {
+        try await session.handleControl(ChildFrame(control: control))
+    }
+    await recognition.waitUntilSuspended()
+
+    try await session.recoverFromRecognitionFailure(
+        recognitionFailed,
+        fallbackSessionID: 7
+    )
+    await recognition.release()
+    try await stopping.value
+    // The same failure can also arrive once the stop is over.
+    try await session.recoverFromRecognitionFailure(
+        recognitionFailed,
+        fallbackSessionID: 7
+    )
+
+    #expect(await !hasFailure(events))
+    #expect(await recognition.startCount == 1)
+    #expect(await recognition.stopCount == 1)
+}
+
+@Test
+func aStoppedRecognizersFailureDuringResumeIsIgnored() async throws {
+    let (session, recognition, events) = try await sessionWithSuspendingRecognition()
+    try await session.handleControl(
+        ChildFrame(control: .pauseCapture(sessionID: 7, operationID: 2))
+    )
+    await recognition.suspend(at: .prepare)
+    let resume = Task {
+        try await session.handleControl(
+            ChildFrame(control: .resumeCapture(sessionID: 7, operationID: 3))
+        )
+    }
+    await recognition.waitUntilSuspended()
+
+    try await session.recoverFromRecognitionFailure(
+        recognitionFailed,
+        fallbackSessionID: 7
+    )
+    await recognition.release()
+    try await resume.value
+
+    #expect(await !hasFailure(events))
+    #expect(await recognition.startCount == 2)
+}
+
+@Test(arguments: [true, false])
+func aRecognitionFailureAroundAFlushStillRestartsRecognition(
+    failsBeforeTheFlush: Bool
+) async throws {
+    let playback = ControllablePlaybackService()
+    let (session, recognition, events) = try await sessionWithSuspendingRecognition(
+        playbackService: playback
+    )
+    try await session.handleMedia(
+        ChildFrame(audioSessionID: 7, frame: pcmFrame(generationID: 5))
+    )
+    await playback.setSuspendFlush(true)
+    if failsBeforeTheFlush {
+        await recognition.suspend(at: .prepare)
+    }
+    let recover = {
+        Task {
+            try await session.recoverFromRecognitionFailure(
+                recognitionFailed,
+                fallbackSessionID: 7
+            )
+        }
+    }
+    let flush = {
+        Task {
+            try await session.handleControl(
+                ChildFrame(
+                    control: .flushGeneration(
+                        sessionID: 7,
+                        generationID: 5,
+                        operationID: 11
+                    )
+                )
+            )
+        }
+    }
+    let recovery: Task<Void, Error>
+    let flushing: Task<Void, Error>
+    if failsBeforeTheFlush {
+        recovery = recover()
+        await recognition.waitUntilSuspended()
+        flushing = flush()
+        await playback.waitUntilFlushStarted()
+        await recognition.release()
+    } else {
+        flushing = flush()
+        await playback.waitUntilFlushStarted()
+        recovery = recover()
+    }
+    // Long enough for the recovery to reach the flush it has to wait out.
+    try await Task.sleep(for: .milliseconds(20))
+    await playback.releaseFlushes()
+    try await flushing.value
+    try await recovery.value
+
+    #expect(await recognition.startCount == 2)
+    #expect(
+        await events.frames.last
+            == ChildFrame(
+                control: .failure(
+                    sessionID: 7,
+                    stage: .speechRecognizer,
+                    code: .recognitionFailed
+                )
+            )
+    )
+}
+
+@Test(arguments: [true, false])
+func capturePausedDuringARecognitionReloadCanResume(
+    resumesBeforeTheReloadEnds: Bool
+) async throws {
+    let (session, recognition, events) = try await sessionWithSuspendingRecognition()
+    await recognition.suspend(at: .prepare)
+    let recovery = Task {
+        try await session.recoverFromRecognitionFailure(
+            recognitionFailed,
+            fallbackSessionID: 7
+        )
+    }
+    await recognition.waitUntilSuspended()
+    try await session.handleControl(
+        ChildFrame(control: .pauseCapture(sessionID: 7, operationID: 2))
+    )
+
+    let resume = {
+        Task {
+            try await session.handleControl(
+                ChildFrame(control: .resumeCapture(sessionID: 7, operationID: 3))
+            )
+        }
+    }
+    let resuming: Task<Void, Error>
+    if resumesBeforeTheReloadEnds {
+        resuming = resume()
+        // Long enough for the resume to reach the reload it has to wait out.
+        try await Task.sleep(for: .milliseconds(20))
+        await recognition.release()
+        try await recovery.value
+    } else {
+        await recognition.release()
+        try await recovery.value
+        resuming = resume()
+    }
+    try await resuming.value
+
+    #expect(await !hasFailure(events))
+    #expect(
+        await events.frames.last
+            == ChildFrame(control: .captureResumed(sessionID: 7, operationID: 3))
+    )
+    #expect(await recognition.startCount == 2)
+    // The failed recognizer, the pause, and the reload the pause overtook;
+    // nothing stops the resumed one.
+    #expect(await recognition.stopCount == 3)
+}
+
+@Test
+func aRecoveryEndsOpenSpeechOnlyOnceTheRecognizerHasReloaded() async throws {
+    let (session, recognition, events) = try await sessionWithSuspendingRecognition()
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: 300)
+    )
+    let before = await events.frames.count
+    await recognition.suspend(at: .prepare)
+    let recovery = Task {
+        try await session.recoverFromRecognitionFailure(
+            recognitionFailed,
+            fallbackSessionID: 7
+        )
+    }
+    await recognition.waitUntilSuspended()
+
+    // A speech end now would let the gateway answer half the sentence
+    // before the failure reaches it.
+    #expect(await events.frames.count == before)
+
+    await recognition.release()
+    try await recovery.value
+    #expect(
+        await events.frames.dropFirst(before)
+            == [
+                activity(.speechEnded(atMilliseconds: 300)),
+                ChildFrame(
+                    control: .failure(
+                        sessionID: 7,
+                        stage: .speechRecognizer,
+                        code: .recognitionFailed
+                    )
+                ),
+            ]
+    )
+}

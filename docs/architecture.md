@@ -48,7 +48,7 @@ flowchart LR
 
 ### Ownership
 
-- **Public SDK:** validates public protocol-v1 commands, acceptances, status,
+- **Public SDK:** validates public protocol v1 to v4 commands, acceptances, status,
   typed and voice lifecycle events, frame bounds, request correlation, and
   reusable lifecycle handles. It contains no provider or desktop policy.
 - **Runtime:** owns monotonic turn/generation identifiers, one-active-turn
@@ -416,8 +416,8 @@ See
 [the approved R3 design](superpowers/specs/2026-07-28-r3-real-time-voice-loop-design.md)
 for the protocol, configuration, failure, testing, and acoustic-measurement
 requirements. The deterministic Rust and Swift implementation now follows this
-shape. The private local-model/device run and external acoustic recording remain
-unperformed, so implementation status does not promote R3 to complete.
+shape. R3 was closed by product-owner acceptance on 2026-08-23; the raw device and
+acoustic measurements are not in this repository.
 
 ## R4 Conversation Quality Layer
 
@@ -483,7 +483,9 @@ flowchart LR
 The store is absent until an operator calls `initialize` with an absolute path.
 Voice startup only opens an existing database. Its enabled `[[memory]]`
 descriptor must match one local `[memory_store]`, and language execution must
-also be local. The reference runtime does not export memory to remote language
+also be local. The gateway refuses `[memory]` with a remote language model
+unless `[speaker_identity]` needs the store for people and voices, and then it
+attaches no retrieval. The reference runtime does not export memory to remote language
 providers and does not fall back silently when configured retrieval fails.
 
 Records carry kind, state, content, provenance, confidence, timestamps,
@@ -690,6 +692,5 @@ capabilities.
 The Tauri/React desktop is now the first reference application over the public
 SDK. It proves that a product UI can add visible microphone intent, shared
 typed/spoken presentation, transcript history, and Focus scenes without moving
-application state into protocol or provider internals. Persona and memory
-mutation, packaging/signing, authenticated LAN transport, iPhone pairing, and
+application state into protocol or provider internals. Packaging/signing, authenticated LAN transport, iPhone pairing, and
 Linux/Windows media implementations remain later application boundaries.

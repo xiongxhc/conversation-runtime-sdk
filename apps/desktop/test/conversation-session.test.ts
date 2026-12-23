@@ -535,6 +535,45 @@ describe("ConversationSession", () => {
     await eventually(() => expect(session.state.phase).toBe("ready"));
   });
 
+  it("stops the voice session when a spoken reply is interrupted", async () => {
+    const transport = connectedVoiceTransport();
+    const session = await ConversationSession.connect(transport);
+    await session.startVoice();
+    transport.voiceEvent({
+      type: "voice_session_started",
+      session_id: "1",
+      privacy: { privacy_mode: "local_only", components: localVoiceStatus.components },
+    });
+    transport.voiceEvent({ type: "voice_transcript_final", session_id: "1", turn_id: "1", text: "spoken question" });
+    await eventually(() => expect(session.state.phase).toBe("streaming"));
+
+    const interrupting = session.interrupt();
+    await eventually(() => expect(transport.sent.at(-1)?.type).toBe("stop_voice_session"));
+    transport.voiceTurnEvent(1n, { type: "turn_cancelled", turn_id: "1" });
+    transport.voiceEvent({ type: "voice_session_ended", session_id: "1" });
+    await interrupting;
+
+    expect(transport.sent.some((command) => command.type === "interrupt_turn")).toBe(false);
+    expect(session.state).toMatchObject({ phase: "ready", voice: { session: "idle" } });
+    await expect(session.send("typed question")).resolves.toBe(2n);
+  });
+
+  it("stays usable after refusing an oversized message", async () => {
+    const session = await ConversationSession.connect(connectedTransport());
+
+    await expect(session.send("x".repeat(16_385))).rejects.toThrow("16 KiB");
+    await expect(session.send("hello")).resolves.toBe(1n);
+  });
+
+  it("continues a saved conversation after voice failed to start", async () => {
+    const transport = connectedSeedVoiceTransport();
+    const session = await ConversationSession.connect(transport);
+    transport.rejectNextVoiceStart = true;
+    await expect(session.startVoice()).rejects.toThrow("microphone unavailable");
+
+    await expect(session.continueWithSeed(carriedContext)).resolves.toBeUndefined();
+  });
+
   it("rejects voice start while a typed turn is active", async () => {
     const transport = connectedVoiceTransport();
     const session = await ConversationSession.connect(transport);
@@ -926,7 +965,7 @@ describe("ConversationSession", () => {
       .toHaveLength(1);
   });
 
-  it("rejects continuation from a non-idle voice error state", async () => {
+  it("continues a saved conversation after voice ended in an error", async () => {
     const transport = connectedSeedVoiceTransport();
     const session = await ConversationSession.connect(transport);
     await session.startVoice();
@@ -943,8 +982,7 @@ describe("ConversationSession", () => {
     });
     await eventually(() => expect(session.state.voice.session).toBe("error"));
 
-    await expect(session.continueWithSeed(carriedContext)).rejects.toThrow("voice session is not idle");
-    expect(transport.sent.some((command) => command.type === "seed_conversation_context")).toBe(false);
+    await expect(session.continueWithSeed(carriedContext)).resolves.toBeUndefined();
   });
 
   it("retains the existing local presentation after a correlated seed rejection", async () => {

@@ -143,7 +143,7 @@ impl RespondingOllamaServer {
 
     fn finish(self) {
         self.completed
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(Duration::from_secs(60))
             .expect("responding server must finish within its deadline")
             .unwrap();
         self.worker.join().unwrap();
@@ -172,7 +172,7 @@ impl StalledOllamaServer {
     }
     fn finish(self) {
         self.completed
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(Duration::from_secs(60))
             .expect("stalled server must finish within its deadline")
             .unwrap();
         self.worker.join().unwrap();
@@ -189,7 +189,7 @@ fn run_probe_with_stdout(command: &mut Command, stdout: Stdio) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(60);
 
     loop {
         if child.try_wait().unwrap().is_some() {
@@ -206,8 +206,8 @@ fn run_probe_with_stdout(command: &mut Command, stdout: Stdio) -> Output {
 
 fn accept_and_stall(listener: TcpListener) -> std::io::Result<()> {
     let (mut stream, _) = listener.accept()?;
-    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(60)))?;
     read_request(&mut stream)?;
     stream.write_all(
         b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: 1\r\n\r\n",
@@ -218,8 +218,8 @@ fn accept_and_stall(listener: TcpListener) -> std::io::Result<()> {
 
 fn accept_and_respond(listener: TcpListener) -> std::io::Result<()> {
     let (mut stream, _) = listener.accept()?;
-    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(60)))?;
     read_request(&mut stream)?;
 
     let body = "{\"message\":{\"content\":\"hello\"},\"done\":true}\n";

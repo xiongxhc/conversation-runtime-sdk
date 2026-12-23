@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use conversation_memory::{MemoryClock, MemoryStore};
+use conversation_memory::{MemoryClock, MemoryStore, MAX_MEMORY_SCAN_RECORDS};
 use conversation_model_adapters::{
     AdapterError, GenerationLanguageModel, GenerationLanguageRequest, GenerationTextDelta,
 };
@@ -335,8 +335,10 @@ fn parse_item(value: &serde_json::Value) -> Option<ExtractedItem> {
     })
 }
 
-/// Writes the extracted items, skipping any whose content already exists. Returns
-/// `None` when the existing memories could not be read — writing without that list
+/// Writes the extracted items, skipping any whose content the subject's memories already
+/// hold, and stopping once the subject holds as many records as retrieval scans: past that
+/// every turn would fail. Candidates count, since approving one makes it retrievable.
+/// Returns `None` when the existing memories could not be read — writing without that list
 /// would duplicate records rather than deduplicate them.
 fn write_items(
     store: &dyn MemoryStore,
@@ -346,10 +348,12 @@ fn write_items(
     now: UnixTimestampMillis,
     settings: MemoryExtractionSettings,
 ) -> Option<MemoryExtractedCounts> {
-    let mut existing = existing_contents(store, now)?;
+    let mut existing = existing_contents(store, subject, now)?;
+    let room = MAX_MEMORY_SCAN_RECORDS.saturating_sub(store.unexpired_count(subject, now).ok()?);
+    let maximum = settings.maximum_memories_per_turn.min(room);
     let mut counts = MemoryExtractedCounts::default();
     for item in items {
-        if counts.created as usize >= settings.maximum_memories_per_turn {
+        if counts.created as usize >= maximum {
             break;
         }
         if !existing.insert(item.content.clone()) {
@@ -376,7 +380,11 @@ fn write_items(
     Some(counts)
 }
 
-fn existing_contents(store: &dyn MemoryStore, now: UnixTimestampMillis) -> Option<HashSet<String>> {
+fn existing_contents(
+    store: &dyn MemoryStore,
+    subject: PersonId,
+    now: UnixTimestampMillis,
+) -> Option<HashSet<String>> {
     let mut contents = HashSet::new();
     let mut before_id = None;
     for _ in 0..DEDUPLICATION_PAGE_LIMIT {
@@ -384,7 +392,7 @@ fn existing_contents(store: &dyn MemoryStore, now: UnixTimestampMillis) -> Optio
             return None;
         };
         for record in page.records() {
-            if record.state() != MemoryState::Expired {
+            if record.subject() == subject && record.state() != MemoryState::Expired {
                 contents.insert(record.content().to_owned());
             }
         }
@@ -411,9 +419,9 @@ fn truncated(text: &str, maximum_bytes: usize) -> &str {
 mod tests {
     use std::sync::Mutex as StdMutex;
 
-    use conversation_memory::{MemoryStoreResult, SqliteMemoryStore};
+    use conversation_memory::{MemoryStoreResult, NeverCancelled, SqliteMemoryStore};
     use conversation_model_adapters::MockGenerationLanguageModel;
-    use conversation_protocol::{MemoryRecord, PersonId};
+    use conversation_protocol::{MemoryRecord, MemoryRetrievalRequest};
     use tempfile::TempDir;
 
     use super::*;
@@ -423,16 +431,8 @@ mod tests {
 
     #[tokio::test]
     async fn extracted_drafts_carry_the_subject() {
-        use conversation_memory::{NewPerson, PeopleStore, PersonName};
         let (_temporary, store) = initialized_store();
-        let jack = store
-            .create_person(NewPerson::new(
-                PersonName::new("Jack", "jack").unwrap(),
-                false,
-                timestamp(NOW),
-            ))
-            .unwrap()
-            .id();
+        let jack = create_jack(&store);
         let model = MockGenerationLanguageModel::new([
             r#"[{"kind":"semantic","content":"jack ships rust","explicit":false,"confidence":800}]"#,
         ]);
@@ -564,6 +564,71 @@ mod tests {
         assert_eq!(next_counts(&mut counts).await.created, 1);
         let records = store.list(timestamp(NOW)).unwrap();
         assert_eq!(records.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_fact_known_about_one_person_is_still_stored_for_another() {
+        let (_temporary, store) = initialized_store();
+        create_semantic(&store, "the user is vegetarian");
+        let jack = create_jack(&store);
+        let model = MockGenerationLanguageModel::new([
+            r#"[{"kind":"semantic","content":"the user is vegetarian","explicit":true,"confidence":800}]"#,
+        ]);
+        let (extractor, mut counts) = extractor_for(&store, Arc::new(model), settings(3, 90));
+
+        extractor.observe_exchange(TurnId::new(5), jack, "i am vegetarian", "noted");
+
+        assert_eq!(next_counts(&mut counts).await.created, 1);
+        let subjects: Vec<_> = store
+            .list(timestamp(NOW))
+            .unwrap()
+            .iter()
+            .map(MemoryRecord::subject)
+            .collect();
+        assert_eq!(subjects, [PersonId::OWNER, jack]);
+    }
+
+    #[tokio::test]
+    async fn extraction_stops_when_the_subject_holds_as_many_records_as_retrieval_scans() {
+        let (_temporary, store) = initialized_store();
+        for index in 1..MAX_MEMORY_SCAN_RECORDS {
+            create_semantic(&store, &format!("fact {index}"));
+        }
+        let jack = create_jack(&store);
+        let model = MockGenerationLanguageModel::new([concat!(
+            r#"[{"kind":"semantic","content":"the last fact","explicit":false,"confidence":700},"#,
+            r#"{"kind":"semantic","content":"one too many","explicit":false,"confidence":700}]"#
+        )]);
+        let (extractor, mut counts) = extractor_for(&store, Arc::new(model), settings(3, 90));
+        let owner_records = || {
+            store
+                .unexpired_count(PersonId::OWNER, timestamp(NOW))
+                .unwrap()
+        };
+
+        // One record fits, then none.
+        extractor.observe_exchange(TurnId::new(1), PersonId::OWNER, "facts", "noted");
+        assert_eq!(next_counts(&mut counts).await.created, 1);
+        assert_eq!(owner_records(), MAX_MEMORY_SCAN_RECORDS);
+        wait_for_idle(&extractor).await;
+        extractor.observe_exchange(TurnId::new(2), PersonId::OWNER, "facts", "noted");
+        wait_for_idle(&extractor).await;
+        assert!(counts.try_recv().is_err());
+        assert_eq!(owner_records(), MAX_MEMORY_SCAN_RECORDS);
+
+        let request =
+            MemoryRetrievalRequest::new(TurnId::new(3), "the last fact", timestamp(NOW), 4, 4_096)
+                .unwrap()
+                .with_subject(PersonId::OWNER);
+        assert!(!store
+            .retrieve(request, &NeverCancelled)
+            .unwrap()
+            .items()
+            .is_empty());
+
+        // Another person's records are counted on their own.
+        extractor.observe_exchange(TurnId::new(4), jack, "facts", "noted");
+        assert_eq!(next_counts(&mut counts).await.created, 2);
     }
 
     #[tokio::test]
@@ -768,6 +833,18 @@ mod tests {
             .iter()
             .find(|record| record.kind() == kind)
             .expect("expected a record of the requested kind")
+    }
+
+    fn create_jack(store: &SqliteMemoryStore) -> PersonId {
+        use conversation_memory::{NewPerson, PeopleStore, PersonName};
+        store
+            .create_person(NewPerson::new(
+                PersonName::new("Jack", "jack").unwrap(),
+                false,
+                timestamp(NOW),
+            ))
+            .unwrap()
+            .id()
     }
 
     fn create_semantic(store: &SqliteMemoryStore, content: &str) {

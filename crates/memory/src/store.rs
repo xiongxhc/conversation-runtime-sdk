@@ -1,6 +1,6 @@
 use conversation_protocol::{
     MemoryApproval, MemoryDraft, MemoryId, MemoryInspection, MemoryPatch, MemoryRecord,
-    MemoryRetrievalRequest, SessionId, UnixTimestampMillis,
+    MemoryRetrievalRequest, PersonId, SessionId, UnixTimestampMillis,
 };
 
 use crate::{MemoryRetrieval, MemoryStoreResult, RetrievalCancellation};
@@ -121,6 +121,13 @@ pub trait MemoryStore: Send + Sync {
         request: MemoryRetrievalRequest,
         cancellation: &dyn RetrievalCancellation,
     ) -> MemoryStoreResult<MemoryRetrieval>;
+
+    /// The subject's records that have not expired at `now`, candidates included.
+    fn unexpired_count(
+        &self,
+        subject: PersonId,
+        now: UnixTimestampMillis,
+    ) -> MemoryStoreResult<usize>;
 
     fn delete(&self, memory_id: MemoryId, expected_revision: u64) -> MemoryStoreResult<()>;
 }

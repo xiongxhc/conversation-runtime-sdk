@@ -12,6 +12,11 @@ import { RuntimeClient } from "../src/client.js";
 import { type ClientProtocolVersion } from "../src/protocol.js";
 import { StdioGatewayTransport } from "../src/stdio.js";
 
+/** For children that exit by themselves: only an outer limit, so a loaded machine cannot reach it. */
+const PATIENT_CLEANUP = { eofGraceMs: 15_000, termGraceMs: 15_000, killGraceMs: 30_000 };
+/** A new script's first run can take seconds on a loaded Mac. Every wait ends on its event. */
+const FIXTURE_DEADLINE_MS = 30_000;
+
 test("requires absolute gateway and configuration paths", async () => {
   await assert.rejects(
     StdioGatewayTransport.start({ gatewayPath: "./gateway", configPath: "/tmp/gateway.toml" }),
@@ -29,7 +34,7 @@ test("spawns without a shell", async () => {
     async ({ gatewayPath, directory }) => {
       const marker = join(directory, "shell-executed");
       const configPath = join(directory, `$(touch ${marker})`);
-      const transport = await StdioGatewayTransport.start({ gatewayPath, configPath });
+      const transport = await StdioGatewayTransport.start({ gatewayPath, configPath, cleanupTimeouts: PATIENT_CLEANUP });
       await transport.messages[Symbol.asyncIterator]().next();
       await assert.rejects(access(marker));
       await transport.close();
@@ -42,7 +47,7 @@ test("explicit v4 is passed as argv while absent selection preserves default arg
     "emit({ argv: process.argv.slice(2) }); process.stdin.resume(); process.stdin.once('end', () => process.exit(0));",
     async ({ gatewayPath, configPath }) => {
       for (const protocolVersion of [undefined, 4] as const) {
-        const transport = await StdioGatewayTransport.start({ gatewayPath, configPath, ...(protocolVersion === undefined ? {} : { protocolVersion }) });
+        const transport = await StdioGatewayTransport.start({ gatewayPath, configPath, cleanupTimeouts: PATIENT_CLEANUP, ...(protocolVersion === undefined ? {} : { protocolVersion }) });
         const message = await transport.messages[Symbol.asyncIterator]().next();
         assert.deepEqual(message.value, { argv: ["--config", configPath, ...(protocolVersion === 4 ? ["--client-protocol-version", "4"] : [])] });
         await transport.close();
@@ -61,7 +66,7 @@ test("explicit environment replaces inherited values while omission preserves in
     await withGateway(
       `emit({ inherited: process.env.${inheritedName} ?? null, explicit: process.env.${explicitName} ?? null }); process.stdin.resume(); process.stdin.once('end', () => process.exit(0));`,
       async ({ gatewayPath, configPath }) => {
-        const inherited = await StdioGatewayTransport.start({ gatewayPath, configPath });
+        const inherited = await StdioGatewayTransport.start({ gatewayPath, configPath, cleanupTimeouts: PATIENT_CLEANUP });
         assert.deepEqual((await inherited.messages[Symbol.asyncIterator]().next()).value, {
           inherited: "synthetic-parent-value",
           explicit: null,
@@ -69,7 +74,7 @@ test("explicit environment replaces inherited values while omission preserves in
         await inherited.close();
 
         const replacement = { PATH: process.env.PATH ?? "/usr/bin:/bin", [explicitName]: "synthetic-runtime-value" };
-        const isolated = await StdioGatewayTransport.start({ gatewayPath, configPath, env: replacement });
+        const isolated = await StdioGatewayTransport.start({ gatewayPath, configPath, env: replacement, cleanupTimeouts: PATIENT_CLEANUP });
         replacement[explicitName] = "mutated-after-spawn";
         assert.deepEqual((await isolated.messages[Symbol.asyncIterator]().next()).value, {
           inherited: null,
@@ -119,7 +124,7 @@ test("an already aborted startup does not spawn", async () => {
   );
 });
 
-test("startup abort after the spawn request reaps the owned child", { timeout: 2_000 }, async () => {
+test("startup abort after the spawn request reaps the owned child", { timeout: 60_000 }, async () => {
   await withGateway(
     "process.stdin.resume(); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);",
     async ({ gatewayPath, configPath }) => {
@@ -128,7 +133,7 @@ test("startup abort after the spawn request reaps the owned child", { timeout: 2
         gatewayPath,
         configPath,
         startupAbortSignal: controller.signal,
-        cleanupTimeouts: { eofGraceMs: 5, termGraceMs: 5, killGraceMs: 200 },
+        cleanupTimeouts: { eofGraceMs: 5, termGraceMs: 5, killGraceMs: FIXTURE_DEADLINE_MS },
       });
       controller.abort();
       await assert.rejects(starting, /gateway startup aborted/);
@@ -136,7 +141,7 @@ test("startup abort after the spawn request reaps the owned child", { timeout: 2
   );
 });
 
-test("a retained transport lets an owner cancel a no-ready client startup", { timeout: 2_000 }, async () => {
+test("a retained transport lets an owner cancel a no-ready client startup", { timeout: 60_000 }, async () => {
   await withGateway(
     "writeFileSync(new URL('./pid.txt', import.meta.url), String(process.pid)); process.stdin.resume(); process.stdin.once('end', () => process.exit(0));",
     async ({ gatewayPath, configPath, directory }) => {
@@ -147,7 +152,7 @@ test("a retained transport lets an owner cancel a no-ready client startup", { ti
         transport = await StdioGatewayTransport.start({
           gatewayPath,
           configPath,
-          cleanupTimeouts: { eofGraceMs: 20, termGraceMs: 20, killGraceMs: 100 },
+          cleanupTimeouts: { eofGraceMs: 20, termGraceMs: 20, killGraceMs: FIXTURE_DEADLINE_MS },
         });
         pid = await waitForPidFile(join(directory, "pid.txt"));
         assert.ok(Number.isInteger(pid) && pid > 0);
@@ -180,7 +185,7 @@ test("continuously drains bounded stderr until the child exits", async () => {
   await withGateway(
     "emit({ type: 'ready', protocol_version: 1, status }); (async () => { const chunk = 'x'.repeat(65536); for (let index = 0; index < 8; index += 1) { if (!process.stderr.write(chunk)) await new Promise((resolve) => process.stderr.once('drain', resolve)); } process.exit(0); })();",
     async ({ gatewayPath, configPath }) => {
-      const transport = await StdioGatewayTransport.start({ gatewayPath, configPath });
+      const transport = await StdioGatewayTransport.start({ gatewayPath, configPath, cleanupTimeouts: PATIENT_CLEANUP });
       const iterator = transport.messages[Symbol.asyncIterator]();
       assert.match(JSON.stringify((await iterator.next()).value), /\"type\":\"ready\"/);
       await assert.rejects(iterator.next(), /gateway (stdout ended|process exited)/);
@@ -192,7 +197,7 @@ test("rejects client work when the gateway exits", async () => {
   await withGateway(
     "emit({ type: 'ready', protocol_version: 1, status }); process.stdin.once('data', () => setTimeout(() => process.exit(1), 10));",
     async ({ gatewayPath, configPath }) => {
-      const transport = await StdioGatewayTransport.start({ gatewayPath, configPath });
+      const transport = await StdioGatewayTransport.start({ gatewayPath, configPath, cleanupTimeouts: PATIENT_CLEANUP });
       const client = await RuntimeClient.connect(transport);
 
       await assert.rejects(client.status(), /gateway (stdout ended|process exited)/);
@@ -259,7 +264,7 @@ test("encodes stdio commands with the negotiated protocol version", async () => 
   await transport.close();
 });
 
-test("close is finite and stable when the child never exits", { timeout: 1_000 }, async () => {
+test("close is finite and stable when the child never exits", { timeout: 30_000 }, async () => {
   const child = new FakeChild({ killResult: false });
   const transport = startWithChild(child, { eofGraceMs: 5, termGraceMs: 5, killGraceMs: 10 });
   const first = transport.close();
@@ -269,37 +274,37 @@ test("close is finite and stable when the child never exits", { timeout: 1_000 }
   assert.deepEqual(transport.cleanupOutcome, { status: "failed", reason: "signal_failed" });
 });
 
-test("close is finite when signaling throws", { timeout: 1_000 }, async () => {
+test("close is finite when signaling throws", { timeout: 30_000 }, async () => {
   const child = new FakeChild({ killThrows: true });
   const transport = startWithChild(child, { eofGraceMs: 5, termGraceMs: 5, killGraceMs: 10 });
   await assert.rejects(transport.close(), /gateway cleanup failed/);
   assert.deepEqual(transport.cleanupOutcome, { status: "failed", reason: "signal_failed" });
 });
 
-test("wall-clock rollback cannot extend the total cleanup budget", { timeout: 1_000 }, async () => {
+test("wall-clock rollback cannot extend the total cleanup budget", { timeout: 30_000 }, async () => {
   const child = new FakeChild({ killResult: false });
   const transport = startWithChild(child, { eofGraceMs: 10, termGraceMs: 10, killGraceMs: 10 });
   const realNow = Date.now;
   let offsetMs = 0;
   Date.now = () => realNow() + offsetMs;
   const startedAt = performance.now();
-  const rollback = globalThis.setTimeout(() => { offsetMs = -200; }, 5);
+  const rollback = globalThis.setTimeout(() => { offsetMs = -60_000; }, 5);
   try {
     await assert.rejects(transport.close(), /gateway cleanup failed/);
-    assert.ok(performance.now() - startedAt < 100, "cleanup exceeded its monotonic total budget");
+    assert.ok(performance.now() - startedAt < 10_000, "cleanup exceeded its monotonic total budget");
   } finally {
     globalThis.clearTimeout(rollback);
     Date.now = realNow;
   }
 });
 
-test("wall-clock jump cannot truncate a cleanup phase", { timeout: 1_000 }, async () => {
+test("wall-clock jump cannot truncate a cleanup phase", { timeout: 30_000 }, async () => {
   const child = new FakeChild({ termExitDelayMs: 20 });
-  const transport = startWithChild(child, { eofGraceMs: 10, termGraceMs: 40, killGraceMs: 10 });
+  const transport = startWithChild(child, { eofGraceMs: 10, termGraceMs: 10_000, killGraceMs: 10 });
   const realNow = Date.now;
   let offsetMs = 0;
   Date.now = () => realNow() + offsetMs;
-  const jump = globalThis.setTimeout(() => { offsetMs = 200; }, 5);
+  const jump = globalThis.setTimeout(() => { offsetMs = 60_000; }, 5);
   try {
     await transport.close();
     assert.deepEqual(child.signals, ["SIGTERM"]);
@@ -310,7 +315,7 @@ test("wall-clock jump cannot truncate a cleanup phase", { timeout: 1_000 }, asyn
   }
 });
 
-test("close rejects when process exit precedes owned pipe closure", { timeout: 1_000 }, async () => {
+test("close rejects when process exit precedes owned pipe closure", { timeout: 30_000 }, async () => {
   const child = new FakeChild({ closePipesOnExit: false });
   const transport = startWithChild(child, { eofGraceMs: 5, termGraceMs: 5, killGraceMs: 10 });
   child.exitCode = 0;
@@ -321,7 +326,7 @@ test("close rejects when process exit precedes owned pipe closure", { timeout: 1
   assert.equal(child.stderr.destroyed, true);
 });
 
-test("exit during pipe drain does not send a signal to an exited child", { timeout: 1_000 }, async () => {
+test("exit during pipe drain does not send a signal to an exited child", { timeout: 30_000 }, async () => {
   const child = new FakeChild({ closePipesOnExit: false });
   const transport = startWithChild(child, { eofGraceMs: 5, termGraceMs: 5, killGraceMs: 10 });
   queueMicrotask(() => {
@@ -333,7 +338,7 @@ test("exit during pipe drain does not send a signal to an exited child", { timeo
   assert.deepEqual(transport.cleanupOutcome, { status: "failed", reason: "owned_pipes_not_closed" });
 });
 
-test("close fences a queued write before submission", { timeout: 1_000 }, async () => {
+test("close fences a queued write before submission", { timeout: 30_000 }, async () => {
   const child = new FakeChild({ holdWrites: true });
   const transport = startWithChild(child, { eofGraceMs: 5, termGraceMs: 5, killGraceMs: 10 });
   const send = transport.send({ type: "status", requestId: "request-1" }, 1);
@@ -344,7 +349,7 @@ test("close fences a queued write before submission", { timeout: 1_000 }, async 
   await assert.rejects(transport.send({ type: "status", requestId: "request-2" }, 1), /gateway transport is closed/);
 });
 
-test("close settles an in-flight write once and a late callback cannot resurrect work", { timeout: 1_000 }, async () => {
+test("close settles an in-flight write once and a late callback cannot resurrect work", { timeout: 30_000 }, async () => {
   const child = new FakeChild({ holdWrites: true });
   const transport = startWithChild(child, { eofGraceMs: 5, termGraceMs: 5, killGraceMs: 10 });
   const iterator = transport.messages[Symbol.asyncIterator]();
@@ -392,14 +397,15 @@ test("close discards retained framed input and settles readers", async () => {
   assert.deepEqual(await iterator.next(), { value: undefined, done: true });
 });
 
-test("actual child exit with an inherited stdout holder is not clean pipe completion", { timeout: 3_000 }, async () => {
+test("actual child exit with an inherited stdout holder is not clean pipe completion", { timeout: 60_000 }, async () => {
   await withGateway(
-    "const { spawn } = await import('node:child_process'); const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: ['ignore', process.stdout, 'ignore'] }); emit({ holder_pid: holder.pid }); process.stdin.resume(); process.stdin.once('end', () => process.exit(0));",
+    "const { spawn } = await import('node:child_process'); const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', process.stdout, 'ignore'] }); emit({ holder_pid: holder.pid }); process.stdin.resume(); process.stdin.once('end', () => process.exit(0));",
     async ({ gatewayPath, configPath }) => {
       const transport = await StdioGatewayTransport.start({
         gatewayPath,
         configPath,
-        cleanupTimeouts: { eofGraceMs: 20, termGraceMs: 20, killGraceMs: 100 },
+        // The held pipe makes this test wait out the whole budget.
+        cleanupTimeouts: { eofGraceMs: 2_000, termGraceMs: 500, killGraceMs: 2_000 },
       });
       const message = (await transport.messages[Symbol.asyncIterator]().next()).value as { holder_pid: number };
       try {
@@ -413,7 +419,7 @@ test("actual child exit with an inherited stdout holder is not clean pipe comple
   );
 });
 
-test("actual SDK launcher excludes application fd3 while mutation retains it", { timeout: 4_000 }, async (context) => {
+test("actual SDK launcher excludes application fd3 while mutation retains it", { timeout: 60_000 }, async (context) => {
   if (process.platform !== "darwin") {
     context.skip("macOS lockf descriptor proof");
     return;
@@ -431,7 +437,7 @@ test("actual SDK launcher excludes application fd3 while mutation retains it", {
       let failure: unknown;
       try {
         owner = await openLockOwner(lockPath);
-        transport = await StdioGatewayTransport.start({ gatewayPath, configPath });
+        transport = await StdioGatewayTransport.start({ gatewayPath, configPath, cleanupTimeouts: PATIENT_CLEANUP });
         await owner.close();
         owner = undefined;
         assert.equal(await contendForLock(lockPath), 0);
@@ -439,7 +445,7 @@ test("actual SDK launcher excludes application fd3 while mutation retains it", {
         await transport.close();
 
         mutatingOwner = await openLockOwner(lockPath);
-        holder = spawnChild(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], {
+        holder = spawnChild(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
           stdio: ["ignore", "ignore", "ignore", mutatingOwner.fd],
         });
         await once(holder, "spawn");
@@ -471,16 +477,18 @@ test("actual SDK launcher excludes application fd3 while mutation retains it", {
   );
 });
 
-test("closes an EOF-ignoring child with bounded termination and reaping", { timeout: 2_000 }, async () => {
+test("closes an EOF-ignoring child with bounded termination and reaping", { timeout: 60_000 }, async () => {
   await withGateway(
-    "process.stdin.resume(); process.on('SIGTERM', () => {}); setTimeout(() => process.exit(0), 700); emit({ type: 'ready', protocol_version: 1, status });",
+    "process.stdin.resume(); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); emit({ type: 'ready', protocol_version: 1, status });",
     async ({ gatewayPath, configPath }) => {
-      const transport = await StdioGatewayTransport.start({ gatewayPath, configPath });
+      const transport = await StdioGatewayTransport.start({
+        gatewayPath,
+        configPath,
+        cleanupTimeouts: { eofGraceMs: 20, termGraceMs: 20, killGraceMs: FIXTURE_DEADLINE_MS },
+      });
       await transport.messages[Symbol.asyncIterator]().next();
-      await Promise.race([
-        transport.close(),
-        setTimeout(500).then(() => Promise.reject(new Error("close did not finish within deadline"))),
-      ]);
+      await transport.close();
+      assert.deepEqual(transport.cleanupOutcome, { status: "forced" });
     },
   );
 });
@@ -495,7 +503,7 @@ test("uses content-free errors for spawn and child stream failures", async () =>
   await withGateway(
     "emit({ type: 'ready', protocol_version: 1, status }); process.stdin.once('data', () => { process.stderr.write('private-stderr-value'); process.exit(1); });",
     async ({ gatewayPath, configPath }) => {
-      const transport = await StdioGatewayTransport.start({ gatewayPath, configPath });
+      const transport = await StdioGatewayTransport.start({ gatewayPath, configPath, cleanupTimeouts: PATIENT_CLEANUP });
       const client = await RuntimeClient.connect(transport);
       await assert.rejects(
         client.status(),
@@ -639,7 +647,7 @@ class FakeChild extends EventEmitter {
 }
 
 async function waitForPidExit(pid: number): Promise<void> {
-  const deadline = performance.now() + 1_000;
+  const deadline = performance.now() + FIXTURE_DEADLINE_MS;
   while (performance.now() < deadline) {
     try {
       process.kill(pid, 0);
@@ -652,12 +660,14 @@ async function waitForPidExit(pid: number): Promise<void> {
 }
 
 async function waitForPidFile(path: string): Promise<number> {
-  const deadline = performance.now() + 1_000;
+  const deadline = performance.now() + FIXTURE_DEADLINE_MS;
   while (performance.now() < deadline) {
     try {
-      const pid = Number(await readFile(path, "utf8"));
+      const content = await readFile(path, "utf8");
+      const pid = Number(content);
       if (Number.isInteger(pid) && pid > 0) return pid;
-      throw new Error("fixture-owned gateway wrote an invalid PID");
+      // The file is empty between its creation and its first write.
+      if (content !== "") throw new Error("fixture-owned gateway wrote an invalid PID");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }

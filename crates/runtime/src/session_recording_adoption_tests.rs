@@ -299,6 +299,44 @@ fn a_recording_whose_sink_failed_is_closed_on_disk_but_never_adopted() {
 }
 
 #[test]
+fn a_failed_chunk_write_ends_the_file_in_a_tear_that_keeps_the_audio_before_it() {
+    // Each chunk is two writes, its length and its record. The failure is before the second
+    // chunk's length, then between its length and its record.
+    for successful_writes in [2, 3] {
+        let fixture = Fixture::new();
+        let settings = fixture
+            .settings
+            .clone()
+            .with_test_sink_fault(RecordingSinkFault::WriteAfterSuccessful(successful_writes));
+        let mut recorder = SessionRecorder::start(&settings, SOURCE).unwrap();
+        recorder.record_frame(&frame(0)).unwrap();
+        assert!(recorder.record_frame(&frame(1)).is_err());
+        assert!(
+            recorder.record_frame(&frame(2)).is_err(),
+            "nothing may follow the lost chunk"
+        );
+        recorder.mark_incomplete();
+        let closed = recorder.finalize().unwrap();
+
+        let recorded = read_session_recording(&closed.encrypted_path, settings.key_env())
+            .expect("the audio before the failure stays readable");
+        assert!(matches!(
+            recorded.chunks.as_slice(),
+            [RecordedChunk::Frame { .. }]
+        ));
+        assert_eq!(recorded.truncated, successful_writes == 3);
+        assert!(closed
+            .gaps
+            .iter()
+            .any(|gap| gap.reason == RECORDING_FAILURE_REASON));
+        assert_eq!(
+            fixture.adopt(SOURCE, &closed.recording_handle),
+            Err(RecordingAdoptionError::NotClosed)
+        );
+    }
+}
+
+#[test]
 fn a_cancelled_adoption_reports_cancellation_and_leaves_no_snapshot() {
     let fixture = Fixture::new();
     let mut recorder = fixture.recorder();

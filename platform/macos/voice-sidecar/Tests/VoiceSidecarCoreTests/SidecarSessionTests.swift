@@ -2590,3 +2590,40 @@ func capturePausedDuringARecognitionReloadCanResume(
     // nothing stops the resumed one.
     #expect(await recognition.stopCount == 3)
 }
+
+@Test
+func aRecoveryEndsOpenSpeechOnlyOnceTheRecognizerHasReloaded() async throws {
+    let (session, recognition, events) = try await sessionWithSuspendingRecognition()
+    try await session.publishVoiceActivityFromRecognitionWorker(
+        .speechStarted(atMilliseconds: 300)
+    )
+    let before = await events.frames.count
+    await recognition.suspend(at: .prepare)
+    let recovery = Task {
+        try await session.recoverFromRecognitionFailure(
+            recognitionFailed,
+            fallbackSessionID: 7
+        )
+    }
+    await recognition.waitUntilSuspended()
+
+    // A speech end now would let the gateway answer half the sentence
+    // before the failure reaches it.
+    #expect(await events.frames.count == before)
+
+    await recognition.release()
+    try await recovery.value
+    #expect(
+        await events.frames.dropFirst(before)
+            == [
+                activity(.speechEnded(atMilliseconds: 300)),
+                ChildFrame(
+                    control: .failure(
+                        sessionID: 7,
+                        stage: .speechRecognizer,
+                        code: .recognitionFailed
+                    )
+                ),
+            ]
+    )
+}

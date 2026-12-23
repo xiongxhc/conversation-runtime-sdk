@@ -448,14 +448,16 @@ public actor SidecarSession {
         guard phase == .capturing else {
             return
         }
-        try await dropTurnForRecognitionRestart(sessionID: configuration.sessionID)
-        await awaitStablePhase()
-        guard phase == .capturing else {
-            return
-        }
         recognitionState = .prepareAttempted
         try await recognitionService.prepare(configuration: configuration)
         await awaitStablePhase()
+        if phase == .capturing {
+            // Only now, so that the failure sent below follows at once: with
+            // the reload in between, the gateway would take the silence for
+            // the end of the turn and answer half a sentence.
+            try await dropTurnForRecognitionRestart(sessionID: configuration.sessionID)
+            await awaitStablePhase()
+        }
         guard phase == .capturing else {
             // A backend left prepared refuses the prepare of a resume.
             await recognitionService.stop()

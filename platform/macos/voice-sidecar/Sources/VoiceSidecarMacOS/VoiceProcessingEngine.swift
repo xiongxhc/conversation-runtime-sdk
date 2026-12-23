@@ -370,8 +370,8 @@ public final class VoiceProcessingEngine:
         }
     }
 
-    private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
+    let engine = AVAudioEngine()
+    let player = AVAudioPlayerNode()
     private let permissionProvider: any MicrophonePermissionProviding
     private let stateLock = NSLock()
 
@@ -605,15 +605,12 @@ public final class VoiceProcessingEngine:
             try engine.start()
             player.play()
 
-            stateLock.withLock {
-                sessionID = configuration.sessionID
-                inputSignature = FormatSignature(inputFormat)
-                outputSignature = FormatSignature(outputFormat)
-                resolvedPlaybackFormat = playbackFormat
-                running = true
-                captureActive = true
-            }
-            installConfigurationObserver()
+            try beginRunning(
+                configuration: configuration,
+                inputFormat: inputFormat,
+                outputFormat: outputFormat,
+                playbackFormat: playbackFormat
+            )
         } catch {
             inputNode.removeTap(onBus: 0)
             capturePump?.stop()
@@ -622,6 +619,23 @@ public final class VoiceProcessingEngine:
             engine.stop()
             throw Self.startupFailure(from: error)
         }
+    }
+
+    func beginRunning(
+        configuration: SidecarConfiguration,
+        inputFormat: AVAudioFormat,
+        outputFormat: AVAudioFormat,
+        playbackFormat: AVAudioFormat
+    ) throws {
+        stateLock.withLock {
+            sessionID = configuration.sessionID
+            inputSignature = FormatSignature(inputFormat)
+            outputSignature = FormatSignature(outputFormat)
+            resolvedPlaybackFormat = playbackFormat
+            running = true
+            captureActive = true
+        }
+        installConfigurationObserver()
     }
 
     public func pauseCapture() async throws {
@@ -725,7 +739,8 @@ public final class VoiceProcessingEngine:
         _ buffer: AVAudioPCMBuffer,
         completion: @escaping @Sendable () -> Void
     ) throws {
-        guard isRunning else {
+        // The engine stops itself on a device change before it reports one.
+        guard isRunning, engine.isRunning else {
             throw SidecarServiceFailure(
                 stage: .audioOutput,
                 code: .playbackFailed
@@ -745,7 +760,7 @@ public final class VoiceProcessingEngine:
     public func resetPlayback() {
         player.stop()
         player.reset()
-        if isRunning {
+        if isRunning, engine.isRunning {
             player.play()
         }
     }
@@ -849,7 +864,7 @@ public final class VoiceProcessingEngine:
         captureFault()
     }
 
-    private func captureFault() {
+    func captureFault() {
         let fatal: (UInt64, FailureHandler?, CaptureBufferPump?, Bool)? =
             stateLock.withLock {
                 guard running, let sessionID else {

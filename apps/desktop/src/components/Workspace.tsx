@@ -1682,7 +1682,9 @@ function continuationReason(
   if (continuationPending || state.continuation.inProgress) {
     return "A Session continuation is already in progress.";
   }
-  if (state.voice.session !== "idle" || state.voice.capture !== "stopped") {
+  const voiceSettled = state.voice.session === "idle"
+    || (state.voice.session === "error" && state.voice.sessionId === undefined);
+  if (!voiceSettled || state.voice.capture !== "stopped") {
     return "End or resolve Voice before continuing a Session.";
   }
   if (state.phase === "streaming") {

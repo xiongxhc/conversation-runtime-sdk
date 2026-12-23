@@ -12,6 +12,7 @@ export interface SetupViewProps {
   connecting: boolean;
   error?: string;
   initialPaths: RuntimePaths;
+  onCancelConnect(): void;
   onConnect(paths: RuntimePaths): Promise<void>;
   setupClient: RuntimeSetupClient;
 }
@@ -22,7 +23,7 @@ type GuidedStep = "idle" | "discovering" | "checking" | "preparing";
 
 type LatencyOutcome = { kind: "report"; report: LocalModelLatency } | { kind: "cancelled" };
 
-export function SetupView({ connecting, error, initialPaths, onConnect, setupClient }: SetupViewProps) {
+export function SetupView({ connecting, error, initialPaths, onCancelConnect, onConnect, setupClient }: SetupViewProps) {
   const [gatewayPath, setGatewayPath] = useState(initialPaths.gatewayPath);
   const [configPath, setConfigPath] = useState(initialPaths.configPath);
   const [pathErrors, setPathErrors] = useState<PathErrors>({});
@@ -108,6 +109,12 @@ export function SetupView({ connecting, error, initialPaths, onConnect, setupCli
     </p>
   );
 
+  const cancelConnection = connecting ? (
+    <button className="quiet-action" onClick={onCancelConnect} type="button">
+      Cancel connection
+    </button>
+  ) : null;
+
   return (
     <main className="setup-view">
       <section className="setup-panel" aria-labelledby="setup-title">
@@ -192,6 +199,7 @@ export function SetupView({ connecting, error, initialPaths, onConnect, setupCli
                   ? "Connecting…"
                   : "Use this model and connect"}
               </button>
+              {lastConnection === "guided" ? cancelConnection : null}
             </div>
           )
         ) : null}
@@ -253,6 +261,7 @@ export function SetupView({ connecting, error, initialPaths, onConnect, setupCli
           <button className="primary-action" disabled={busy} type="submit">
             {connecting && lastConnection === "manual" ? "Connecting…" : "Connect local runtime"}
           </button>
+          {lastConnection === "manual" ? cancelConnection : null}
         </form>
       </section>
     </main>

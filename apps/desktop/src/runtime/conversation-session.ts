@@ -627,7 +627,7 @@ export class ConversationSession {
 
   private isVoiceIdle(): boolean {
     return (
-      this.voice.session === "idle"
+      (this.voice.session === "idle" || this.voice.session === "error")
       && this.voice.capture === "stopped"
       && this.voiceSession === undefined
       && this.voiceStartPromise === undefined

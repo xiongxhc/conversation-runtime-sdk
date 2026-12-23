@@ -1434,11 +1434,12 @@ describe("desktop app", () => {
       reason: "Wait for the current response before continuing a Session.",
     },
     {
-      label: "Voice enters an error without a session ID",
+      label: "Voice reports an error while its session is live",
       state: continuationReadyState({
         voice: {
           availability: "configured",
           session: "error",
+          sessionId: 4n,
           capture: "stopped",
           visual: "error",
           partialTranscript: "",
@@ -2400,6 +2401,50 @@ describe("desktop app", () => {
     expect(historyStore.saved.at(-1)?.id).toBe(second.id);
     fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
     expect(screen.queryByText("This conversation could not be saved to local history.")).toBeNull();
+  });
+
+  it("cancels a connection whose runtime never becomes ready", async () => {
+    const session = new FakeSession(localState());
+    const connect = vi.fn()
+      .mockImplementationOnce((_paths: unknown, signal: AbortSignal) => new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("runtime transport ended")));
+      }))
+      .mockResolvedValueOnce(session);
+    render(<App connectSession={connect} storage={memoryStorage()} />);
+    connectWithAbsolutePaths();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel connection" }));
+
+    expect(await screen.findByRole("button", { name: "Connect local runtime" })).toHaveProperty("disabled", false);
+    expect(screen.queryByRole("alert")).toBeNull();
+    connectWithAbsolutePaths();
+    expect(await screen.findByLabelText("Message")).toBeTruthy();
+  });
+
+  it("offers continuation after voice failed to start", async () => {
+    const session = new FakeSession(continuationReadyState({
+      voice: {
+        availability: "configured",
+        session: "error",
+        capture: "stopped",
+        visual: "error",
+        partialTranscript: "",
+      },
+    }));
+    render(
+      <App
+        connectSession={vi.fn(async () => session)}
+        historyStore={new FakeHistoryStore([storedConversation()])}
+        storage={memoryStorage()}
+      />,
+    );
+    connectWithAbsolutePaths();
+    await screen.findByLabelText("Message");
+    fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Open/ }));
+
+    expect(await screen.findByRole("button", { name: "Continue as new conversation" }))
+      .toHaveProperty("disabled", false);
   });
 
   it("catches Close rejection and allows an explicit return to setup", async () => {

@@ -565,6 +565,15 @@ describe("ConversationSession", () => {
     await expect(session.send("hello")).resolves.toBe(1n);
   });
 
+  it("continues a saved conversation after voice failed to start", async () => {
+    const transport = connectedSeedVoiceTransport();
+    const session = await ConversationSession.connect(transport);
+    transport.rejectNextVoiceStart = true;
+    await expect(session.startVoice()).rejects.toThrow("microphone unavailable");
+
+    await expect(session.continueWithSeed(carriedContext)).resolves.toBeUndefined();
+  });
+
   it("rejects voice start while a typed turn is active", async () => {
     const transport = connectedVoiceTransport();
     const session = await ConversationSession.connect(transport);
@@ -956,7 +965,7 @@ describe("ConversationSession", () => {
       .toHaveLength(1);
   });
 
-  it("rejects continuation from a non-idle voice error state", async () => {
+  it("continues a saved conversation after voice ended in an error", async () => {
     const transport = connectedSeedVoiceTransport();
     const session = await ConversationSession.connect(transport);
     await session.startVoice();
@@ -973,8 +982,7 @@ describe("ConversationSession", () => {
     });
     await eventually(() => expect(session.state.voice.session).toBe("error"));
 
-    await expect(session.continueWithSeed(carriedContext)).rejects.toThrow("voice session is not idle");
-    expect(transport.sent.some((command) => command.type === "seed_conversation_context")).toBe(false);
+    await expect(session.continueWithSeed(carriedContext)).resolves.toBeUndefined();
   });
 
   it("retains the existing local presentation after a correlated seed rejection", async () => {

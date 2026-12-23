@@ -55,7 +55,8 @@ response is active, leaving the segment pending. Overflow/start failure/shutdown
 with unadmitted work is explicit. Legacy offline hypotheses are unchanged.
 
 Socket/provider failure or actual capture loss ends the recognition epoch; there
-is no replay. The media-owned capacity-one forwarding/drain worker retains the
+is no replay. A gap reported before an epoch has taken its first frame is not a
+loss to that epoch and does not end it. The media-owned capacity-one forwarding/drain worker retains the
 original network consumer after the provider ends, so encrypted recording keeps
 receiving the independent atomic fan-out copy. It holds at most one queued and
 one pending 64 KiB frame beyond the existing network queue. Parent cancellation

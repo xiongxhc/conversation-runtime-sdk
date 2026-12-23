@@ -605,6 +605,28 @@ fn held_recognizer(
     )
 }
 
+fn profile_frame(sequence: u64) -> AudioFrame {
+    AudioFrame::new(
+        TurnId::new(1),
+        GenerationId::new(1),
+        UtteranceId::new(1),
+        sequence,
+        PcmFormat::new(24_000, 1, PcmSampleFormat::Signed16LittleEndian).unwrap(),
+        vec![0; 960],
+    )
+    .unwrap()
+}
+
+async fn wait_for_appends(provider: &ScriptedProvider, count: usize) -> bool {
+    timeout(Duration::from_secs(2), async {
+        while provider.appends.load(std::sync::atomic::Ordering::SeqCst) < count {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
 async fn join_owned<T>(mut worker: JoinHandle<T>) -> Result<T, &'static str> {
     match timeout(Duration::from_secs(2), &mut worker).await {
         Ok(result) => result.map_err(|_| "owned task panicked"),
@@ -854,6 +876,10 @@ async fn capture_discontinuity_and_capture_eof_end_asr_with_owned_completion() {
             .unwrap();
         if gap {
             capture
+                .send(Ok(CaptureEvent::Frame(profile_frame(1))))
+                .await
+                .unwrap();
+            capture
                 .send(Ok(CaptureEvent::Discontinuity { at_ms: 42 }))
                 .await
                 .unwrap();
@@ -942,6 +968,34 @@ async fn pending_wire_items_obey_fixed_commit_predecessor_and_missing_stop_deadl
         }
         assert_eq!(server, Ok(Ok(())));
     }
+}
+
+// A reconnecting capture source reports its gap to the epoch that replaces the
+// one the disconnect already ended. That epoch has lost nothing.
+#[tokio::test]
+async fn a_gap_before_the_first_frame_does_not_end_a_new_epoch() {
+    set_credential();
+    let provider = ScriptedProvider::start(vec![], ScriptEnd::Hold).await;
+    let (recognizer, capture) = held_recognizer(&provider.endpoint);
+    let cancellation = CancellationToken::new();
+    let mut stream = recognizer
+        .start_segments(SESSION, cancellation.clone())
+        .await
+        .unwrap();
+    for event in [
+        CaptureEvent::Discontinuity { at_ms: 42 },
+        CaptureEvent::Frame(profile_frame(1)),
+        CaptureEvent::Frame(profile_frame(2)),
+    ] {
+        let _ = capture.send(Ok(event)).await;
+    }
+    let appended = wait_for_appends(&provider, 2).await;
+    let failure = stream.events.try_recv();
+    let (actor, server) = finish(stream, cancellation, provider).await;
+    assert!(appended, "frames after the gap never reached the provider");
+    assert!(failure.is_err(), "{failure:?}");
+    assert_eq!(actor, Ok(Ok(())));
+    assert_eq!(server, Ok(Ok(())));
 }
 
 #[tokio::test]

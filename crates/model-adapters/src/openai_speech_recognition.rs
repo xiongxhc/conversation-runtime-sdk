@@ -497,12 +497,13 @@ impl RecognitionSession {
 /// duration: the startup window (`response_start_timeout`, at most 30 s) plus
 /// `STARTUP_CAPTURE_MARGIN`, in bytes of the configured input format. At the only accepted
 /// format (24 kHz mono s16le, 48,000 B/s) the default is 32 s = 1,536,000 bytes. When it is full
-/// the recognizer stops reading, so an overflow becomes the source's accounted gap; a
-/// discontinuity still ends this recognition session, as before.
+/// the recognizer stops reading, so an overflow becomes the source's accounted gap. A
+/// discontinuity ends this recognition session once it has taken any audio.
 struct CaptureBacklog {
     frames: VecDeque<AudioFrame>,
     bytes: usize,
     budget_bytes: usize,
+    started: bool,
 }
 
 impl CaptureBacklog {
@@ -516,6 +517,7 @@ impl CaptureBacklog {
             frames: VecDeque::new(),
             bytes: 0,
             budget_bytes,
+            started: false,
         })
     }
 
@@ -540,8 +542,12 @@ impl CaptureBacklog {
                 }
                 self.bytes += frame.bytes().len();
                 self.frames.push_back(frame);
+                self.started = true;
                 Ok(true)
             }
+            // A source that reconnects reports its gap to the epoch that follows
+            // the one its disconnect ended; that epoch has lost no audio.
+            Some(Ok(CaptureEvent::Discontinuity { .. })) if !self.started => Ok(true),
             Some(Ok(CaptureEvent::Discontinuity { .. })) => {
                 Err(wire::protocol_error("capture discontinuity"))
             }

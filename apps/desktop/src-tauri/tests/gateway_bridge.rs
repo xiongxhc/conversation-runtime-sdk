@@ -83,6 +83,46 @@ async fn app_exit_cleanup_waits_for_gateway_reaping() {
 }
 
 #[tokio::test]
+async fn close_interrupts_a_send_the_gateway_never_reads() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let gateway = temporary.path().join("gateway.sh");
+    let config = temporary.path().join("runtime.toml");
+    fs::write(&gateway, "#!/bin/sh\nexec /bin/sleep 60\n").expect("gateway fixture");
+    fs::set_permissions(&gateway, fs::Permissions::from_mode(0o755)).expect("fixture permissions");
+    fs::write(&config, "").expect("gateway fixture configuration");
+    let bridge = Arc::new(GatewayBridge::default());
+    bridge
+        .open(
+            ValidatedPaths::new(&gateway, &config).expect("fixture paths"),
+            channel(),
+        )
+        .await
+        .expect("open gateway");
+
+    let sending_bridge = Arc::clone(&bridge);
+    let mut sending = tokio::spawn(async move {
+        let payload = format!("\"{}\"", "x".repeat(512 * 1024 - 2));
+        sending_bridge.send(&payload).await
+    });
+    assert!(
+        timeout(Duration::from_millis(50), &mut sending)
+            .await
+            .is_err(),
+        "the pipe must be full before the gateway is closed"
+    );
+
+    timeout(Duration::from_secs(30), bridge.close())
+        .await
+        .expect("close must not wait for the blocked send")
+        .expect("close gateway");
+    let error = sending
+        .await
+        .expect("send task")
+        .expect_err("blocked send must fail");
+    assert_eq!(error.to_string(), "runtime I/O failed");
+}
+
+#[tokio::test]
 async fn gateway_diagnostics_replace_old_content_with_private_permissions() {
     let fixture = gateway_fixture();
     let log = fixture.config.parent().unwrap().join("gateway.log");

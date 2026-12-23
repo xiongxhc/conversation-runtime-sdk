@@ -1,6 +1,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use conversation_protocol::MAX_CLIENT_FRAME_BYTES;
@@ -60,7 +61,7 @@ pub struct GatewayBridge {
 
 struct ActiveGateway {
     child: Child,
-    stdin: FrameWriter<ChildStdin>,
+    stdin: Arc<Mutex<FrameWriter<ChildStdin>>>,
     forwarder: JoinHandle<()>,
 }
 
@@ -108,7 +109,7 @@ impl GatewayBridge {
 
         *lifecycle = GatewayLifecycle::Running(ActiveGateway {
             child,
-            stdin: FrameWriter::new(stdin),
+            stdin: Arc::new(Mutex::new(FrameWriter::new(stdin))),
             forwarder: tokio::spawn(forward_gateway_output(stdout, messages)),
         });
         Ok(())
@@ -123,12 +124,14 @@ impl GatewayBridge {
         serde_json::from_str::<Value>(payload)
             .map_err(|_| GatewayBridgeError("runtime payload must be valid JSON"))?;
 
-        let mut lifecycle = self.lifecycle.lock().await;
-        let GatewayLifecycle::Running(active) = &mut *lifecycle else {
-            return Err(GatewayBridgeError("runtime is not open"));
+        // The write runs outside the lifecycle lock, so a gateway that stops reading can
+        // still be closed.
+        let stdin = match &*self.lifecycle.lock().await {
+            GatewayLifecycle::Running(active) => Arc::clone(&active.stdin),
+            _ => return Err(GatewayBridgeError("runtime is not open")),
         };
-        active
-            .stdin
+        let mut stdin = stdin.lock().await;
+        stdin
             .write_frame(payload.as_bytes())
             .await
             .map_err(|_| GatewayBridgeError("runtime I/O failed"))

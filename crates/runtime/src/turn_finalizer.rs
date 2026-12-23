@@ -71,7 +71,10 @@ impl TurnFinalizer {
                     self.speech_ended_at_ms.is_some_and(|ended_at_ms| {
                         at_ms >= ended_at_ms.saturating_add(self.final_silence_ms)
                     });
-                if self.finalized || previous_utterance_expired {
+                // Words already final but not yet finalized, because they arrived after the
+                // silence, belong to the speech that resumes. An unresolved partial does not.
+                let unresolved = self.engine_final_candidate.is_none();
+                if self.finalized || (previous_utterance_expired && unresolved) {
                     self.segment_id = None;
                     self.committed.clear();
                     self.display_candidate = None;

@@ -709,6 +709,12 @@ async fn resumed_speech_disarms_the_short_late_recognition_debounce() {
     tokio::task::yield_now().await;
 
     assert!(harness.language.requests().is_empty());
+
+    harness.engine_final(2, ", now it is").await;
+    harness.speech_ended(1_719).await;
+    tokio::time::advance(Duration::from_millis(600)).await;
+    let observed = drain_until_turn_terminal(&mut events).await;
+    assert_final_and_completed(&observed, TurnId::new(1), "not final yet, now it is");
     harness.shutdown(&mut events).await;
 }
 

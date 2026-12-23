@@ -46,10 +46,13 @@ keeps its place in that order and emits no final. Unknown/forked/conflicting ord
 expired progress yields an explicit incomplete recognition failure.
 
 The new provider-neutral `FinalizedUtterance` bypasses the offline hypothesis/
-silence accumulator. Its ordered final is published immediately, including while
-an older response plays. Automatic response admission queues at most 32, starts
-only while Listening, and emits one `ResponseAuthorized` segment-to-turn link
-when it starts. It never republishes the final or overwrites an active turn.
+silence accumulator. Its ordered final is published immediately, including
+while an older response plays. Automatic response admission queues at most 32,
+starts only while Listening and nobody is speaking, and emits one
+`ResponseAuthorized` segment-to-turn link when it starts. While a typed turn
+holds the shared conversation context, the response waits for it to end. An
+interruption keeps the queued responses; they start once the person has
+finished speaking. It never republishes the final or overwrites an active turn.
 ExternalGate retains 32 pending segments and rejects authorization while another
 response is active, leaving the segment pending. Overflow/start failure/shutdown
 with unadmitted work is explicit. Legacy offline hypotheses are unchanged.

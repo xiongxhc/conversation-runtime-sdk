@@ -95,7 +95,8 @@ closing, never by a provider failure.
 Refusals carry their own codes and issue nothing: `recording_not_found` (no file under that
 handle), `recording_unreadable` (not a regular file, a chunk fails to authenticate, or bytes
 follow the closing chunk), `recording_not_closed` (no closing chunk: still being written, or
-its writer died before closing it), `recording_incomplete` (the recorder's sink failed),
+its writer died before closing it, or a chunk write failed, after which nothing more is
+written), `recording_incomplete` (the recorder failed with every chunk whole),
 `recording_identity_mismatch` (another session, or a file that does not answer to the handle)
 and `recording_in_use`. Repeating an adoption for an unchanged file returns the same summary
 and capability; there is no "already adopted" state to lose or to refuse a retry with.

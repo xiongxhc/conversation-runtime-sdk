@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::future::{pending, Future};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,6 +39,8 @@ const MAX_PENDING_RELIABLE_EVENTS: usize = SESSION_EVENT_BUFFER_SIZE;
 const MAX_PENDING_PARTIAL_SEGMENTS: usize = SESSION_EVENT_BUFFER_SIZE;
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 const LATE_RECOGNITION_SETTLE_MS: u64 = 120;
+/// How often a voice turn held back by a typed turn looks for the shared context to be free.
+const TYPED_TURN_POLL: Duration = Duration::from_millis(50);
 const MAX_PENDING_SEGMENTS: usize = 32;
 /// Recorder notices are few and bounded (each limit warns and stops at most a handful of times,
 /// health reports only on change or doubling), so this never fills in practice; if it did, the
@@ -50,6 +53,8 @@ const CAPTURE_HEALTH_TICK: Duration = Duration::from_secs(1);
 /// playback events; beyond it the oldest are dropped and the loop is told once.
 const MAX_UNFORWARDED_INPUT_EVENTS: usize = 256;
 const DROPPED_INPUT_MESSAGE: &str = "voice input events were dropped while the session was busy";
+
+static NEXT_RUN_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
 pub struct VoiceSessionAdapters {
@@ -568,6 +573,9 @@ enum PlaybackLifecycle {
 
 struct VoiceLoop {
     session_id: SessionId,
+    /// Tells this voice session from earlier ones, which may share its session identifier,
+    /// segment numbers and conversation context.
+    run_id: u64,
     final_silence_ms: u64,
     final_silence: Duration,
     input: mpsc::Receiver<Result<VoiceInputEvent, AdapterError>>,
@@ -589,6 +597,9 @@ struct VoiceLoop {
     reliable_events: VecDeque<VoiceSessionEvent>,
     partials: BTreeMap<u64, String>,
     playback: Option<PlaybackLifecycle>,
+    /// The last ended turn whose accepted audio may still be playing. Rendered receipts are per
+    /// frame, so only a flush or a newer turn's audio settles it.
+    unplayed_tail: Option<GenerationId>,
     capture_recorder: Option<CaptureRecorder>,
     response_mode: VoiceResponseMode,
     first_audio_received: bool,
@@ -601,6 +612,9 @@ struct VoiceLoop {
     speaker_identity: Option<SessionSpeakerIdentity>,
     /// The companion was interrupted, so the next turn's speech began during a response.
     barge_in_pending: bool,
+    /// Speech has started and not ended. Queued replies wait for it to be over; whatever can
+    /// lose the end event also clears this, so a lost event never holds them for good.
+    user_speaking: bool,
 }
 
 struct VoiceLoopDependencies {
@@ -649,6 +663,7 @@ impl VoiceLoop {
         };
         Self {
             session_id: policy.session_id(),
+            run_id: NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed),
             final_silence_ms,
             final_silence: Duration::from_millis(final_silence_ms),
             input,
@@ -671,6 +686,7 @@ impl VoiceLoop {
             reliable_events: VecDeque::new(),
             partials: BTreeMap::new(),
             playback: None,
+            unplayed_tail: None,
             capture_recorder,
             response_mode,
             first_audio_received: false,
@@ -682,6 +698,7 @@ impl VoiceLoop {
             transcript_cleanup: Arc::default(),
             speaker_identity,
             barge_in_pending: false,
+            user_speaking: false,
         }
     }
 
@@ -758,6 +775,7 @@ impl VoiceLoop {
         match exit {
             LoopExit::Shutdown(completion) => {
                 let _ = completion.send(());
+                self.deliver_waiting_events().await;
                 match cleanup_error.or(deferred_failure) {
                     Some(error) => session_failure(self.session_id, error),
                     None => VoiceSessionEvent::SessionEnded {
@@ -772,9 +790,24 @@ impl VoiceLoop {
                 },
             },
             LoopExit::Fatal(error) => {
+                self.deliver_waiting_events().await;
                 session_failure(self.session_id, cleanup_error.unwrap_or(error))
             }
         }
+    }
+
+    /// Hands a client that fell behind the reliable events still queued for it, among them the
+    /// end of a turn that the session's own end cut short.
+    async fn deliver_waiting_events(&mut self) {
+        let waiting = std::mem::take(&mut self.reliable_events);
+        let _ = cleanup_with_timeout("voice event delivery", async {
+            for event in waiting {
+                if self.events.send(event).await.is_err() {
+                    return;
+                }
+            }
+        })
+        .await;
     }
 
     async fn run_until_exit(&mut self) -> LoopExit {
@@ -797,9 +830,10 @@ impl VoiceLoop {
                     if self.completion.is_some() => LoopSignal::Completion(completion),
                 notice = wait_for_recorder_notice(&mut self.capture_recorder),
                     if poll_producers => LoopSignal::Recorder(notice),
-                _ = std::future::ready(()),
+                _ = wait_for_free_context(&self.context),
                     if poll_producers && self.state == VoiceLoopState::Listening
-                        && self.turn_events.is_none() && !self.automatic_responses.is_empty()
+                        && self.turn_events.is_none() && !self.user_speaking
+                        && !self.automatic_responses.is_empty()
                     => LoopSignal::AutomaticResponse,
                 input = self.input.recv(),
                     if poll_producers => LoopSignal::Input(input),
@@ -919,7 +953,7 @@ impl VoiceLoop {
         let (text, final_segments) = (text.clone(), *final_segments);
         self.context
             .seed_completed_history(
-                &format!("voice-authorize-{}-{segment_id}", self.session_id.get()),
+                &format!("voice-authorize-{}-{segment_id}", self.run_id),
                 &context_exchanges,
             )
             .await?;
@@ -1092,6 +1126,7 @@ impl VoiceLoop {
                     CaptureOperationKind::Pause => CaptureState::Paused,
                     CaptureOperationKind::Resume => CaptureState::Active,
                 };
+                self.user_speaking &= operation.kind != CaptureOperationKind::Pause;
                 self.sync_recorder_capture_activity();
                 let event = match operation.kind {
                     CaptureOperationKind::Pause => VoiceSessionEvent::CapturePaused {
@@ -1231,6 +1266,7 @@ impl VoiceLoop {
                 self.deadline.disarm();
                 self.finalization_due = false;
                 self.active_segment_id = None;
+                self.user_speaking = false;
                 self.finalizer.observe_discontinuity();
                 None
             }
@@ -1256,6 +1292,7 @@ impl VoiceLoop {
                 self.finalizer = TurnFinalizer::new(self.final_silence_ms)
                     .expect("session final silence remains valid");
                 self.active_segment_id = None;
+                self.user_speaking = false;
                 if !self
                     .publish_reliable(VoiceSessionEvent::SessionFailed {
                         session_id: self.session_id,
@@ -1428,6 +1465,10 @@ impl VoiceLoop {
             _ => activity,
         };
         self.finalizer.observe_activity(finalizer_activity);
+        self.user_speaking = matches!(
+            activity,
+            VoiceActivity::SpeechStarted { .. } | VoiceActivity::SpeechContinued { .. }
+        );
         if !self.publish_best_effort(VoiceSessionEvent::VoiceActivity {
             session_id: self.session_id,
             activity,
@@ -1439,6 +1480,7 @@ impl VoiceLoop {
             VoiceActivity::SpeechStarted { .. } | VoiceActivity::SpeechContinued { .. } => {
                 self.deadline.disarm();
                 self.finalization_due = false;
+                self.flush_unplayed_tail().await;
                 if let VoiceLoopState::Responding {
                     turn_id,
                     generation_id,
@@ -1478,6 +1520,10 @@ impl VoiceLoop {
 
     async fn start_ready_turn(&mut self) -> Result<(), RuntimeError> {
         self.finalization_due = false;
+        if self.response_mode == VoiceResponseMode::Automatic && self.typed_turn_active().await {
+            self.deadline.arm_after(TYPED_TURN_POLL);
+            return Ok(());
+        }
         let Some(finalized) = self.finalizer.finalize_ready(self.clock.now_ms()) else {
             return Ok(());
         };
@@ -1495,7 +1541,7 @@ impl VoiceLoop {
             return Ok(());
         }
         let voice = self.voice_request(segment_id, &text, final_segments);
-        let started = self
+        let started = match self
             .turn_runtime
             .start_turn_with_voice(
                 ConversationTurnSource::Voice {
@@ -1504,7 +1550,18 @@ impl VoiceLoop {
                 text.clone(),
                 voice,
             )
-            .await?;
+            .await
+        {
+            Ok(started) => started,
+            // A typed turn took the context after the check above.
+            Err(_) if self.typed_turn_active().await => {
+                self.finalizer.reopen();
+                self.active_segment_id = Some(segment_id);
+                self.deadline.arm_after(TYPED_TURN_POLL);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
         let identity = started.identity();
         let turn_id = identity.turn_id();
         let generation_id = identity.generation_id();
@@ -1545,6 +1602,12 @@ impl VoiceLoop {
             pending_rendered: None,
         });
         Ok(())
+    }
+
+    /// Typed turns share the conversation context and may run while capture is paused. Speech
+    /// that ends meanwhile waits for the context instead of failing the session.
+    async fn typed_turn_active(&self) -> bool {
+        self.turn_events.is_none() && self.context.active_turn().await.is_some()
     }
 
     async fn admit_finalized_utterance(
@@ -1604,15 +1667,23 @@ impl VoiceLoop {
     }
 
     async fn start_queued_automatic_response(&mut self) -> Result<(), RuntimeError> {
-        if self.state != VoiceLoopState::Listening || self.turn_events.is_some() {
+        if self.state != VoiceLoopState::Listening
+            || self.turn_events.is_some()
+            || self.user_speaking
+            || self.typed_turn_active().await
+        {
             return Ok(());
         }
         if let Some((segment_id, text)) = self.automatic_responses.pop_front() {
             // Queued automatic responses come from finalized utterances: one segment each.
             if let Err(error) = self
-                .start_segment_response(segment_id, text, 1, false)
+                .start_segment_response(segment_id, text.clone(), 1, false)
                 .await
             {
+                if self.typed_turn_active().await {
+                    self.automatic_responses.push_front((segment_id, text));
+                    return Ok(());
+                }
                 self.publish_reliable(VoiceSessionEvent::ResponseSkipped {
                     session_id: self.session_id,
                     segment_id,
@@ -1720,7 +1791,12 @@ impl VoiceLoop {
             self.turn_events.take();
             self.partials.clear();
             self.state = VoiceLoopState::Listening;
-            self.playback = None;
+            if matches!(
+                self.playback.take(),
+                Some(PlaybackLifecycle::Accepted { .. } | PlaybackLifecycle::Rendered { .. })
+            ) {
+                self.unplayed_tail = Some(generation_id);
+            }
             if let Some(error) = failure {
                 if !self
                     .publish_reliable(VoiceSessionEvent::SessionFailed {
@@ -1753,6 +1829,9 @@ impl VoiceLoop {
                 generation_id,
             })
         {
+            if self.unplayed_tail == Some(generation_id) {
+                self.flush_unplayed_tail().await;
+            }
             return None;
         }
         self.barge_in_pending = true;
@@ -1768,6 +1847,19 @@ impl VoiceLoop {
         }
 
         self.interrupt_or_stop_speaking().await
+    }
+
+    /// Silences what is left of a turn the client already saw end, so no event names it. A
+    /// failed flush is not reported either: no response is lost, and it is the usual answer when
+    /// the transport is gone or has nothing left to play.
+    async fn flush_unplayed_tail(&mut self) {
+        if let Some(generation_id) = self.unplayed_tail.take() {
+            let _ = cleanup_with_timeout(
+                "playback tail flush",
+                self.turn_runtime.flush(self.session_id, generation_id),
+            )
+            .await;
+        }
     }
 
     /// Interrupts the response being spoken. A failed interruption — typically a playback
@@ -1814,7 +1906,8 @@ impl VoiceLoop {
 
         let interrupt_result = cleanup_with_timeout(
             "streaming turn interruption",
-            self.turn_runtime.interrupt(turn_id, generation_id),
+            self.turn_runtime
+                .stop_speaking(self.session_id, turn_id, generation_id),
         )
         .await;
         let flush_error = match interrupt_result {
@@ -1896,9 +1989,11 @@ impl VoiceLoop {
                 ));
             };
             let terminal = event.is_terminal();
-            let matching_cancellation = matches!(
+            // The turn may have completed just before the interruption reached it.
+            let matching_end = matches!(
                 event,
-                RuntimeEvent::TurnCancelled { turn_id } if turn_id == expected_turn_id
+                RuntimeEvent::TurnCancelled { turn_id } | RuntimeEvent::TurnCompleted { turn_id }
+                    if turn_id == expected_turn_id
             );
             if terminal {
                 self.partials.clear();
@@ -1918,7 +2013,7 @@ impl VoiceLoop {
             delivery_open &= published;
             if terminal {
                 self.turn_events.take();
-                if !matching_cancellation {
+                if !matching_end {
                     return Err(runtime_error(format!(
                         "interrupted turn {expected_turn_id} ended without its matching cancellation"
                     )));
@@ -2030,6 +2125,9 @@ impl VoiceLoop {
     /// stale and discarded.
     async fn handle_flushed_playback(&mut self, receipt: PlaybackReceipt) -> Option<LoopExit> {
         let generation_id = receipt.generation_id();
+        if self.unplayed_tail == Some(generation_id) {
+            self.unplayed_tail = None;
+        }
         match self.playback {
             Some(
                 PlaybackLifecycle::AwaitingAcceptance {
@@ -2088,6 +2186,7 @@ impl VoiceLoop {
             {
                 return false;
             }
+            self.unplayed_tail = None;
             self.playback = Some(PlaybackLifecycle::Accepted { generation_id });
             if pending_rendered.is_some() {
                 if !self
@@ -2146,6 +2245,10 @@ impl VoiceLoop {
     }
 
     async fn publish_reliable(&mut self, event: VoiceSessionEvent) -> bool {
+        if let VoiceSessionEvent::TranscriptFinal { segment_id, .. } = &event {
+            // A partial still held back is older wording than this final.
+            self.partials.retain(|held, _| held > segment_id);
+        }
         if !self.reliable_events.is_empty() {
             if self.reliable_events.len() >= MAX_PENDING_RELIABLE_EVENTS {
                 let oldest = self
@@ -2297,6 +2400,12 @@ async fn wait_for_capture_operation(
     match operation.as_mut() {
         Some(operation) => (&mut operation.task).await,
         None => pending().await,
+    }
+}
+
+async fn wait_for_free_context(context: &ConversationContext) {
+    while context.active_turn().await.is_some() {
+        tokio::time::sleep(TYPED_TURN_POLL).await;
     }
 }
 
@@ -2787,14 +2896,14 @@ mod tests {
     use conversation_model_adapters::{
         AdapterError, AdapterFuture, AudioFrame, CaptureEvent, ContinuousAudioOutput,
         GenerationLanguageRequest, GenerationTextDelta, MockContinuousAudioOutput,
-        MockStreamingSpeechSynthesizer, MockVoiceCaptureControl, PcmFormat, PcmSampleFormat,
-        PlaybackReceipt, RecognitionHypothesis,
+        MockGenerationLanguageModel, MockStreamingSpeechSynthesizer, MockVoiceCaptureControl,
+        PcmFormat, PcmSampleFormat, PlaybackReceipt, RecognitionHypothesis,
     };
     use conversation_protocol::{
         ComponentDescriptor, ComponentKind, ConversationMode, ExecutionLocation, PersonaProfile,
         PrivacyMode, ResponseControls, RuntimeStage, UtteranceId,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
     use tokio::sync::Notify;
 
     use super::*;
@@ -3356,13 +3465,15 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn finalized_response_shutdown_and_start_failure_are_explicit() {
-        for blocked_start in [false, true] {
+        for failed_start in [false, true] {
             let session_id = SessionId::new(1);
             let context = ConversationContext::new(ConversationQualityController::new(
                 PersonaProfile::default(),
                 ResponseControls::default(),
                 ConversationMode::DirectAnswer,
-            ));
+            ))
+            // No turn identity is left to start with.
+            .with_test_sequence_for_test(if failed_start { u64::MAX } else { 0 });
             let policy = VoiceSessionPolicy::new(
                 session_id,
                 PrivacyMode::Cloud,
@@ -3404,43 +3515,27 @@ mod tests {
                     speaker_identity: None,
                 },
             );
-            let occupied = if blocked_start {
-                Some(
-                    context
-                        .begin_turn(ConversationTurnSource::Text, "occupied")
-                        .await
-                        .unwrap(),
-                )
-            } else {
-                None
-            };
             let first = loop_
                 .admit_finalized_utterance(FinalizedUtterance::new(1, "first").unwrap())
                 .await;
-            if !blocked_start {
+            if !failed_start {
                 loop_
                     .admit_finalized_utterance(FinalizedUtterance::new(2, "second").unwrap())
-                    .await
-                    .unwrap();
-            }
-            if let Some(occupied) = occupied {
-                context
-                    .discard_turn(occupied.identity(), false)
                     .await
                     .unwrap();
             }
             drop(commands);
             let terminal = loop_.run().await;
             let observed: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
-            assert_eq!(first.is_err(), blocked_start);
+            assert_eq!(first.is_err(), failed_start);
             assert_eq!(
                 observed
                     .iter()
                     .filter(|event| matches!(event, VoiceSessionEvent::TranscriptFinal { .. }))
                     .count(),
-                if blocked_start { 1 } else { 2 }
+                if failed_start { 1 } else { 2 }
             );
-            if blocked_start {
+            if failed_start {
                 assert!(observed.iter().any(|event|matches!(event,VoiceSessionEvent::ResponseSkipped {segment_id:1,reason,..} if reason=="automatic_response_start_failed")),"published wording must get an explicit failed response disposition");
             } else {
                 assert!(
@@ -4068,6 +4163,13 @@ mod tests {
     async fn responding_loop_with_playback(
         output: Arc<dyn ContinuousAudioOutput>,
     ) -> (VoiceLoop, mpsc::Receiver<VoiceSessionEvent>, TurnId) {
+        responding_loop(Arc::new(BlockingLanguage::default()), output).await
+    }
+
+    async fn responding_loop(
+        language: Arc<dyn GenerationLanguageModel>,
+        output: Arc<dyn ContinuousAudioOutput>,
+    ) -> (VoiceLoop, mpsc::Receiver<VoiceSessionEvent>, TurnId) {
         let session_id = SessionId::new(1);
         let policy = VoiceSessionPolicy::new(
             session_id,
@@ -4088,7 +4190,7 @@ mod tests {
         ));
         let turn_runtime = StreamingTurnRuntime::new(
             context.clone(),
-            Arc::new(BlockingLanguage::default()),
+            language,
             Arc::new(MockStreamingSpeechSynthesizer::new([])),
             output,
         );
@@ -4219,6 +4321,120 @@ mod tests {
             "the voice session and its recording continue"
         );
         assert_speaking_degraded(&loop_, &mut events, turn_id);
+    }
+
+    #[tokio::test]
+    async fn a_barge_in_before_a_finished_turn_is_reported_still_flushes_it() {
+        let output = Arc::new(MockContinuousAudioOutput::new());
+        let (mut loop_, mut events, turn_id) = responding_loop(
+            Arc::new(MockGenerationLanguageModel::new(["***"])),
+            output.clone(),
+        )
+        .await;
+        while loop_.context.active_turn().await.is_some() {
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+
+        let exit = loop_
+            .handle_input(Some(Ok(VoiceInputEvent::Activity(
+                VoiceActivity::SpeechStarted { at_ms: 0 },
+            ))))
+            .await;
+
+        assert!(exit.is_none());
+        assert_eq!(
+            output.flushed_generations(),
+            [(SessionId::new(1), GenerationId::new(turn_id.get()))]
+        );
+        assert_eq!(loop_.state, VoiceLoopState::Listening);
+        let mut published = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            published.push(event);
+        }
+        assert!(
+            !published
+                .iter()
+                .any(|event| matches!(event, VoiceSessionEvent::SessionFailed { .. })),
+            "a turn that finished first is not a failure: {published:?}"
+        );
+        assert!(published.iter().any(|event| matches!(
+            event,
+            VoiceSessionEvent::Turn { event: RuntimeEvent::TurnCompleted { turn_id: ended }, .. }
+                if *ended == turn_id
+        )));
+    }
+
+    fn fill_events_leaving(loop_: &VoiceLoop, free: usize) {
+        while loop_.events.capacity() > free {
+            loop_
+                .events
+                .try_send(VoiceSessionEvent::VoiceActivity {
+                    session_id: loop_.session_id,
+                    activity: VoiceActivity::SpeechContinued { at_ms: 0 },
+                })
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_back_partial_never_follows_its_final() {
+        let (mut loop_, mut events, _) =
+            responding_loop_with_playback(Arc::new(MockContinuousAudioOutput::new())).await;
+        fill_events_leaving(&loop_, RELIABLE_EVENT_RESERVE);
+        assert!(loop_.publish_partial(1, "book the".to_owned()));
+        assert!(loop_.publish_partial(2, "for".to_owned()));
+        loop_
+            .admit_finalized_utterance(FinalizedUtterance::new(1, "book the table").unwrap())
+            .await
+            .unwrap();
+
+        let mut wording = Vec::new();
+        loop {
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    VoiceSessionEvent::TranscriptPartial { segment_id, .. } => {
+                        wording.push((segment_id, "partial"));
+                    }
+                    VoiceSessionEvent::TranscriptFinal { segment_id, .. } => {
+                        wording.push((segment_id, "final"));
+                    }
+                    _ => {}
+                }
+            }
+            if loop_.reliable_events.is_empty() && loop_.partials.is_empty() {
+                break;
+            }
+            assert!(loop_.flush_pending_events());
+        }
+
+        assert_eq!(wording, [(9, "final"), (1, "final"), (2, "partial")]);
+        loop_.cleanup_active_turn().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn events_waiting_behind_a_slow_client_are_delivered_before_the_session_ends() {
+        let (loop_, mut events, turn_id) =
+            responding_loop_with_playback(Arc::new(MockContinuousAudioOutput::new())).await;
+        fill_events_leaving(&loop_, 0);
+
+        let running = tokio::spawn(loop_.run());
+        for _ in 0..256 {
+            tokio::task::yield_now().await;
+        }
+        let mut terminals = Vec::new();
+        while let Some(event) = events.recv().await {
+            if let VoiceSessionEvent::Turn { event, .. } = event {
+                if event.is_terminal() {
+                    terminals.push(event);
+                }
+            }
+        }
+
+        assert_eq!(terminals, [RuntimeEvent::TurnCancelled { turn_id }]);
+        assert!(running.await.unwrap().is_session_terminal());
     }
 
     #[tokio::test]

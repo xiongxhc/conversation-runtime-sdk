@@ -970,6 +970,14 @@ impl GenerationLanguageModel for CancellableLanguage {
     ) -> mpsc::Receiver<Result<GenerationTextDelta, AdapterError>> {
         let (sender, receiver) = mpsc::channel(1);
         if !self.active_generations.contains(&request.generation_id()) {
+            // A reply with nothing to speak completes at once.
+            sender
+                .try_send(Ok(GenerationTextDelta::new(
+                    request.turn_id(),
+                    request.generation_id(),
+                    "***",
+                )))
+                .expect("inactive generation receiver remains open");
             return receiver;
         }
 

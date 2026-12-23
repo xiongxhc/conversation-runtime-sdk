@@ -13,7 +13,8 @@ use conversation_model_adapters::{
 };
 use conversation_protocol::{
     GenerationId, PersonId, PlaybackState, RuntimeError, RuntimeErrorKind, RuntimeEvent,
-    RuntimeStage, RuntimeTimingMilestone, SpeakerTag, TurnId, UtteranceId,
+    RuntimeStage, RuntimeTimingMilestone, SessionId, SpeakerTag, TurnId, UtteranceId,
+    MAX_CONVERSATION_MESSAGE_BYTES,
 };
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio::task::{AbortHandle, JoinError, JoinHandle};
@@ -29,7 +30,8 @@ use crate::{
 
 const EVENT_BUFFER_SIZE: usize = 32;
 const UTTERANCE_QUEUE_CAPACITY: usize = 2;
-const DEFAULT_MAX_RESPONSE_BYTES: usize = 64 * 1024;
+/// A longer reply could be spoken but neither remembered nor reported as completed text.
+const MAX_RESPONSE_BYTES: usize = MAX_CONVERSATION_MESSAGE_BYTES;
 
 pub struct StreamingTurnEventStream {
     events: mpsc::Receiver<RuntimeEvent>,
@@ -190,7 +192,7 @@ struct ActiveGeneration {
     identity: ConversationTurnIdentity,
     turn_id: TurnId,
     generation_id: GenerationId,
-    session_id: Option<conversation_protocol::SessionId>,
+    session_id: Option<SessionId>,
     external_interruption: CancellationToken,
     work_cancellation: CancellationToken,
 }
@@ -333,21 +335,17 @@ impl StreamingTurnRuntime {
             let context_result = match &terminal_event {
                 RuntimeEvent::TurnCompleted { .. } => {
                     let speaker = speaker.lock().expect("speaker tag lock poisoned").take();
-                    if generated_text.trim().is_empty() {
-                        context.discard_turn(identity, false).await
-                    } else {
-                        let labelled = match speaker {
-                            Some(speaker) => context.label_turn(identity, speaker).await,
-                            None => Ok(()),
-                        };
-                        match labelled {
-                            Ok(()) => {
-                                context
-                                    .complete_turn(identity, generated_text.clone())
-                                    .await
-                            }
-                            Err(error) => Err(error),
+                    let labelled = match speaker {
+                        Some(speaker) => context.label_turn(identity, speaker).await,
+                        None => Ok(()),
+                    };
+                    match labelled {
+                        Ok(()) => {
+                            context
+                                .complete_turn(identity, generated_text.clone())
+                                .await
                         }
+                        Err(error) => Err(error),
                     }
                 }
                 RuntimeEvent::TurnCancelled { .. } => context.discard_turn(identity, true).await,
@@ -420,14 +418,42 @@ impl StreamingTurnRuntime {
         active.external_interruption.cancel();
         active.work_cancellation.cancel();
         if let Some(session_id) = active.session_id {
-            self.audio_output
-                .flush(session_id, generation_id)
-                .await
-                .map_err(|error| {
-                    adapter_runtime_error(RuntimeStage::ContinuousAudioOutput, error)
-                })?;
+            self.flush(session_id, generation_id).await?;
         }
         Ok(())
+    }
+
+    /// Stops a voice turn's audio whether or not the turn is still running: its task ends once
+    /// the last frame is accepted, which is before that frame has been played.
+    pub(crate) async fn stop_speaking(
+        &self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        generation_id: GenerationId,
+    ) -> Result<(), RuntimeError> {
+        if let Some(active) = self
+            .active
+            .lock()
+            .await
+            .as_ref()
+            .filter(|active| active.turn_id == turn_id && active.generation_id == generation_id)
+        {
+            active.external_interruption.cancel();
+            active.work_cancellation.cancel();
+        }
+        self.flush(session_id, generation_id).await
+    }
+
+    pub(crate) async fn flush(
+        &self,
+        session_id: SessionId,
+        generation_id: GenerationId,
+    ) -> Result<(), RuntimeError> {
+        self.audio_output
+            .flush(session_id, generation_id)
+            .await
+            .map(|_| ())
+            .map_err(|error| adapter_runtime_error(RuntimeStage::ContinuousAudioOutput, error))
     }
 
     pub(crate) async fn abort_turn(
@@ -809,13 +835,13 @@ async fn run_streaming_turn(
                 if delta
                     .delta()
                     .len()
-                    .gt(&DEFAULT_MAX_RESPONSE_BYTES.saturating_sub(response_bytes))
+                    .gt(&MAX_RESPONSE_BYTES.saturating_sub(response_bytes))
                 {
                     let terminal = adapter_failure(
                         turn_id,
                         RuntimeStage::LanguageModel,
                         AdapterError::new(format!(
-                            "generation language response exceeds the maximum size of {DEFAULT_MAX_RESPONSE_BYTES} bytes"
+                            "generation language response exceeds the maximum size of {MAX_RESPONSE_BYTES} bytes"
                         )),
                     );
                     stop_streaming_pipeline(
@@ -916,6 +942,27 @@ async fn run_streaming_turn(
             }
             None => break,
         }
+    }
+
+    if generated_text
+        .lock()
+        .expect("generated text lock poisoned")
+        .trim()
+        .is_empty()
+    {
+        stop_streaming_pipeline(
+            &mut utterance_sender,
+            &language_cancellation,
+            &work_cancellation,
+            &mut deltas,
+            &mut speech_worker,
+        )
+        .await;
+        return adapter_failure(
+            turn_id,
+            RuntimeStage::LanguageModel,
+            AdapterError::new("generation language response is empty"),
+        );
     }
 
     if let Some(utterance) = assembler.finish() {

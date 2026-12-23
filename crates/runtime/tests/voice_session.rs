@@ -12,23 +12,24 @@ use conversation_memory::{
 use conversation_model_adapters::{
     AdapterError, AdapterFuture, AudioDeviceStatus, AudioFrame, CaptureClockPair, CaptureEpoch,
     CaptureEvent, CaptureFinish, CaptureFinishBoundary, CaptureMetadata, ContinuousAudioOutput,
-    GenerationLanguageModel, GenerationLanguageRequest, GenerationTextDelta,
+    FinalizedUtterance, GenerationLanguageModel, GenerationLanguageRequest, GenerationTextDelta,
     MockContinuousAudioOutput, MockGenerationLanguageModel, MockStreamingSpeechSynthesizer,
-    MockVoiceCaptureControl, PcmFormat, PcmSampleFormat, PlaybackReceipt, StreamingSpeechRequest,
-    StreamingSpeechSynthesizer, VoiceCaptureControl, VoiceInput, VoiceInputEvent, VoiceIoFactory,
-    VoiceIoSession,
+    MockVoiceCaptureControl, PcmFormat, PcmSampleFormat, PlaybackReceipt, RecognitionEvent,
+    StreamingSpeechRequest, StreamingSpeechSynthesizer, VoiceCaptureControl, VoiceInput,
+    VoiceInputEvent, VoiceIoFactory, VoiceIoSession,
 };
 use conversation_protocol::{
-    ComponentDescriptor, ComponentKind, ExecutionLocation, GenerationId, MemoryConfidence,
-    MemoryDraft, MemoryKind, MemoryProvenance, MemoryProvenanceKind, MemoryRetention,
-    PersonaProfile, PlaybackState, PrivacyMode, RecoveryDisposition, ResponseControls,
-    RuntimeEvent, RuntimeStage, SessionId, TurnId, UnixTimestampMillis, UtteranceId, VoiceActivity,
-    VoiceSessionEvent, VoiceSessionPolicy, VoiceTimingMilestone,
+    ClientVoiceSessionEvent, ComponentDescriptor, ComponentKind, ConversationContextExchange,
+    ExecutionLocation, GenerationId, MemoryConfidence, MemoryDraft, MemoryKind, MemoryProvenance,
+    MemoryProvenanceKind, MemoryRetention, PersonaProfile, PlaybackState, PrivacyMode,
+    RecoveryDisposition, ResponseControls, RuntimeEvent, RuntimeStage, SessionId, TurnId,
+    UnixTimestampMillis, UtteranceId, VoiceActivity, VoiceResponseMode, VoiceSessionEvent,
+    VoiceSessionPolicy, VoiceTimingMilestone,
 };
 use conversation_runtime::{
-    ConversationContext, ConversationQualityController, RecordingSettings, SessionRecorder,
-    TextTurnEventStream, TextTurnRuntime, TranscriptCleanupRemovals, TranscriptCleanupStats,
-    VoiceSessionAdapters, VoiceSessionEventStream, VoiceSessionRuntime,
+    ConversationContext, ConversationQualityController, ConversationTurnSource, RecordingSettings,
+    SessionRecorder, TextTurnEventStream, TextTurnRuntime, TranscriptCleanupRemovals,
+    TranscriptCleanupStats, VoiceSessionAdapters, VoiceSessionEventStream, VoiceSessionRuntime,
 };
 use tempfile::TempDir;
 use tokio::sync::{mpsc, Notify};
@@ -297,6 +298,247 @@ async fn finalizes_each_utterance_from_the_silence_timer_with_increasing_identit
         GenerationId::new(2)
     );
 
+    harness.shutdown(&mut events).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn speech_after_a_completed_turn_flushes_its_unplayed_tail_once() {
+    let output = Arc::new(MockContinuousAudioOutput::new());
+    let harness = VoiceSessionHarness::with_output(output.clone());
+    let mut events = harness.start().await;
+    assert_session_started(events.recv().await);
+    harness.engine_final(1, "short question").await;
+    harness.speech_ended(0).await;
+    tokio::time::advance(Duration::from_millis(600)).await;
+    drain_until_turn_terminal(&mut events).await;
+    assert!(output.flushed_generations().is_empty());
+
+    for at_ms in [700, 900] {
+        harness.speech_started(at_ms).await;
+        assert_voice_activity(events.recv().await, VoiceActivity::SpeechStarted { at_ms });
+        tokio::task::yield_now().await;
+        assert_eq!(
+            output.flushed_generations(),
+            [(SESSION_ID, GenerationId::new(1))]
+        );
+    }
+
+    harness.runtime.shutdown().await.unwrap();
+    let rest = drain_until_session_terminal(&mut events).await;
+    assert!(
+        !rest
+            .iter()
+            .any(|event| matches!(event, VoiceSessionEvent::BargeIn { .. })),
+        "a turn the client saw complete is not reported as interrupted"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_barge_in_after_completion_flushes_that_turn_only() {
+    let output = Arc::new(MockContinuousAudioOutput::new());
+    let harness = VoiceSessionHarness::with_output(output.clone());
+    let mut events = harness.start().await;
+    assert_session_started(events.recv().await);
+    harness.engine_final(1, "short question").await;
+    harness.speech_ended(0).await;
+    tokio::time::advance(Duration::from_millis(600)).await;
+    drain_until_turn_terminal(&mut events).await;
+
+    let barge_in = |id| {
+        harness
+            .runtime
+            .barge_in(TurnId::new(id), GenerationId::new(id))
+    };
+    barge_in(2).await.unwrap();
+    assert!(output.flushed_generations().is_empty());
+    barge_in(1).await.unwrap();
+    assert_eq!(
+        output.flushed_generations(),
+        [(SESSION_ID, GenerationId::new(1))]
+    );
+    harness.shutdown(&mut events).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn speech_that_ends_during_a_typed_turn_is_answered_after_it() {
+    for provider_finalized in [false, true] {
+        let context = conversation_context();
+        let harness = VoiceSessionHarness::with_context(
+            context.clone(),
+            Arc::new(MockGenerationLanguageModel::new(["Voice response."])),
+        );
+        let mut events = harness.start().await;
+        assert_session_started(events.recv().await);
+        if provider_finalized {
+            harness.runtime.pause_capture().await.unwrap();
+        }
+        let typed = context
+            .begin_turn(ConversationTurnSource::Text, "typed question")
+            .await
+            .unwrap()
+            .identity();
+        if provider_finalized {
+            harness
+                .send(VoiceInputEvent::Recognition(
+                    RecognitionEvent::FinalizedUtterance(
+                        FinalizedUtterance::new(1, "spoken question").unwrap(),
+                    ),
+                ))
+                .await;
+        } else {
+            harness.engine_final(1, "spoken question").await;
+            harness.speech_ended(0).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(harness.language.requests().is_empty());
+
+        context.complete_turn(typed, "typed answer").await.unwrap();
+        let observed = drain_until_turn_terminal(&mut events).await;
+
+        assert!(
+            !observed
+                .iter()
+                .any(|event| matches!(event, VoiceSessionEvent::SessionFailed { .. })),
+            "a typed turn in progress is not a voice failure: {observed:?}"
+        );
+        assert_eq!(harness.language.requests().len(), 1);
+        assert_eq!(
+            harness.language.requests()[0].transcript(),
+            "spoken question"
+        );
+        harness.shutdown(&mut events).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_later_session_authorizes_the_same_segment_number_with_its_own_context() {
+    let context = conversation_context();
+    for (turn, prior) in [(1, "first context"), (2, "second context")] {
+        let harness = VoiceSessionHarness::with_context_for_turn(
+            context.clone(),
+            Arc::new(MockGenerationLanguageModel::new(["Voice response."])),
+            TurnId::new(turn),
+        );
+        let mut events = harness
+            .runtime
+            .start_with_response_mode(policy(), VoiceResponseMode::ExternalGate)
+            .await
+            .unwrap();
+        assert_session_started(events.recv().await);
+        harness.engine_final(1, "spoken question").await;
+        harness.speech_ended(0).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+
+        harness
+            .runtime
+            .authorize_response(
+                SESSION_ID,
+                1,
+                vec![ConversationContextExchange::new(prior, "answer").unwrap()],
+            )
+            .await
+            .expect("each session authorizes its own first segment");
+        drain_until_turn_terminal(&mut events).await;
+        harness.shutdown(&mut events).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queued_reply_waits_until_the_person_has_finished_speaking() {
+    let started = VoiceActivity::SpeechStarted { at_ms: 0 };
+    let ended = VoiceInputEvent::Activity(VoiceActivity::SpeechEnded { at_ms: 0 });
+    let recognition_failure = || {
+        AdapterError::new("recognition stream failed").with_stage(RuntimeStage::SpeechRecognizer)
+    };
+    for speech_over in [
+        Some(Ok(ended)),
+        Some(Ok(VoiceInputEvent::Capture(CaptureEvent::Discontinuity {
+            at_ms: 0,
+        }))),
+        Some(Err(recognition_failure())),
+        // Pausing capture: no end of speech will follow.
+        None,
+    ] {
+        let (input, input_receiver) = mpsc::channel(32);
+        let language = Arc::new(MultiTurnLanguage::new([
+            LanguageOutcome::Hang,
+            LanguageOutcome::Text("Second reply."),
+        ]));
+        let runtime = VoiceSessionRuntime::new(
+            conversation_context(),
+            VoiceSessionAdapters::new(
+                Arc::new(TestVoiceIoFactory::new(
+                    input_receiver,
+                    Arc::new(MockContinuousAudioOutput::new()),
+                )),
+                language.clone(),
+                Arc::new(PerTurnSpeech),
+            ),
+        );
+        let mut events = runtime.start(policy()).await.unwrap();
+        assert_session_started(events.recv().await);
+        for (segment_id, text) in [(1, "first"), (2, "second")] {
+            input
+                .send(Ok(VoiceInputEvent::Recognition(
+                    RecognitionEvent::FinalizedUtterance(
+                        FinalizedUtterance::new(segment_id, text).unwrap(),
+                    ),
+                )))
+                .await
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        input
+            .send(Ok(VoiceInputEvent::Activity(started)))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            language.requests().len(),
+            1,
+            "the queued reply started over the person speaking"
+        );
+
+        match speech_over {
+            Some(event) => input.send(event).await.unwrap(),
+            None => runtime.pause_capture().await.unwrap(),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let requests = language.requests();
+        assert_eq!(requests.len(), 2, "the queued reply is kept");
+        assert_eq!(requests[1].transcript(), "second");
+        runtime.shutdown().await.unwrap();
+        drain_until_session_terminal(&mut events).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_reply_fails_its_turn_with_events_the_wire_accepts() {
+    let harness = VoiceSessionHarness::with_context_for_turn(
+        conversation_context(),
+        Arc::new(MockGenerationLanguageModel::new(Vec::<String>::new())),
+        TurnId::new(1),
+    );
+    let mut events = harness.start().await;
+    assert_session_started(events.recv().await);
+
+    harness.engine_final(1, "anyone there").await;
+    harness.speech_ended(0).await;
+    tokio::time::advance(Duration::from_millis(600)).await;
+    let observed = drain_until_turn_terminal(&mut events).await;
+
+    for event in &observed {
+        ClientVoiceSessionEvent::try_from(event.clone())
+            .unwrap_or_else(|error| panic!("the wire refused {event:?}: {error}"));
+    }
+    assert!(matches!(
+        observed.last(),
+        Some(VoiceSessionEvent::Turn {
+            event: RuntimeEvent::TurnFailed { error, .. },
+            ..
+        }) if error.stage() == RuntimeStage::LanguageModel
+    ));
     harness.shutdown(&mut events).await;
 }
 
@@ -571,6 +813,12 @@ async fn resumed_speech_disarms_the_short_late_recognition_debounce() {
     tokio::task::yield_now().await;
 
     assert!(harness.language.requests().is_empty());
+
+    harness.engine_final(2, ", now it is").await;
+    harness.speech_ended(1_719).await;
+    tokio::time::advance(Duration::from_millis(600)).await;
+    let observed = drain_until_turn_terminal(&mut events).await;
+    assert_final_and_completed(&observed, TurnId::new(1), "not final yet, now it is");
     harness.shutdown(&mut events).await;
 }
 
@@ -1672,11 +1920,14 @@ struct VoiceSessionHarness {
 
 impl VoiceSessionHarness {
     fn new() -> Self {
+        Self::with_output(Arc::new(MockContinuousAudioOutput::new()))
+    }
+
+    fn with_output(output: Arc<MockContinuousAudioOutput>) -> Self {
         let (input, input_receiver) = mpsc::channel(32);
-        let output = Arc::new(MockContinuousAudioOutput::new());
         let factory = Arc::new(TestVoiceIoFactory::new(input_receiver, output));
-        let language = Arc::new(MockGenerationLanguageModel::new(Vec::<String>::new()));
-        let speech = Arc::new(MockStreamingSpeechSynthesizer::new([]));
+        let language = Arc::new(MockGenerationLanguageModel::new(["Fixture response."]));
+        let speech = Arc::new(PerTurnSpeech);
         let runtime = VoiceSessionRuntime::new(
             conversation_context(),
             VoiceSessionAdapters::new(factory.clone(), language.clone(), speech),

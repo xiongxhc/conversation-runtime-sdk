@@ -522,6 +522,10 @@ pub struct SessionRecorder {
     /// Set once an incomplete recorder has written its failure record, which always precedes
     /// the closing chunk. The file itself then states that it can never authorize recovery.
     failure_recorded: bool,
+    /// Set while a chunk's counter is spent and its bytes are not wholly written. The chunk can
+    /// be neither retried, which would reuse its nonce, nor followed, which would leave every
+    /// later chunk at a position it does not authenticate at, so the file ends there.
+    chunk_lost: bool,
     summary: Option<RecordingSummary>,
     recording_failed: bool,
     /// Issuance must describe the exact successfully sealed transcript, not bytes replaced
@@ -661,6 +665,7 @@ impl SessionRecorder {
             media_ms: 0,
             ended: false,
             failure_recorded: false,
+            chunk_lost: false,
             summary: None,
             recording_failed: false,
             sealed_digest,
@@ -978,7 +983,7 @@ impl SessionRecorder {
         if let Some(summary) = self.summary.as_ref() {
             return Ok(summary.clone());
         }
-        if !self.ended {
+        if !self.ended && !self.chunk_lost {
             // A recorder that can never be issued a capability says so inside the file, before
             // the closing chunk, so a closed file cannot later be adopted as complete.
             if self.is_incomplete() && !self.failure_recorded {
@@ -1089,12 +1094,16 @@ impl SessionRecorder {
         if self.ended {
             return Err(invalid_state_error("recording is closed"));
         }
+        if self.chunk_lost {
+            return Err(adapter_error("recording chunk could not be written"));
+        }
         let previously_poisoned = self.capability_poisoned;
         self.capability_poisoned = true;
         let counter = self.counter;
         self.counter = counter
             .checked_add(1)
             .ok_or_else(|| adapter_error("recording exceeded its chunk limit"))?;
+        self.chunk_lost = true;
         self.key.seal(
             nonce(&self.header, counter),
             &aad(&self.header, counter),
@@ -1106,7 +1115,9 @@ impl SessionRecorder {
             .ok_or_else(|| adapter_error("recording chunk exceeded its size limit"))?;
         file.write_all(&length.to_be_bytes())
             .and_then(|()| file.write_all(&record))
-            .and_then(|()| file.flush())
+            .map_err(|_| adapter_error("recording chunk could not be written"))?;
+        self.chunk_lost = false;
+        file.flush()
             .map_err(|_| adapter_error("recording chunk could not be written"))?;
         self.sealed_digest.update(&length.to_be_bytes());
         self.sealed_digest.update(&record);

@@ -1886,3 +1886,66 @@ func aFinalThatRepeatsTheSegmentBeforeIsPublished() {
             == [RecognitionHypothesis(segmentID: 2, text: " hello there", engineFinal: true)]
     )
 }
+
+/// A turn whose final silence ran out while a restart was still running.
+private func refusedReset() -> (RecognitionSpeechGate, FinalSilenceWait) {
+    var gate = RecognitionSpeechGate(thresholdMilliseconds: 200)
+    var wait = FinalSilenceWait()
+    #expect(
+        finalSilenceTimerStarts([true, true, false, false], gate: &gate, wait: &wait)
+            == [false, false, true, false]
+    )
+    wait.resetRefused()
+    return (gate, wait)
+}
+
+@Test
+func aResetRefusedByARunningRestartIsTimedAgainWhenTheRestartFinishes() {
+    var (gate, wait) = refusedReset()
+
+    #expect(
+        finalSilenceTimerStarts([false, false], gate: &gate, wait: &wait)
+            == [false, false]
+    )
+    let timed1 = wait.restartFinished()
+    #expect(timed1)
+    // Once, and a stray speech window still only puts it off.
+    let timed2 = wait.restartFinished()
+    #expect(!timed2)
+    #expect(
+        finalSilenceTimerStarts([true, false], gate: &gate, wait: &wait)
+            == [false, true]
+    )
+}
+
+@Test
+func newSpeechAfterARefusedResetLeavesTheResetToItsOwnEnd() {
+    var (gate, wait) = refusedReset()
+
+    #expect(
+        finalSilenceTimerStarts([true, true], gate: &gate, wait: &wait)
+            == [false, false]
+    )
+    let timed3 = wait.restartFinished()
+    #expect(!timed3)
+    #expect(
+        finalSilenceTimerStarts([true, false], gate: &gate, wait: &wait)
+            == [false, true]
+    )
+}
+
+@Test
+func aRestartThatRefusedNoResetTimesNone() {
+    var gate = RecognitionSpeechGate(thresholdMilliseconds: 200)
+    var wait = FinalSilenceWait()
+    let timed4 = wait.restartFinished()
+    #expect(!timed4)
+    _ = finalSilenceTimerStarts([true, true, false], gate: &gate, wait: &wait)
+    let timed5 = wait.restartFinished()
+    #expect(!timed5)
+
+    var (_, dropped) = refusedReset()
+    dropped.discontinuity()
+    let timed6 = dropped.restartFinished()
+    #expect(!timed6)
+}

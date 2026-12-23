@@ -418,6 +418,10 @@ public actor SidecarSession {
         _ failure: SidecarServiceFailure,
         fallbackSessionID: UInt64
     ) async throws {
+        await awaitStablePhase()
+        guard !isRecognitionStopped else {
+            return
+        }
         guard failure.stage == .speechRecognizer,
               failure.code == .recognitionFailed,
               phase == .capturing,
@@ -427,21 +431,27 @@ public actor SidecarSession {
         }
         recognitionState = .stopped
         await recognitionService.stop()
+        // A flush that lands during the restart gives capture back when it
+        // settles; returning on it would leave recognition stopped.
+        await awaitStablePhase()
         guard phase == .capturing else {
             return
         }
         try await dropTurnForRecognitionRestart(sessionID: configuration.sessionID)
+        await awaitStablePhase()
         guard phase == .capturing else {
             return
         }
         recognitionState = .prepareAttempted
         try await recognitionService.prepare(configuration: configuration)
+        await awaitStablePhase()
         guard phase == .capturing else {
             return
         }
         recognitionState = .prepared
         recognitionState = .startAttempted
         try await recognitionService.start(configuration: configuration)
+        await awaitStablePhase()
         guard phase == .capturing else {
             await recognitionService.stop()
             return
@@ -1102,6 +1112,26 @@ public actor SidecarSession {
             return
         }
         try requireAvailableOperation()
+    }
+
+    /// Whether the session is stopping recognition, or has stopped it and not
+    /// started it again. A failure reported now is of the stopped recognizer,
+    /// so there is nothing to recover. A failing session is left out: its
+    /// failure must still reach the caller that exits the process.
+    private var isRecognitionStopped: Bool {
+        switch phase {
+        case .pausing, .paused, .terminating, .terminated:
+            return true
+        case .resuming:
+            switch recognitionState {
+            case .prepareAttempted, .prepared:
+                return true
+            default:
+                return false
+            }
+        default:
+            return false
+        }
     }
 
     private var isEnding: Bool {

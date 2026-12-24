@@ -333,7 +333,11 @@ impl<'a> OpenAiCompatibleSpeechRequest<'a> {
 /// A loopback endpoint is dialled directly: an environment proxy would carry local
 /// speech text off this machine.
 pub(crate) fn speech_client(endpoint: &reqwest::Url) -> reqwest::Client {
-    let builder = reqwest::Client::builder().redirect(Policy::none());
+    let builder = reqwest::Client::builder()
+        .redirect(Policy::none())
+        // Shorter than the idle close of common speech servers, so a sentence is rarely sent on a
+        // connection the server has already dropped.
+        .pool_idle_timeout(Duration::from_secs(3));
     let builder = if is_loopback(endpoint) {
         builder.no_proxy()
     } else {

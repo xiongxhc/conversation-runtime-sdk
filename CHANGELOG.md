@@ -29,6 +29,8 @@ only fixes defects.
   its reply has been spoken.
 - Desktop: a long conversation follows the newest reply, and `Delete` in Sessions is no longer cut off.
 - Desktop: pressing `Delete` the moment a memory opens no longer loses the confirmation.
+- Speech synthesis no longer reuses a connection that was idle for more than 3 seconds, so a reply
+  after a pause is not sent to a server that has already closed it.
 
 ## 0.2.0 — 2026-12-23
 

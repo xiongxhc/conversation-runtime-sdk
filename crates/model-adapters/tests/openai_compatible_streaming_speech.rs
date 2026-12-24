@@ -1,5 +1,5 @@
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
 };
 
@@ -753,6 +753,62 @@ async fn the_openai_dialect_sends_only_openai_speech_fields() {
             "response_format": "wav",
         })
     );
+}
+
+#[tokio::test]
+async fn a_connection_idle_for_longer_than_a_server_keeps_it_is_not_reused() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let connections = Arc::new(AtomicUsize::new(0));
+    let accepted = Arc::clone(&connections);
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            accepted.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                while read_kept_alive_request(&mut stream).await {
+                    let wav = pcm16_wav(8_000, 1, 160, 1);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\n\r\n",
+                        wav.len()
+                    );
+                    stream.write_all(head.as_bytes()).await.unwrap();
+                    stream.write_all(&wav).await.unwrap();
+                }
+            });
+        }
+    });
+    let synthesizer = configured_streaming_adapter(&endpoint, 0.32, 1024 * 1024);
+    let speak = || drain(synthesizer.stream(request(), CancellationToken::new()));
+
+    speak().await.unwrap();
+    speak().await.unwrap();
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+
+    tokio::time::sleep(Duration::from_millis(3_500)).await;
+    speak().await.unwrap();
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+/// Reads one whole request; false once the client has closed the connection.
+async fn read_kept_alive_request(stream: &mut TcpStream) -> bool {
+    let mut received = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !received.ends_with(b"\r\n\r\n") {
+        if !matches!(stream.read(&mut byte).await, Ok(1)) {
+            return false;
+        }
+        received.push(byte[0]);
+    }
+    let head = String::from_utf8(received).unwrap().to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    stream.read_exact(&mut vec![0; length]).await.is_ok()
 }
 
 #[test]

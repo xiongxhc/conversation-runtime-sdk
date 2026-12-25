@@ -2282,7 +2282,7 @@ describe("desktop app", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     await waitFor(() => expect(session.interrupt).toHaveBeenCalledOnce());
 
-    fireEvent.click(screen.getByRole("button", { name: "Disconnect local runtime" }));
+    await clickOnceEnabled("Disconnect local runtime");
     await waitFor(() => expect(session.close).toHaveBeenCalledOnce());
     expect(await screen.findByRole("button", { name: "Connect local runtime" })).toBeTruthy();
   });
@@ -2494,7 +2494,7 @@ describe("desktop app", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
     expect(await screen.findByRole("heading", { name: "Sessions" })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Disconnect local runtime" }));
+    await clickOnceEnabled("Disconnect local runtime");
 
     expect(await screen.findByRole("heading", { name: "A quiet place to think" })).toBeTruthy();
     expect((await screen.findByRole("alert")).textContent).toContain(
@@ -2540,7 +2540,7 @@ describe("desktop app", () => {
     connectWithAbsolutePaths();
     await screen.findByLabelText("Message");
     fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
-    fireEvent.click(screen.getByRole("button", { name: "Disconnect local runtime" }));
+    await clickOnceEnabled("Disconnect local runtime");
     await screen.findByRole("alert");
 
     fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
@@ -2750,6 +2750,12 @@ function connectWithAbsolutePaths() {
     target: { value: "/Users/tester/runtime.toml" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Connect local runtime" }));
+}
+
+/** Presses a button that is disabled for a moment, such as while saved sessions are recovered. */
+async function clickOnceEnabled(name: string) {
+  await waitFor(() => expect(screen.getByRole("button", { name })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name }));
 }
 
 function submitSetup(gatewayPath: string, configPath: string) {

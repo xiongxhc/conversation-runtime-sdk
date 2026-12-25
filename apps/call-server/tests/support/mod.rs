@@ -33,6 +33,7 @@ pub struct AgentRequest {
 
 #[derive(Default)]
 struct Script {
+    spoken: Mutex<Vec<String>>,
     words: Mutex<VecDeque<Option<String>>>,
     agent: Mutex<Vec<AgentRequest>>,
     aborts: Mutex<Vec<String>>,
@@ -76,6 +77,11 @@ impl Upstream {
         self.script.agent.lock().unwrap().clone()
     }
 
+    /// The text of each speech request so far.
+    pub fn spoken(&self) -> Vec<String> {
+        self.script.spoken.lock().unwrap().clone()
+    }
+
     pub fn aborts(&self) -> Vec<String> {
         self.script.aborts.lock().unwrap().clone()
     }
@@ -101,8 +107,10 @@ async fn transcribe(State(script): State<Arc<Script>>, _clip: Bytes) -> Response
 
 /// 200 ms of 24 kHz sound for any text. A text with "slowly" gets its headers at once and its sound
 /// 6 seconds later, as servers do that make a whole sentence before sending any of it.
-async fn speak(Json(request): Json<Value>) -> Response {
+async fn speak(State(script): State<Arc<Script>>, Json(request): Json<Value>) -> Response {
     assert_eq!(request["response_format"], "wav");
+    let input = request["input"].as_str().unwrap().to_owned();
+    script.spoken.lock().unwrap().push(input);
     let pcm = [0x10u8, 0x10].repeat(4_800);
     let mut wav = Vec::new();
     wav.extend_from_slice(b"RIFF");
@@ -164,6 +172,11 @@ async fn chat(
                 "event": "confirmation_required",
                 "proposal_id": "x".repeat(70_000),
             })));
+            events.push(event(json!({ "event": "message_end" })));
+        }
+        "answer in two sentences" => {
+            events.push(message("The first sentence is long enough. "));
+            events.push(message("The second one follows it."));
             events.push(event(json!({ "event": "message_end" })));
         }
         "cut the stream" => events.push(message("This is ")),

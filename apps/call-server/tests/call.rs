@@ -148,6 +148,21 @@ async fn a_failed_recognition_and_a_broken_agent_stream_cost_one_turn_each() {
 }
 
 #[tokio::test]
+async fn each_sentence_is_its_own_speech_request() {
+    let world = World::start().await;
+    let mut browser = world.call("ana").await;
+    let answer = browser.ask("answer in two sentences").await;
+    assert_eq!(answer.outcome, "completed");
+    assert_eq!(
+        world.upstream.spoken(),
+        [
+            "The first sentence is long enough.",
+            "The second one follows it."
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_sentence_that_takes_long_to_make_is_still_spoken() {
     let world = World::start().await;
     let mut browser = world.call("ana").await;

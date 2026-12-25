@@ -32,6 +32,8 @@ only fixes defects.
 - Desktop: the voice exit dialog accepts `Tab` and `Escape` as soon as it shows that stopping failed.
 - Speech synthesis no longer reuses a connection that was idle for more than 3 seconds, so a reply
   after a pause is not sent to a server that has already closed it.
+- Browser calls: each sentence of an answer is sent to be spoken as soon as it ends, as the design
+  says. Before, a short answer was spoken only once all of it had been written and turned to sound.
 
 ## 0.2.0 — 2026-12-23
 

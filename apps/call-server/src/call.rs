@@ -91,7 +91,8 @@ pub(crate) async fn run_call(
             Arc::new(OpenAiCompatibleStreamingSpeechSynthesizer::new(
                 config.speech.clone(),
             )),
-        ),
+        )
+        .with_speech_by_sentence(),
     );
 
     let mut call = Call {

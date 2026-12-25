@@ -3,10 +3,13 @@ use conversation_protocol::{RuntimeError, RuntimeErrorKind, RuntimeStage};
 const DEFAULT_SOFT_LIMIT_BYTES: usize = 384;
 const DEFAULT_HARD_LIMIT_BYTES: usize = 1_024;
 const MAX_UTF8_SCALAR_BYTES: usize = 4;
+/// A shorter sentence joins the next: its sound would be over before the next one is made.
+const MIN_SENTENCE_BYTES: usize = 24;
 
 pub struct UtteranceAssembler {
     soft_limit_bytes: usize,
     hard_limit_bytes: usize,
+    by_sentence: bool,
     buffer: String,
 }
 
@@ -36,8 +39,18 @@ impl UtteranceAssembler {
         Ok(Self {
             soft_limit_bytes,
             hard_limit_bytes,
+            by_sentence: false,
             buffer: String::new(),
         })
+    }
+
+    /// Releases each sentence as soon as it ends, and falls back to the default limits for text
+    /// that has no end of sentence.
+    pub fn by_sentence() -> Self {
+        Self {
+            by_sentence: true,
+            ..Self::default()
+        }
     }
 
     pub const fn soft_limit_bytes(&self) -> usize {
@@ -56,7 +69,7 @@ impl UtteranceAssembler {
             if let Some(utterance) = self.drain_utterance(end, false) {
                 utterances.push(utterance);
             }
-            if self.buffer.len() < self.hard_limit_bytes {
+            if !self.by_sentence && self.buffer.len() < self.hard_limit_bytes {
                 break;
             }
         }
@@ -68,6 +81,12 @@ impl UtteranceAssembler {
     }
 
     fn next_utterance_end(&self) -> Option<usize> {
+        if self.by_sentence {
+            let end = sentence_end(&self.buffer).filter(|end| *end <= self.hard_limit_bytes);
+            if end.is_some() {
+                return end;
+            }
+        }
         if self.buffer.len() < self.soft_limit_bytes {
             return None;
         }
@@ -139,9 +158,33 @@ impl Default for UtteranceAssembler {
         Self {
             soft_limit_bytes: DEFAULT_SOFT_LIMIT_BYTES,
             hard_limit_bytes: DEFAULT_HARD_LIMIT_BYTES,
+            by_sentence: false,
             buffer: String::new(),
         }
     }
+}
+
+/// The end of the first sentence that is long enough to say alone. A full stop ends one only when
+/// a space follows, which keeps numbers and addresses whole; Chinese marks need no space.
+fn sentence_end(input: &str) -> Option<usize> {
+    let mut characters = input.char_indices().peekable();
+    while let Some((index, character)) = characters.next() {
+        let next = characters.peek().copied();
+        let end = match character {
+            '\n' | '。' | '！' | '？' => index + character.len_utf8(),
+            '.' | '!' | '?' | '؟' => match next {
+                Some((space, following)) if following.is_whitespace() => {
+                    space + following.len_utf8()
+                }
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if end >= MIN_SENTENCE_BYTES {
+            return Some(end);
+        }
+    }
+    None
 }
 
 fn paragraph_boundaries(input: &str, hard_limit_bytes: usize) -> Vec<usize> {

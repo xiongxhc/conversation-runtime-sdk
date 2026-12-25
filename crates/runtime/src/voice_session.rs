@@ -66,6 +66,7 @@ pub struct VoiceSessionAdapters {
     speech_synthesizer: Arc<dyn StreamingSpeechSynthesizer>,
     recorder: Option<Arc<Mutex<SessionRecorder>>>,
     speaker_identity: Option<Arc<SpeakerIdentityStage>>,
+    speech_by_sentence: bool,
 }
 
 impl VoiceSessionAdapters {
@@ -80,7 +81,16 @@ impl VoiceSessionAdapters {
             speech_synthesizer,
             recorder: None,
             speaker_identity: None,
+            speech_by_sentence: false,
         }
+    }
+
+    /// Sends each sentence of a reply to the synthesizer as soon as it ends. For a synthesizer
+    /// that makes all of its sound before sending any, this is what lets speech start early; one
+    /// that streams sounds more natural with the longer stretches it gets otherwise.
+    pub fn with_speech_by_sentence(mut self) -> Self {
+        self.speech_by_sentence = true;
+        self
     }
 
     /// Identifies each voice turn's speaker before memory retrieval. Starting a session
@@ -502,7 +512,8 @@ async fn run_voice_session(run: VoiceSessionRun) -> VoiceSessionEvent {
         adapters.language_model,
         adapters.speech_synthesizer,
         output.clone(),
-    );
+    )
+    .with_speech_by_sentence(adapters.speech_by_sentence);
     VoiceLoop::new(
         policy,
         VoiceLoopDependencies {

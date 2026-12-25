@@ -186,6 +186,7 @@ pub struct StreamingTurnRuntime {
     audio_output: Arc<dyn ContinuousAudioOutput>,
     active: Arc<Mutex<Option<ActiveGeneration>>>,
     generation_guard: GenerationGuard,
+    speech_by_sentence: bool,
 }
 
 #[derive(Clone)]
@@ -214,7 +215,14 @@ impl StreamingTurnRuntime {
             audio_output,
             active: Arc::new(Mutex::new(None)),
             generation_guard: GenerationGuard::default(),
+            speech_by_sentence: false,
         }
+    }
+
+    /// Sends each sentence to the synthesizer as soon as it ends.
+    pub fn with_speech_by_sentence(mut self, enabled: bool) -> Self {
+        self.speech_by_sentence = enabled;
+        self
     }
 
     pub async fn start_turn(
@@ -322,6 +330,7 @@ impl StreamingTurnRuntime {
             voice,
             speaker: Arc::clone(&speaker),
             spoken: Arc::clone(&spoken),
+            speech_by_sentence: self.speech_by_sentence,
         };
         let active = Arc::clone(&self.active);
         let context = self.context.clone();
@@ -519,6 +528,7 @@ struct StreamingTurnTask {
     /// The tag the completed exchange keeps in history.
     speaker: Arc<StdMutex<Option<SpeakerTag>>>,
     spoken: Arc<StdMutex<SpokenReply>>,
+    speech_by_sentence: bool,
 }
 
 #[derive(Debug)]
@@ -551,6 +561,7 @@ async fn run_streaming_turn(
         voice,
         speaker,
         spoken,
+        speech_by_sentence,
     } = task;
 
     match send_event(
@@ -782,7 +793,11 @@ async fn run_streaming_turn(
             );
         }
     };
-    let mut assembler = UtteranceAssembler::default();
+    let mut assembler = if speech_by_sentence {
+        UtteranceAssembler::by_sentence()
+    } else {
+        UtteranceAssembler::default()
+    };
     let mut response_bytes = 0_usize;
     let mut emitted_first_text = false;
     let mut next_utterance_id = 1_u64;

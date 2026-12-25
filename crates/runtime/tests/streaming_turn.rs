@@ -68,6 +68,65 @@ fn safe_phrase_boundary_is_preferred_to_a_hard_split() {
 }
 
 #[test]
+fn by_sentence_each_sentence_is_ready_as_soon_as_it_ends() {
+    let mut assembler = UtteranceAssembler::by_sentence();
+
+    assert!(assembler
+        .push_delta("You can apply in the HR portal.")
+        .is_empty());
+    assert_eq!(
+        assembler.push_delta(" Approval takes three to five days. It"),
+        vec![
+            "You can apply in the HR portal. ",
+            "Approval takes three to five days. "
+        ]
+    );
+    assert_eq!(assembler.finish().as_deref(), Some("It"));
+
+    let mut assembler = UtteranceAssembler::by_sentence();
+    assert_eq!(
+        assembler.push_delta("您可以在系统里提交申请。一般三天内会有结果？好"),
+        vec!["您可以在系统里提交申请。", "一般三天内会有结果？"]
+    );
+
+    let mut assembler = UtteranceAssembler::by_sentence();
+    assert_eq!(
+        assembler.push_delta("هل قدمت الطلب عبر البوابة؟ نعم"),
+        vec!["هل قدمت الطلب عبر البوابة؟ "]
+    );
+}
+
+#[test]
+fn by_sentence_a_very_short_sentence_joins_the_next() {
+    let mut assembler = UtteranceAssembler::by_sentence();
+
+    assert!(assembler.push_delta("Sure. ").is_empty());
+    assert_eq!(
+        assembler.push_delta("You can apply in the portal. "),
+        vec!["Sure. You can apply in the portal. "]
+    );
+}
+
+#[test]
+fn by_sentence_a_point_inside_a_number_or_address_does_not_end_it() {
+    let mut assembler = UtteranceAssembler::by_sentence();
+
+    assert!(assembler
+        .push_delta("The office at portal.example gives 2.5 days")
+        .is_empty());
+    assert!(assembler.push_delta(" for each month worked").is_empty());
+}
+
+#[test]
+fn by_sentence_text_without_an_end_keeps_the_usual_limits() {
+    let mut assembler = UtteranceAssembler::by_sentence();
+
+    let emitted = assembler.push_delta(&"word ".repeat(100));
+    assert_eq!(emitted.len(), 1);
+    assert!(emitted[0].len() >= 384 && emitted[0].len() <= 1_024);
+}
+
+#[test]
 fn default_assembler_uses_r3_limits() {
     let assembler = UtteranceAssembler::default();
 

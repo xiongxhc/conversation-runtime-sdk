@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CommandRejectedError, MAX_CONVERSATION_MESSAGE_BYTES } from "@conversation/runtime/browser";
 
 import type { DesktopSession } from "../App.js";
@@ -190,7 +190,8 @@ export function Workspace({
     ? voiceComponentStatus(sessionState.status)
     : textOnlyComponentStatus(sessionState.status);
 
-  useEffect(() => session.subscribe((state) => {
+  // Both listen before the workspace is shown, so nothing sent in between is missed.
+  useLayoutEffect(() => session.subscribe((state) => {
     latestSessionState.current = state;
     setSessionState(state);
     if (state.continuation.carriedContext) {
@@ -198,7 +199,7 @@ export function Workspace({
     }
     persistConversation(state);
   }), [session, historyStore]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const unsubscribe = session.onMemoryExtracted((summary) => {
       const message = `${summary.created} ${summary.created === 1 ? "memory" : "memories"} saved${
         summary.pendingApproval > 0 ? ` · ${summary.pendingApproval} awaiting approval` : ""
@@ -260,7 +261,7 @@ export function Workspace({
       cancelled = true;
     };
   }, [historyStore, lastSeedOperationId]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (continuationPreview && currentContinuationUnavailableReason) {
       setContinuationPreview(undefined);
       setContinuationError(undefined);
@@ -1344,7 +1345,8 @@ function HistoryPane({
   const continueButton = useRef<HTMLButtonElement>(null);
   const continueConfirmation = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
+  // Before the opened session can be clicked, so a quick Delete keeps its confirmation.
+  useLayoutEffect(() => {
     setConfirmDeleteId(undefined);
   }, [selected?.id]);
   useEffect(() => {

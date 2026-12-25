@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 export type VoiceExitChoice = "stop" | "keep" | "cancel";
 
@@ -14,10 +14,11 @@ export function VoiceExitDialog({ busy, error, onChoose }: VoiceExitDialogProps)
   const dialog = useRef<HTMLElement>(null);
   const onChooseRef = useRef(onChoose);
 
-  useEffect(() => {
+  // Before the next key press can arrive, so it never meets the previous state.
+  useLayoutEffect(() => {
     onChooseRef.current = onChoose;
   }, [onChoose]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     busyRef.current = busy;
     if (busy) dialog.current?.focus();
   }, [busy]);

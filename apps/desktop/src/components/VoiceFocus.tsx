@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { focusScenes, resolveScene } from "../focus-scenes/registry.js";
 import type { VoiceVisualState } from "../focus-scenes/types.js";
@@ -63,10 +63,11 @@ export function VoiceFocus({
     ? "static"
     : "looping";
 
-  useEffect(() => {
+  // Before the next key press can arrive, so it never meets the previous state.
+  useLayoutEffect(() => {
     onExitRef.current = onExit;
   }, [onExit]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     suspendedRef.current = suspended;
   }, [suspended]);
 

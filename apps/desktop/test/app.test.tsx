@@ -916,7 +916,7 @@ describe("desktop app", () => {
     fireEvent.change(screen.getByLabelText("Message"), {
       target: { value: "Where is this chat stored?" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await clickOnceEnabled("Send");
     firstSession.emit(localState({
       turns: [{
         turnId: 1n,
@@ -2248,7 +2248,7 @@ describe("desktop app", () => {
     fireEvent.change(screen.getByLabelText("Message"), {
       target: { value: "Explain the runtime" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await clickOnceEnabled("Send");
 
     expect(session.send).toHaveBeenCalledWith("Explain the runtime");
     session.emit(

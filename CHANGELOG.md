@@ -28,7 +28,8 @@ only fixes defects.
 - Desktop: the Voice Focus orb is no longer cut to a square, and the last question stays visible until
   its reply has been spoken.
 - Desktop: a long conversation follows the newest reply, and `Delete` in Sessions is no longer cut off.
-- Desktop: pressing `Delete` the moment a memory opens no longer loses the confirmation.
+- Desktop: pressing `Delete` the moment a memory or a session opens no longer loses the confirmation.
+- Desktop: the voice exit dialog accepts `Tab` and `Escape` as soon as it shows that stopping failed.
 - Speech synthesis no longer reuses a connection that was idle for more than 3 seconds, so a reply
   after a pause is not sent to a server that has already closed it.
 

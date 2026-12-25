@@ -1490,10 +1490,16 @@ async fn a_version_one_only_sidecar_refuses_a_version_two_session() {
     let Err(error) = harness.start(CancellationToken::new()).await else {
         panic!("a version one only sidecar started a version two session");
     };
-    // The old sidecar refuses the version 2 StartSession and exits without answering.
-    assert_eq!(
-        error.message(),
-        "voice sidecar event stream ended before readiness"
+    // The old sidecar refuses the version 2 StartSession and exits without answering. Its exit and
+    // the end of its output are seen in either order.
+    assert!(
+        [
+            "voice sidecar event stream ended before readiness",
+            "voice sidecar process exited before readiness",
+        ]
+        .contains(&error.message()),
+        "{}",
+        error.message()
     );
     harness.assert_process_gone().await;
 }

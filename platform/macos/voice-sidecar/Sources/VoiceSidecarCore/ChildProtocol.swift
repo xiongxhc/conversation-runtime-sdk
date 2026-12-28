@@ -1356,21 +1356,11 @@ private func readUInt16(_ bytes: [UInt8], at offset: Int) -> UInt16 {
 }
 
 private func readUInt32(_ bytes: [UInt8], at offset: Int) -> UInt32 {
-    UInt32(bytes[offset]) << 24
-        | UInt32(bytes[offset + 1]) << 16
-        | UInt32(bytes[offset + 2]) << 8
-        | UInt32(bytes[offset + 3])
+    bytes[offset..<offset + 4].reduce(0) { value, byte in value << 8 | UInt32(byte) }
 }
 
 private func readUInt64(_ bytes: [UInt8], at offset: Int) -> UInt64 {
-    UInt64(bytes[offset]) << 56
-        | UInt64(bytes[offset + 1]) << 48
-        | UInt64(bytes[offset + 2]) << 40
-        | UInt64(bytes[offset + 3]) << 32
-        | UInt64(bytes[offset + 4]) << 24
-        | UInt64(bytes[offset + 5]) << 16
-        | UInt64(bytes[offset + 6]) << 8
-        | UInt64(bytes[offset + 7])
+    bytes[offset..<offset + 8].reduce(0) { value, byte in value << 8 | UInt64(byte) }
 }
 
 private extension Data {

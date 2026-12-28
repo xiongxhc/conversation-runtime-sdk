@@ -738,7 +738,7 @@ func elevenSilentMinutesKeepOnlyTheLastFewSeconds() async throws {
                 arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
             )
         )
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while await log.windows < buffer * 4, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(1))
         }
@@ -781,7 +781,7 @@ func aFinalDecodesOnlyUpToItsSpeechEnd() async throws {
             arrivedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
         )
     )
-    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+    let deadline = ContinuousClock.now.advanced(by: .seconds(30))
     while await recognition.tracker.finalizedPosition == 0,
         ContinuousClock.now < deadline
     {

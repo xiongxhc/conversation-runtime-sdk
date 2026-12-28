@@ -784,7 +784,7 @@ func realSessionPublicationFailureCleansUpAfterRecognitionWorkerExit() async thr
             )
         ) == .queued
     )
-    #expect(exitSignal.wait() == .success)
+    #expect(await exitSignal.wait() == .success)
 
     #expect(await recognition.stopCount == 1)
     #expect(await recognition.stopObservedExitedWorker)
@@ -1754,8 +1754,8 @@ private final class LockedSignal: @unchecked Sendable {
         semaphore.signal()
     }
 
-    func wait() -> DispatchTimeoutResult {
-        semaphore.wait(timeout: .now() + 30)
+    func wait() async -> DispatchTimeoutResult {
+        await onOwnThread { self.semaphore.wait(timeout: .now() + 30) }
     }
 }
 

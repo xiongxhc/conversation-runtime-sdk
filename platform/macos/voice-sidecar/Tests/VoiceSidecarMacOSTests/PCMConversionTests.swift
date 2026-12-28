@@ -347,7 +347,7 @@ func captureRingDropsOverflowAndPreservesOrder() throws {
 }
 
 @Test
-func capturePumpReportsStructuralFormatFaultOffTap() throws {
+func capturePumpReportsStructuralFormatFaultOffTap() async throws {
     let format = try #require(
         AVAudioFormat(
             commonFormat: .pcmFormatInt16,
@@ -386,11 +386,11 @@ func capturePumpReportsStructuralFormatFaultOffTap() throws {
             try int16Buffer(format: changedFormat, samples: [1])
         ) == .formatMismatch
     )
-    #expect(recorder.wait() == .formatMismatch)
+    #expect(await recorder.wait() == .formatMismatch)
 }
 
 @Test
-func capturePumpReportsOversizedStructuralFaultOffTap() throws {
+func capturePumpReportsOversizedStructuralFaultOffTap() async throws {
     let format = try #require(
         AVAudioFormat(
             commonFormat: .pcmFormatInt16,
@@ -421,11 +421,11 @@ func capturePumpReportsOversizedStructuralFaultOffTap() throws {
             try int16Buffer(format: format, samples: [1, 2])
         ) == .oversizedInput
     )
-    #expect(recorder.wait() == .oversizedInput)
+    #expect(await recorder.wait() == .oversizedInput)
 }
 
 @Test
-func captureRingConcurrentSPSCStressPreservesOrderAndBounds() throws {
+func captureRingConcurrentSPSCStressPreservesOrderAndBounds() async throws {
     let format = try #require(
         AVAudioFormat(
             commonFormat: .pcmFormatInt16,
@@ -486,7 +486,7 @@ func captureRingConcurrentSPSCStressPreservesOrderAndBounds() throws {
         group.leave()
     }
 
-    #expect(group.wait(timeout: .now() + 30) == .success)
+    #expect(await onOwnThread { group.wait(timeout: .now() + 30) } == .success)
     #expect(received.samples == (0..<iterations).map(Int16.init))
     #expect(ring.maximumQueuedBufferCount <= 16)
     #expect(ring.queuedBufferCount == 0)
@@ -912,8 +912,8 @@ private final class CaptureFaultRecorder: @unchecked Sendable {
         semaphore.signal()
     }
 
-    func wait() -> CaptureStructuralFault? {
-        guard semaphore.wait(timeout: .now() + 30) == .success else {
+    func wait() async -> CaptureStructuralFault? {
+        guard await onOwnThread({ self.semaphore.wait(timeout: .now() + 30) }) == .success else {
             return nil
         }
         return lock.withLock { fault }

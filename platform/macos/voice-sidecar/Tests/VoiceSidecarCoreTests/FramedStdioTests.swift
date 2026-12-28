@@ -236,7 +236,8 @@ func shutdownCancelsIdleDescriptorReadWithoutClosingItsOpenPeer() async throws {
     }
     try await task.value
 
-    #expect(completedBeforeForcedClose)
+    // A closed handle has no descriptor to check below.
+    try #require(completedBeforeForcedClose)
     #expect(
         await events.frames
             == [

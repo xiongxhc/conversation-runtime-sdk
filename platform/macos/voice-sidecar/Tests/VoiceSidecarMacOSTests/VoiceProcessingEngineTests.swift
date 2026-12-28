@@ -169,34 +169,26 @@ func capturePumpStopWaitsForInFlightProcessing() async throws {
         faultHandler: { _ in }
     )
     #expect(pump.enqueue(buffer) == .enqueued)
-    let processingObserved = await Task.detached {
-        waitForSemaphore(processingStarted, timeout: .now() + 30)
-    }.value
+    let processingObserved = await onOwnThread {
+        processingStarted.wait(timeout: .now() + 30)
+    }
     #expect(processingObserved == .success)
 
     let stopReturned = DispatchSemaphore(value: 0)
-    let stop = Task.detached {
+    Thread.detachNewThread {
         pump.stop()
         stopReturned.signal()
     }
-    let stopWasBlocked = await Task.detached {
-        waitForSemaphore(stopReturned, timeout: .now() + 0.02)
-    }.value
+    let stopWasBlocked = await onOwnThread {
+        stopReturned.wait(timeout: .now() + 0.02)
+    }
     #expect(stopWasBlocked == .timedOut)
 
     releaseProcessing.signal()
-    await stop.value
-    let stopCompleted = await Task.detached {
-        waitForSemaphore(stopReturned, timeout: .now() + 30)
-    }.value
+    let stopCompleted = await onOwnThread {
+        stopReturned.wait(timeout: .now() + 30)
+    }
     #expect(stopCompleted == .success)
-}
-
-private func waitForSemaphore(
-    _ semaphore: DispatchSemaphore,
-    timeout: DispatchTime
-) -> DispatchTimeoutResult {
-    semaphore.wait(timeout: timeout)
 }
 
 private struct AuthorizedMicrophonePermissionProvider:

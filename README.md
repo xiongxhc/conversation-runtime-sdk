@@ -26,7 +26,9 @@ The current version is 0.3.0. Until 1.0.0 a minor version may change an interfac
 [CHANGELOG.md](CHANGELOG.md) says which ones are kept.
 
 - **In use:** the macOS desktop app with local speech and language models.
-- **Built and tested automatically, not yet judged by a person:** browser calls and the online meeting profile.
+- **First calls made by a person:** browser calls, tried in Chrome and reported to work. Other browsers, headsets
+  and echo still need the checks in the human checklist.
+- **Built and tested automatically, not yet judged by a person:** the online meeting profile.
 - **On npm:** the client, [`conversation-runtime`](https://www.npmjs.com/package/conversation-runtime). Everything
   else is built from this repository.
 - **Not done:** a signed desktop installer.

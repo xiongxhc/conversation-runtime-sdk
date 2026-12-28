@@ -21,7 +21,7 @@ commits.
 | R6 Desktop app and SDK boundary | Gateway, TypeScript SDK, Node example, desktop app | Built, items open |
 | Online meetings | Media bridge, online transcription, encrypted recording, speakers | Built, human checks open |
 | Speaker identity | Names enrolled people, off unless configured | Built, human checks open |
-| R9 Browser calls | A web product's own agent, by voice | Version 1 built, human checks open |
+| R9 Browser calls | A web product's own agent, by voice | Version 1 built, first human call made, checks open |
 | R7 Paired iPhone | An iPhone talks to the runtime on a Mac | Not started |
 | R8 Linux and Windows voice | Local microphone and speaker beyond macOS | Not started |
 

@@ -463,8 +463,9 @@ Write down the device used for input and the device used for output, the backend
 ## 12. A call from a browser
 
 `conversation-call-server` has been tested with scripted services, and once in Chrome with a
-synthetic microphone and local models. Echo, how an interruption feels, and other browsers need a
-person. Set it up with [`examples/browser-call`](../examples/browser-call/README.md).
+synthetic microphone and local models. On 2026-12-25 one person made a call in Chrome and reported
+that it worked, without recording the steps below. Echo, how an interruption feels, and other browsers
+still need a person. Set it up with [`examples/browser-call`](../examples/browser-call/README.md).
 
 Run each step in Chrome, Safari and Firefox:
 

@@ -6,8 +6,10 @@ clip, an agent that answers with server-sent events, and speech synthesis that r
 reasons behind the shape are in
 [the design](design/browser-call-server.md).
 
-It has been tested with scripted services and a synthetic microphone. No person has judged a call on
-real hardware yet; see section 12 of [the human checklist](HUMAN-CHECKLIST.md).
+It has been tested with scripted services and a synthetic microphone. On 2026-12-25 one person also made a
+call in Chrome, on a real deployment with local models, and reported that it worked. Other browsers,
+headsets, echo and interruption still need the checks in section 12 of
+[the human checklist](HUMAN-CHECKLIST.md).
 
 ## Run it
 

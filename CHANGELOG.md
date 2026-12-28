@@ -15,9 +15,13 @@ only fixes defects.
 | `@conversation/runtime` | The exports of `.`, `./browser` and `./call` |
 | Rust crates | None. Use them from this workspace or by git revision |
 
-1.0.0 waits for the open steps in [the human checklist](docs/HUMAN-CHECKLIST.md) and for a licence.
+1.0.0 waits for the open steps in [the human checklist](docs/HUMAN-CHECKLIST.md).
 
 ## Unreleased
+
+### Added
+
+- The Apache License 2.0. The desktop app's React Bits scenes keep their own terms; see [NOTICE](NOTICE).
 
 ### Fixed
 

@@ -1,0 +1,13 @@
+Conversation Runtime SDK
+Copyright 2026 Chris Xiong
+
+Licensed under the Apache License, Version 2.0.
+Project source: https://github.com/xiongxhc/conversation-runtime-sdk
+
+Some files contain third-party work under its own terms:
+
+- crates/runtime/src/transcript_cleanup.rs: rules adapted from whisper-guard, MIT.
+  See crates/runtime/THIRD_PARTY_NOTICES.md.
+- apps/desktop/src/focus-scenes/react-bits/: components adapted from React Bits,
+  MIT with the Commons Clause. These files are not under the Apache License.
+  See apps/desktop/THIRD_PARTY_NOTICES.md.

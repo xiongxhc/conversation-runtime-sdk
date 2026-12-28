@@ -7,6 +7,7 @@ name = "conversation-diarization-sidecar"
 version = "0.2.0"
 description = "Local batch speaker diarization for Conversation Runtime, over JSON Lines on stdio."
 requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
 # The heavy stack. It is declared here and imported lazily by `pipeline`, so the protocol and
 # clustering tests run on an installation that carries neither torch nor a downloaded model.
 # SpeechBrain is pinned exactly because the recipe and the checkpoint layout are its own; the

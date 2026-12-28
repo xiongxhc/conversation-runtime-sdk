@@ -2,6 +2,7 @@
 name = "conversation-model-adapters"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 conversation-protocol.workspace = true

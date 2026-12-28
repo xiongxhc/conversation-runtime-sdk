@@ -18,7 +18,7 @@ import {
   type GatewayMessage,
   RuntimeStatus,
   type RuntimeTransport,
-} from "@conversation/runtime";
+} from "conversation-runtime";
 
 import {
   runChat,

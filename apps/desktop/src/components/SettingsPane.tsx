@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { PersonaState } from "@conversation/runtime/browser";
+import type { PersonaState } from "conversation-runtime/browser";
 
 import type { DesktopSession } from "../App.js";
 import type { Preferences } from "../preferences/preferences.js";

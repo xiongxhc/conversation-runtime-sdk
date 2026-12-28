@@ -1,4 +1,4 @@
-import type { PersonaState } from "@conversation/runtime/browser";
+import type { PersonaState } from "conversation-runtime/browser";
 
 import { isFocusSceneId } from "../focus-scenes/registry.js";
 import type { FocusSceneId } from "../focus-scenes/types.js";

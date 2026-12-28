@@ -9,10 +9,10 @@ import { fileURLToPath } from "node:url";
 const FILES = {
   "/": ["text/html", new URL("./index.html", import.meta.url)],
   "/page.js": ["text/javascript", new URL("./page.js", import.meta.url)],
-  "/sdk/call.js": ["text/javascript", new URL(import.meta.resolve("@conversation/runtime/call"))],
+  "/sdk/call.js": ["text/javascript", new URL(import.meta.resolve("conversation-runtime/call"))],
   "/sdk/call-worklet.js": [
     "text/javascript",
-    new URL(import.meta.resolve("@conversation/runtime/call-worklet")),
+    new URL(import.meta.resolve("conversation-runtime/call-worklet")),
   ],
 };
 const PROMPT =

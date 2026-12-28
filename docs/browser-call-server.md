@@ -57,7 +57,7 @@ within 60 seconds. Refusals are `{"error": "<code>"}`: `401 unauthorized`,
 ## 2. The page joins
 
 ```ts
-import { CallClient } from "@conversation/runtime/call";
+import { CallClient } from "conversation-runtime/call";
 
 const call = new CallClient({
   url: "wss://product.example/voice/v1/call",

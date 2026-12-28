@@ -10,7 +10,7 @@ import {
   type MemoryPage,
   type MemoryRetention,
   type RuntimeStatus,
-} from "@conversation/runtime/browser";
+} from "conversation-runtime/browser";
 
 import type { DesktopSession } from "../src/App.js";
 import { MemoryPane } from "../src/components/MemoryPane.js";

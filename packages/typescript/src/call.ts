@@ -45,7 +45,7 @@ export interface CallOptions extends CallEvents {
   /** The `wss://` address of `/v1/call`. */
   url: string;
   ticket: string;
-  /** Where `@conversation/runtime/call-worklet` is served, when the bundler does not find it. */
+  /** Where `conversation-runtime/call-worklet` is served, when the bundler does not find it. */
   workletUrl?: string | URL;
   /** Replaces the browser's microphone and speaker. */
   audio?: CallAudio;

@@ -6,7 +6,7 @@ import type {
   MemoryInspection,
   MemoryPage,
   PersonaState,
-} from "@conversation/runtime/browser";
+} from "conversation-runtime/browser";
 
 import { SetupView } from "./components/SetupView.js";
 import { Workspace } from "./components/Workspace.js";

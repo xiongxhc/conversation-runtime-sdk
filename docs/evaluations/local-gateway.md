@@ -54,7 +54,7 @@ From the Session worktree, the complete current gates were:
 cargo fmt --all -- --check
 CARGO_TARGET_DIR=$REPO/target cargo clippy --locked --workspace --all-targets -- -D warnings
 CARGO_TARGET_DIR=$REPO/target cargo test --locked --workspace -- --test-threads=1
-env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm run build --workspace @conversation/runtime
+env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm run build --workspace conversation-runtime
 env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm run build --workspace conversation-desktop
 env PATH=/opt/homebrew/bin:/opt/homebrew/opt/rustup/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm test
 git diff --check
@@ -66,7 +66,7 @@ tests ran with local-listener permission. The TypeScript SDK and desktop
 production builds passed. The Node results were:
 
 ```text
-@conversation/runtime: 109 passed, 0 failed
+conversation-runtime: 109 passed, 0 failed
 conversation-node-chat: 14 passed, 0 failed
 conversation-desktop: 257 passed, 0 failed across 13 files
 ```

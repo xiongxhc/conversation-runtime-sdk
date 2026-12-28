@@ -3,7 +3,7 @@
 `installed-final-frame-reopen.mjs` is the consumer driver for
 `test/installed-final-frame-reopen.test.ts`. The test installs the packaged SDK
 tarball into a fresh directory outside this repository, copies this driver there,
-and runs it once per scenario. The driver imports `@conversation/runtime` from
+and runs it once per scenario. The driver imports `conversation-runtime` from
 that installed package and drives the packaged gateway binary, so the oracle
 never touches `packages/typescript/src`.
 
@@ -16,7 +16,7 @@ holds `stage/conversation-runtime-<version>.tgz`, with the version in `package.j
 and `target/debug/conversation-runtime-gateway`.
 
 ```sh
-npm run build --workspace @conversation/runtime
+npm run build --workspace conversation-runtime
 cd packages/typescript
 node --test --test-concurrency=1 dist/test/installed-final-frame-reopen.test.js
 ```

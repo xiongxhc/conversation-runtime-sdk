@@ -8,7 +8,7 @@ import {
   type MemoryRetention,
   type MemorySummary,
   type RuntimeStatus,
-} from "@conversation/runtime/browser";
+} from "conversation-runtime/browser";
 
 import type { DesktopSession } from "../App.js";
 

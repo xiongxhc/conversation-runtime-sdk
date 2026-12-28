@@ -1,7 +1,23 @@
 {
-  "name": "@conversation/runtime",
-  "version": "0.2.0",
+  "name": "conversation-runtime",
+  "version": "0.3.0",
+  "description": "Client for Conversation Runtime: natural, interruptible voice calls from a web page, and text and voice sessions from Node.",
+  "keywords": [
+    "voice",
+    "voice-agent",
+    "speech",
+    "conversation",
+    "realtime",
+    "barge-in",
+    "websocket"
+  ],
   "license": "Apache-2.0",
+  "homepage": "https://github.com/xiongxhc/conversation-runtime-sdk#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiongxhc/conversation-runtime-sdk.git",
+    "directory": "packages/typescript"
+  },
   "type": "module",
   "exports": {
     ".": {

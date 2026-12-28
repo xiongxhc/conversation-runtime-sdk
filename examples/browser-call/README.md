@@ -22,7 +22,7 @@ You need a recognition server, a synthesis server and a chat server.
 2. Build and start both, with the same key:
 
    ```bash
-   npm ci && npm run build --workspace @conversation/runtime
+   npm ci && npm run build --workspace conversation-runtime
    export CALL_SERVER_SERVICE_KEY="$(openssl rand -hex 32)"
    cargo run -p conversation-call-server -- --config /absolute/path/call-server.toml
    ```

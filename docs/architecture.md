@@ -31,7 +31,7 @@ separate ownership boundaries:
 
 ```mermaid
 flowchart LR
-    Desktop["Tauri reference app"] <-->|"browser-safe RuntimeClient"| SDK["@conversation/runtime"]
+    Desktop["Tauri reference app"] <-->|"browser-safe RuntimeClient"| SDK["conversation-runtime"]
     Node["Node example"] <-->|"Node stdio transport"| SDK
     SDK <-->|"bounded public protocol v3"| Gateway["conversation-runtime-gateway"]
     Gateway --> Context["Shared ConversationContext"]

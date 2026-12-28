@@ -4,14 +4,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App, type DesktopSession } from "../src/App.js";
-import { CommandRejectedError } from "@conversation/runtime/browser";
+import { CommandRejectedError } from "conversation-runtime/browser";
 import type {
   MemoryCursor,
   MemoryExtractedSummary,
   MemoryInspection,
   MemoryPage,
   PersonaState,
-} from "@conversation/runtime/browser";
+} from "conversation-runtime/browser";
 import type {
   ConversationHistory,
   ConversationHistoryWrite,

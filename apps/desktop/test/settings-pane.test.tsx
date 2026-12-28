@@ -11,7 +11,7 @@ import type {
   MemoryInspection,
   MemoryPage,
   PersonaState,
-} from "@conversation/runtime/browser";
+} from "conversation-runtime/browser";
 
 import type { DesktopSession } from "../src/App.js";
 import { SettingsPane } from "../src/components/SettingsPane.js";

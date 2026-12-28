@@ -12,16 +12,24 @@ only fixes defects.
 | Memory database | Upgraded in place, forwards only. Keep a copy before upgrading |
 | Gateway and call server configuration | Unknown or removed keys stop startup and are named; nothing is silently reinterpreted |
 | Call protocol 1 | May change before 1.0.0; the page and the server must come from the same version |
-| `@conversation/runtime` | The exports of `.`, `./browser` and `./call` |
+| `conversation-runtime` on npm | The exports of `.`, `./browser` and `./call` |
 | Rust crates | None. Use them from this workspace or by git revision |
 
 1.0.0 waits for the open steps in [the human checklist](docs/HUMAN-CHECKLIST.md).
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-28
+
 ### Added
 
 - The Apache License 2.0. The desktop app's React Bits scenes keep their own terms; see [NOTICE](NOTICE).
+- The TypeScript client is on npm.
+
+### Changed
+
+- The TypeScript client is named `conversation-runtime`; it was `@conversation/runtime`. Only the name in
+  imports and `package.json` changes.
 
 ### Fixed
 

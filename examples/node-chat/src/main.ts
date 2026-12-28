@@ -9,7 +9,7 @@ import {
   type RuntimeStatus,
   type RuntimeTransport,
   type RuntimeTurn,
-} from "@conversation/runtime";
+} from "conversation-runtime";
 
 const USAGE = "usage: conversation-node-chat --gateway <absolute-path> --config <absolute-path>\n";
 

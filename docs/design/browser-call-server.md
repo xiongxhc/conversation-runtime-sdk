@@ -75,7 +75,7 @@ data becomes a target.
 | Clip recogniser | `crates/model-adapters/src/clip_speech_recognition.rs` | Live recognition on an upload-a-clip server |
 | Adaptive speech level | `crates/model-adapters/src/speech_level.rs` | The sidecar's microphone-floor rule, in Rust |
 | Agent stream adapter | `apps/call-server/src/agent.rs` | The product's agent as a `GenerationLanguageModel` |
-| Browser client | `packages/typescript/src/call.ts`, `@conversation/runtime/call` | Microphone, playback, protocol |
+| Browser client | `packages/typescript/src/call.ts`, `conversation-runtime/call` | Microphone, playback, protocol |
 
 ## Creating a call
 

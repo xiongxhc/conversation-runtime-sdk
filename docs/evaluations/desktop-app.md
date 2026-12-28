@@ -47,7 +47,7 @@ not cascade into copied branch context.
 
 | Layer | Current responsibility |
 | --- | --- |
-| Public `@conversation/runtime` SDK | Strict protocol-v1/v2 validation, Ready-version-aware encoding/decoding, bounded framing, request correlation, context seeding, typed/voice lifecycle streams, transport-neutral client, Node stdio transport, browser-safe entry. |
+| Public `conversation-runtime` SDK | Strict protocol-v1/v2 validation, Ready-version-aware encoding/decoding, bounded framing, request correlation, context seeding, typed/voice lifecycle streams, transport-neutral client, Node stdio transport, browser-safe entry. |
 | Rust runtime | Monotonic typed/spoken identifiers, one-active-turn arbitration, shared completed context, persona/quality decisions, optional memory, cancellation, backpressure, terminals. |
 | Local gateway reference host | Private config loading, local adapter composition, shared runtime/context ownership, framed stdio, gateway and sidecar cleanup; no network listener. |
 | Tauri desktop reference app | Explicit microphone intent, shared conversation presentation, app transcript history, Focus preferences/scenes, accessibility, visible privacy and background voice status. |
@@ -89,11 +89,11 @@ CARGO_TARGET_DIR=$REPO/target cargo test --locked --workspace -- --test-threads=
 passed; all workspace targets and doc tests completed with zero failures
 
 env PATH=/opt/homebrew/bin:/opt/homebrew/opt/rustup/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm test
-@conversation/runtime: 109 passed
+conversation-runtime: 109 passed
 conversation-node-chat: 14 passed
 conversation-desktop: 13 files, 257 passed
 
-env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm run build --workspace @conversation/runtime
+env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm run build --workspace conversation-runtime
 passed
 
 env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin npm run build --workspace conversation-desktop
@@ -122,7 +122,7 @@ swift test --package-path platform/macos/voice-sidecar
 116 passed
 
 npm test --workspaces
-@conversation/runtime: 74 passed
+conversation-runtime: 74 passed
 conversation-node-chat: 14 passed
 conversation-desktop: 10 files, 136 passed
 
@@ -156,7 +156,7 @@ described in [the desktop README](../../apps/desktop/README.md). Then run:
 
 ```bash
 npm ci
-npm run build --workspace @conversation/runtime
+npm run build --workspace conversation-runtime
 cargo build --locked -p conversation-runtime-gateway
 npm run desktop:dev
 ```

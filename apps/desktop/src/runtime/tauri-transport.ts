@@ -4,7 +4,7 @@ import {
   type ClientCommand,
   type ClientProtocolVersion,
   type RuntimeTransport,
-} from "@conversation/runtime/browser";
+} from "conversation-runtime/browser";
 
 import { AsyncQueue } from "./async-queue.js";
 

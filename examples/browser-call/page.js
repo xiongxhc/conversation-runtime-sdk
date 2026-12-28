@@ -1,4 +1,4 @@
-import { CallClient } from "@conversation/runtime/call";
+import { CallClient } from "conversation-runtime/call";
 
 const callButton = document.querySelector("#call");
 const muteButton = document.querySelector("#mute");

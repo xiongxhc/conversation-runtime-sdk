@@ -7,7 +7,7 @@ import type {
   MemoryPage,
   PersonaState,
   RuntimeTransport,
-} from "@conversation/runtime/browser";
+} from "conversation-runtime/browser";
 
 import { AsyncQueue } from "../src/runtime/async-queue.js";
 import {

@@ -19,7 +19,7 @@ browser-safe SDK plus gateway:
 
 ```bash
 npm ci
-npm run build --workspace @conversation/runtime
+npm run build --workspace conversation-runtime
 cargo build --locked -p conversation-runtime-gateway
 ```
 
@@ -140,7 +140,7 @@ is present.
 
 ## Protocol Compatibility
 
-The current gateway speaks protocol v3 by default and v4 on request. The updated `@conversation/runtime`
+The current gateway speaks protocol v3 by default and v4 on request. The updated `conversation-runtime`
 client reads the Ready version once and uses the matching strict codec: its
 existing status, text, voice, persona, and memory operations continue to work
 with a v1 server, while context seeding is locally unavailable unless v2 and

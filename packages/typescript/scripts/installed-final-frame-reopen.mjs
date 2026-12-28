@@ -11,7 +11,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 
-import { RuntimeClient, StdioGatewayTransport } from "@conversation/runtime";
+import { RuntimeClient, StdioGatewayTransport } from "conversation-runtime";
 
 const KEY_ENV = "RUNTIME14_INSTALLED_REOPEN_SYNTHETIC_KEY";
 const KEY = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";

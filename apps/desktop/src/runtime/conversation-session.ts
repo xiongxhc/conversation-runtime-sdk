@@ -13,7 +13,7 @@ import {
   type RuntimeTurn,
   type VoiceSession as RuntimeVoiceSession,
   type VoiceSessionEvent,
-} from "@conversation/runtime/browser";
+} from "conversation-runtime/browser";
 
 export type ConversationTurnState = {
   turnId: bigint;

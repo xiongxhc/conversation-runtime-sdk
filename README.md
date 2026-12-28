@@ -15,19 +15,21 @@ does not have to.
 |---|---|---|
 | Voice calls with your web product's own assistant | [Call server](docs/browser-call-server.md) and the browser client | Linux or macOS server, any page over HTTPS |
 | A private voice companion on a Mac | [Desktop app](apps/desktop/README.md) with the gateway and the voice sidecar | macOS on Apple Silicon |
-| Text or voice in your own Node or desktop program | [`@conversation/runtime`](packages/typescript/README.md) with the gateway | Where the gateway runs; local voice needs macOS |
+| Text or voice in your own Node or desktop program | [`conversation-runtime`](packages/typescript/README.md) with the gateway | Where the gateway runs; local voice needs macOS |
 | Transcripts and recordings of online meetings | The gateway's [online profile](docs/configuration.md#meeting-online-profile) | Bring your own meeting audio |
 
 The models are not included. You point the runtime at speech and language services you already have.
 
 ## Status
 
-The current version is 0.2.0. Until 1.0.0 a minor version may change an interface;
+The current version is 0.3.0. Until 1.0.0 a minor version may change an interface;
 [CHANGELOG.md](CHANGELOG.md) says which ones are kept.
 
 - **In use:** the macOS desktop app with local speech and language models.
 - **Built and tested automatically, not yet judged by a person:** browser calls and the online meeting profile.
-- **Not done:** a signed desktop installer, and packages on npm or crates.io. Build from this repository.
+- **On npm:** the client, [`conversation-runtime`](https://www.npmjs.com/package/conversation-runtime). Everything
+  else is built from this repository.
+- **Not done:** a signed desktop installer.
 
 [ROADMAP.md](ROADMAP.md) has the full status, and [the human checklist](docs/HUMAN-CHECKLIST.md) lists what a
 person still has to confirm. Measurements are in [docs/evaluations](docs/evaluations/).
@@ -62,7 +64,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    App["Tauri reference app"] <-->|"browser-safe API"| SDK["@conversation/runtime SDK"]
+    App["Tauri reference app"] <-->|"browser-safe API"| SDK["conversation-runtime SDK"]
     SDK <-->|"bounded protocol v3 frames"| Gateway["Gateway reference host"]
     Gateway --> Context["Shared ConversationContext"]
     Context --> LLM["Replaceable local LLM"]
@@ -195,7 +197,7 @@ docs/                  Guides, contracts, evaluations, and design decisions
 examples/browser-call/ Page and stand-in product for trying browser calls
 examples/node-chat/    Minimal persistent TypeScript chat client
 models/                Registry schema and local model instructions
-packages/typescript/   Public @conversation/runtime TypeScript SDK
+packages/typescript/   Public conversation-runtime TypeScript SDK
 platform/macos/        Managed macOS voice sidecar package
 platform/diarization-sidecar/
                        Local post-meeting speaker diarization sidecar (Python)

@@ -10,7 +10,8 @@ Read before designing anything:
 - `ROADMAP.md`: authoritative per-release status and open deliverables.
 - `docs/architecture.md`: boundaries and the reasons behind them.
 - `docs/HUMAN-CHECKLIST.md`: steps that need a person; never fabricate them.
-- `docs/superpowers/specs/` and `docs/superpowers/plans/`: approved designs.
+- `docs/design/`: decisions that still apply. Specs and plans for new work stay out of the repository, in
+  the ignored `.superpowers/` folder; move what readers need into the guides under `docs/`.
 
 ## Gates
 
@@ -50,11 +51,11 @@ environment that has `numpy` and `pytest`, whenever that sidecar changes:
 | Speaker identity live inputs (sidecar turn audio, media-bridge audio, name claims) | `apps/runtime-gateway/src/speaker_audio.rs`, `speaker_identity.rs`, `crates/runtime/src/speaker_claim_detector.rs`, `docs/voice-sidecar-protocol.md` |
 | Shared typed/spoken conversation context | `crates/runtime/src/conversation_context.rs` |
 | Persona, modes, response limits, corrections | `crates/runtime/src/conversation_quality.rs` |
-| Controlled local memory | `crates/memory/src/`, `docs/r5-controlled-memory-evaluation.md` |
+| Controlled local memory | `crates/memory/src/`, `docs/evaluations/controlled-memory.md` |
 | Memory candidate extraction | `apps/runtime-gateway/src/memory_extraction.rs` |
 | People command (list, delete, enrol a voice from a recording) | `apps/runtime-gateway/src/people_command.rs`, `crates/runtime/src/speaker_enrolment.rs`, `docs/people-command.md` |
 | Speech level that follows the microphone's floor | `platform/macos/voice-sidecar/Sources/VoiceSidecarCore/AdaptiveSpeechLevel.swift` |
-| Voice embedding engine and speaker probe | `crates/speaker-embedding/src/speaker_embedding.rs`, `speaker_fbank.rs`, `speaker_embedder.rs`, `tests/speaker`, `docs/speaker-identity-evaluation.md` |
+| Voice embedding engine and speaker probe | `crates/speaker-embedding/src/speaker_embedding.rs`, `speaker_fbank.rs`, `speaker_embedder.rs`, `tests/speaker`, `docs/evaluations/speaker-identity.md` |
 | Browser voice calls (tickets, WebSocket, agent stream, browser client, example) | `apps/call-server/src/`, `packages/typescript/src/call.ts`, `examples/browser-call`, `docs/browser-call-server.md` |
 | Live recognition on an upload-a-clip server | `crates/model-adapters/src/clip_speech_recognition.rs`, `speech_level.rs` |
 | Desktop guided setup commands | `apps/desktop/src-tauri/src/runtime_setup.rs` |

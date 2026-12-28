@@ -1,4 +1,4 @@
-# R4 Conversation Quality Evaluation
+# Conversation quality evaluation
 
 ## Status
 

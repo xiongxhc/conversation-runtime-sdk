@@ -24,9 +24,9 @@ registers its operators and kernels with static constructors, which every binary
 that links it keeps whether or not it embeds. Only the gateway and the speaker probe
 depend on it.
 
-## R6 SDK, Reference Host, and Desktop App
+## SDK, reference host and desktop app
 
-R6 keeps the public SDK, runtime, local reference host, and product UI as
+The public SDK, runtime, local reference host, and product UI are
 separate ownership boundaries:
 
 ```mermaid
@@ -119,8 +119,8 @@ TypeScript remains control-plane only; media goes bridge-to-Rust and Rust-to-
 adapter. Recording is opt-in before provider work and encrypted on the runtime
 host. `reconcileRecording` and `processText` are profile-neutral post-meeting
 batch contracts, while online and local SpeechBrain diarization are explicit
-alternatives. Provider-shape, latency, Feishu/device, non-loopback TLS, and
-agent-box evidence remain human-gated. In particular, the 2,000 ms transcript,
+alternatives. Provider-shape, latency, device, non-loopback TLS and
+deployment evidence remain human-gated. In particular, the 2,000 ms transcript,
 2,500 ms first-audible, 300 ms audible-stop, and one-hour no-gap targets are
 not verified by local deterministic tests.
 
@@ -226,7 +226,7 @@ in the order a provider first mentioned each of its own clusters. A provider's o
 label is discarded at the adapter boundary and the wire refuses anything that is
 not an anonymous label, so a provider that guesses a name cannot have that name
 reach a client by any route. Mapping a cluster onto a real participant is the
-Meeting Agent's work, from evidence this runtime does not have. A provider's
+meeting application's work, from evidence this runtime does not have. A provider's
 warning text is never relayed, because it may quote speech; the online adapter ignores
 unknown metadata and emits only its own closed warnings. A deployment without a diarizer records
 meetings and says plainly that it does not reconcile them.
@@ -311,10 +311,10 @@ The optional remote-provider boundary remains backend-neutral. `LocalOnly`
 rejects remote or undeclared STT, LLM, TTS, tools, memory, and telemetry before
 microphone access, and no component silently falls back to an API.
 
-## R3 Target: Real-Time Voice Loop
+## Real-time voice loop
 
-R3 keeps the public runtime backend-neutral while adding one managed macOS
-platform sidecar for the first full-duplex implementation:
+The public runtime stays backend-neutral. One managed macOS platform sidecar
+provides the first full-duplex implementation:
 
 ```mermaid
 flowchart LR
@@ -412,16 +412,14 @@ status are immutable after capture begins. `LocalOnly` rejects remote or
 undeclared STT, LLM, TTS, tools, memory, and telemetry before microphone access.
 There is no silent remote fallback.
 
-See
-[the approved R3 design](superpowers/specs/2026-07-28-r3-real-time-voice-loop-design.md)
-for the protocol, configuration, failure, testing, and acoustic-measurement
-requirements. The deterministic Rust and Swift implementation now follows this
-shape. R3 was closed by product-owner acceptance on 2026-08-23; the raw device and
-acoustic measurements are not in this repository.
+See [the voice sidecar protocol](voice-sidecar-protocol.md) for the frames,
+[the voice evaluation](evaluations/real-time-voice.md) for what was measured, and
+[the acoustic procedure](../tests/voice/acoustic/README.md) for measuring a new build. The raw device
+and acoustic measurements are not in this repository.
 
-## R4 Conversation Quality Layer
+## Conversation quality layer
 
-R4 inserts one backend-neutral decision layer between finalized input and model
+The runtime inserts one backend-neutral decision layer between finalized input and model
 generation:
 
 ```mermaid
@@ -464,9 +462,9 @@ Cancellation preempts either wait. A timeout fails only the current turn at the
 language-model stage, allowing the voice session and later turns to continue
 without silently selecting another model.
 
-## R5 Controlled Memory Layer
+## Controlled memory layer
 
-R5 inserts optional bounded retrieval after the quality decision and before
+The runtime inserts optional bounded retrieval after the quality decision and before
 language generation:
 
 ```mermaid

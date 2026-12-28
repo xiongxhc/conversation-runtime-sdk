@@ -1,10 +1,7 @@
 # Model Adapter Boundaries
 
-The initial executable turn defines language-model and speech-synthesis contracts because it begins from a completed transcript.
-
-The ASR boundary is deliberately documented rather than frozen in code. R0 benchmarks must first establish the audio sample format, chunk size, partial-transcript semantics, timestamps, and finalization behavior supported by an evaluated local ASR implementation. R3 then adds the `SpeechRecognizer` contract and its deterministic test double before integrating microphone input.
-
-This sequencing avoids publishing an audio interface based on assumptions that have not been tested against the target Apple Silicon hardware and a concrete ASR runtime.
+Adapters connect the runtime to one speech recognition, language or speech service. Vendor types stay in
+this crate: the protocol and the runtime never see them.
 
 ## Ollama Language Adapter
 
@@ -24,7 +21,7 @@ The Ollama-specific `stream_chat` path additionally exposes final load, prompt-e
 
 `OpenAiCompatibleSpeechConfig` requires a model identifier and accepts an endpoint, voice, speed, language, delivery instructions, generation-token limit, repetition penalty, text-byte limit, and encoded-audio-byte limit. The request is sent to `/v1/audio/speech` with `response_format = "wav"`. The adapter disables redirects, propagates cancellation, bounds input and returned audio, and returns typed WAV bytes without exposing host-specific request types to protocol or runtime crates.
 
-The repository includes generic local profiles and a separate MLX-Audio evaluation example. Neither selects a backend or model for SDK consumers. Exact candidate revisions, machine measurements, license and consent evidence, first-playable-audio timing, and subjective quality evaluation belong in [docs/neural-tts-evaluation.md](../../docs/neural-tts-evaluation.md).
+The repository includes generic local profiles and a separate MLX-Audio evaluation example. Neither selects a backend or model for SDK consumers. Exact candidate revisions, machine measurements, license and consent evidence, first-playable-audio timing, and subjective quality evaluation belong in [docs/evaluations/neural-speech.md](../../docs/evaluations/neural-speech.md).
 
 ## macOS Audio Output
 

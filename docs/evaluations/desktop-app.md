@@ -1,4 +1,4 @@
-# R6 Desktop App Evaluation
+# Desktop app evaluation
 
 **Date:** 2026-09-02
 **Scope:** Public SDK, compiled local gateway voice lane, shared typed/spoken
@@ -19,7 +19,7 @@ evidence. No current-branch human observation is recorded for microphone
 permission, physical input/output devices, audible playback, audible barge-in,
 GPU scene quality, first-audible latency, audible-stop latency, or ten-minute
 continuity. Those observations remain unverified in this document. R3 was
-closed separately by product-owner acceptance on 2026-08-23; the underlying
+closed separately by human acceptance on 2026-08-23; the underlying
 raw human and acoustic observations are not stored in this checkout.
 
 Task 5 is implemented and independently reviewed. It provides four native
@@ -152,7 +152,7 @@ interface evidence, not native or human observation.
 
 Use a private configuration outside the repository. Leave `[voice.*]` commented
 for text-only mode, or configure all local voice components explicitly as
-described in [the desktop README](../apps/desktop/README.md). Then run:
+described in [the desktop README](../../apps/desktop/README.md). Then run:
 
 ```bash
 npm ci
@@ -200,11 +200,11 @@ Branch reopen and source-deletion survival observed: skipped
 Restart recovery and v1-unavailable disclosure observed: skipped
 ```
 
-Product-owner visual/acoustic acceptance remains a separate open gate,
+Human visual and acoustic acceptance remains a separate open gate,
 including light/dark review, narrow layout, 200% zoom, keyboard flow, carried
 context clarity, Voice Focus cohesion, and real-device acoustic judgment.
 
-Use [the native macOS checklist](r6-desktop-voice-session-native-check.md) and
+Use [the native macOS checklist](desktop-voice-native-check.md) and
 keep device names, private paths, transcripts, and exact model/voice selections
 in an untracked local record.
 
@@ -225,6 +225,6 @@ in an untracked local record.
 
 The R6 shared desktop voice-session implementation is mechanically validated
 and developer-runnable. R6 remains open for the product and distribution work
-above. R3 was closed separately by product-owner acceptance on 2026-08-23;
+above. R3 was closed separately by human acceptance on 2026-08-23;
 this document does not independently verify its human, device, latency,
 continuity, or acoustic observations.

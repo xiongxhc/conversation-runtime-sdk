@@ -1,4 +1,4 @@
-# R3 Acoustic Interruption Procedure
+# Acoustic interruption procedure
 
 ## Evidence Status
 
@@ -6,8 +6,8 @@ This document defines the external measurement procedure. It is not acoustic
 evidence. No repository test, playback acknowledgement, or process timestamp
 can validate physical speaker output.
 
-R3 was closed by product-owner acceptance on 2026-08-23 using external human
-and acoustic measurements that are not stored in this repository. This
+The voice loop was accepted on 2026-08-23 using human and acoustic measurements
+that are not stored in this repository. This
 procedure remains the only way to reproduce acoustic evidence for a current
 build. Passing the repository tests or the analyzer alone is not acoustic
 evidence.
@@ -91,7 +91,7 @@ a take only under the predeclared invalid-take rule, report every exclusion and
 reason, and continue until at least `30` valid samples remain.
 
 Report the valid sample count, excluded sample count, p50, p95, and maximum.
-Use one declared percentile method consistently. R3 requires:
+Use one declared percentile method consistently. The voice loop requires:
 
 ```text
 p95 audible_stop_latency_ms <= 500 ms
@@ -174,7 +174,7 @@ and exits nonzero. Invalid or under-sampled input emits no partial JSON report.
 
 Store the content-free sample table and generated JSON report outside the
 repository until reviewed. Add only the following to
-`docs/r3-real-time-voice-evaluation.md`:
+`docs/evaluations/real-time-voice.md`:
 
 - run identity and configuration digest;
 - valid and excluded sample counts, with enumerated exclusion-reason counts;

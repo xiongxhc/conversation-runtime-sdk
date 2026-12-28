@@ -1,8 +1,33 @@
 # Voice sidecar protocol
 
-The gateway and the macOS voice sidecar exchange binary frames. Version 1 is
-specified in `docs/superpowers/specs/2026-07-28-r3-real-time-voice-loop-design.md`.
-This document covers what version 2 adds.
+The gateway and the macOS voice sidecar exchange binary frames. This
+document gives the rules shared by both versions, then what version 2 adds. The frames are
+constants with fixture tests, private to the gateway and the sidecar.
+
+## Rules since version 1
+
+- parent-to-child control messages use standard input;
+- parent-to-child PCM frames use inherited local file descriptor `3`;
+- child-to-parent events and acknowledgements use standard output;
+- diagnostics use bounded standard error;
+- each frame starts with an eight-byte big-endian header: unsigned
+  `version: u16`, `kind: u16`, and `payload_length: u32`;
+- control payloads are UTF-8 JSON bounded to `64 KiB`;
+- audio payloads contain `48` bytes of metadata plus interleaved PCM; PCM sample
+  bytes are bounded to `64 KiB`, so the complete audio payload is bounded to
+  `65,584` bytes;
+- captured diagnostics retain at most `64 KiB` for one sidecar process;
+- unknown versions, kinds, invalid lengths, malformed JSON, and invalid audio
+  metadata fail the session;
+- the parent-to-child media queue holds at most `100` frames or two seconds of
+  negotiated PCM, whichever limit is reached first;
+- control and cancellation messages use standard input and cannot be blocked by
+  an in-flight write on the independent PCM descriptor;
+- the end of a stream is a sidecar failure unless shutdown was requested.
+
+The protocol carries session, turn, utterance and generation identifiers where they apply. An
+identifier that does not match is an error; an older generation is discarded as stale. Standard
+output carries frames only, so model or diagnostic text cannot corrupt framing.
 
 ## Channels and header
 

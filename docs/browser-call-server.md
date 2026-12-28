@@ -4,7 +4,7 @@
 the conversation runtime to three HTTP services you already have: speech recognition that takes a
 clip, an agent that answers with server-sent events, and speech synthesis that returns WAV. The
 reasons behind the shape are in
-[the design](superpowers/specs/2026-12-23-browser-call-server-design.md).
+[the design](design/browser-call-server.md).
 
 It has been tested with scripted services and a synthetic microphone. No person has judged a call on
 real hardware yet; see section 12 of [the human checklist](HUMAN-CHECKLIST.md).

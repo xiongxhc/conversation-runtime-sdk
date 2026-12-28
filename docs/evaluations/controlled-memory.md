@@ -1,4 +1,4 @@
-# R5 Controlled Memory Evaluation
+# Controlled memory evaluation
 
 ## Status
 

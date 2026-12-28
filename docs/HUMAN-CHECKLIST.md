@@ -15,7 +15,7 @@ request, real credential, device or live-provider acceptance is implied by local
 
 ## 2. Real-provider latency measurement
 
-Task 8's real-provider latency tests are opt-in and must never run unattended. They call
+The real-provider latency tests are opt-in and must never run unattended. They call
 a paid provider and report distributions rather than a pass/fail from one sample.
 
 ```bash
@@ -47,6 +47,11 @@ actual flush acknowledgment before stopping the sample. The output contains only
 and max for the internal handoffs. `first_synthesis_request→first_playable_audio` ends at
 validated PCM ready for output, not audibility; `barge_in_onset→playback_flush_acknowledged` ends
 at an internal output-path flush acknowledgement, not the 300 ms audible-stop claim.
+
+## 3. A real meeting
+
+Not in this repository. Here the runtime is tested with scripted local servers and fake bridges. The
+application that joins the meeting owns the real-device run.
 
 ## 4. Confirm the structured-output directive shape against the real provider
 
@@ -89,12 +94,6 @@ live-provider harness. No such paid run has been performed here.
 
 Keep labels window-scoped and final attribution anonymous across requests. Diarization does no
 cross-window voice matching; naming an enrolled person is speaker identity's work (section 10). Do not infer stable identity from a repeated provider label.
-
-## 3. Feishu client, test tenant, and real meeting acceptance
-
-Not in scope for this repository. Conversation Runtime is exercised here with scripted
-local servers and fake bridges only. The real-device acceptance run belongs to the
-Meeting Agent deployment plan.
 
 ## 6. Install the local diarization sidecar and fetch its model
 
@@ -166,15 +165,15 @@ meeting rather than trusted:
 ## 7. Validate the private TLS media bridge, client token, and dual capture fan-out
 
 This is deliberately unexecuted by automated tests. The tests use only plaintext loopback fake
-bridges. Run this once on the authorised agent-box and again with a consented real meeting device;
+bridges. Run this once on the authorised deployment host and again with a consented real meeting device;
 do not run it from CI, a developer laptop on a public network, or an untrusted bridge.
 
-1. Have the agent-box operator install a server certificate and private key at the service-owned
+1. Have the deployment host operator install a server certificate and private key at the service-owned
    paths selected for the deployment. The key must be readable only by the gateway service
    account; do not place certificate contents, key contents, lease credentials, or audio in shell
    history, tickets, logs, packet captures, or the configuration repository. Confirm the
    certificate's subject/SAN matches the private address the bridge will use and that the
-   agent-box firewall allows the media port only from the bridge network.
+   deployment host firewall allows the media port only from the bridge network.
 
 2. In the already-valid schema-v3 gateway configuration, add a bounded non-loopback `[media]`
    section using the actual private address and the two installed file references. The following
@@ -238,7 +237,7 @@ do not run it from CI, a developer laptop on a public network, or an untrusted b
    `audio_capture`, recovery `continue_session`) while the recording stays open until stop.
 
 6. Stop the voice session and finalize its recording through the v3 control client. On the
-   authorised agent-box, use the runtime's normal encrypted-recording reader with the service key
+   authorised deployment host, use the runtime's normal encrypted-recording reader with the service key
    available only to that host; confirm its decrypted frame sequence and checksums equal the
    bridge metadata from step 5. Confirm the recording directory contains the encrypted artifact
    only and that no plaintext capture bytes were written to temporary storage.
@@ -379,7 +378,7 @@ identity engine, that a mature file-enrolled person is identified in a later ses
 claim to another person's name is denied. No test uses a real voice, a microphone or a person.
 
 With a gateway configured for speaker identity and a person, Jack, who has
-never spoken to the companion, and with Chris already enrolled:
+never spoken to the companion, and with Sara already enrolled:
 
 1. Between conversations, run `people enrol` with `--name Jack` and a 16 kHz mono 16-bit PCM WAV
    clip of Jack alone, taken from a recording made elsewhere and long enough to make him mature.
@@ -387,7 +386,7 @@ never spoken to the companion, and with Chris already enrolled:
    Jack with file samples. A provisional person is asked who they are rather than greeted.
 2. Start a new conversation. Jack speaks without introducing himself. The person must observe that
    the companion greets him by name.
-3. Jack says that he is Chris. The person must observe that the companion denies the claim.
+3. Jack says that he is Sara. The person must observe that the companion denies the claim.
 
 ## 11. Speech detection on real microphones
 

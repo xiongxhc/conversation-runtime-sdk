@@ -5,7 +5,7 @@ default_profile = "local-neural-fast"
 # Repository IDs resolve current revisions and do not reproduce measured benchmarks.
 # For exact reproduction, download the listed revision outside this repository and
 # set model to its absolute snapshot directory in a private TOML copy. See
-# docs/neural-tts-evaluation.md.
+# docs/evaluations/neural-speech.md.
 # Run the host on loopback: mlx_audio.server --host 127.0.0.1 --port 8000
 # Measured revision: 6415d95f88be018ff9e46813119dc3bc12261328
 # Measured manifest SHA-256: 231d4108164d6bf4418c997a312b8071a12f3f393144d4314084b6999656f9dd

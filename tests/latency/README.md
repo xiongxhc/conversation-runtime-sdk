@@ -10,7 +10,7 @@ It emits CSV checkpoints for turn start, final transcript, first text delta, spe
 
 `first_playable_audio` is timestamped after typed-audio validation and before lifecycle publication and output handoff. It causally precedes the first output-adapter call; it is not playback-process launch or first audible sound.
 
-The integrated `conversation-voice-probe` reports the same three runtime milestones for real configured adapters. Machine-specific evidence can add an external playback-launch observer and total completion timing without changing lifecycle semantics. See [the runtime text-to-audio evaluation](../../docs/runtime-text-to-audio-evaluation.md).
+The integrated `conversation-voice-probe` reports the same three runtime milestones for real configured adapters. Machine-specific evidence can add an external playback-launch observer and total completion timing without changing lifecycle semantics. See [the runtime text-to-audio evaluation](../../docs/evaluations/text-to-audio.md).
 
 Future microphone-to-speaker measurements must add speech-end, first audible, interruption-to-generation-stop, interruption-to-playback-stop, and total spoken-duration metrics. Every real-model record must include the source commit, hardware profile, exact benchmark inputs and digests, warm or cold state, sample count, and cleanup status. Timing storage excludes transcript content by default unless a reproducible benchmark explicitly publishes its prompt.
 

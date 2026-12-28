@@ -15,7 +15,7 @@ The 1.2-second time-to-useful-audio goal is a runtime target, not a measured res
 - `num_predict=128`, `num_ctx=8192`
 - one verified-cold warm-up, then three warm measured runs
 
-The exact source identity, model digests, raw samples, final Ollama metrics, loaded-state snapshots, identical seeded outputs, and evidence limits are preserved in [benchmarks/2026-07-24-ollama-local.md](benchmarks/2026-07-24-ollama-local.md).
+The exact source identity, model digests, raw samples, final Ollama metrics, loaded-state snapshots, identical seeded outputs, and evidence limits are preserved in [benchmarks/2026-07-24-ollama-local.md](2026-07-24-ollama-local.md).
 
 ## Language-Model Results
 

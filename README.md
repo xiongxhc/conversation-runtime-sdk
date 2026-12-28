@@ -1,75 +1,64 @@
 # Conversation Runtime SDK
 
-> **Tier: standalone public product.** Independent of every other repository;
-> no deployment or data coupling.
+Add natural voice conversations to an application. People can speak, hear an answer and interrupt it at any
+time, and the speech and language models behind it can be replaced.
 
 > Models are replaceable components. The runtime is the product.
 
-Conversation Runtime SDK is a local-first foundation for natural, interruptible
-voice conversations. It owns turn lifecycle, pacing, cancellation, persona,
-memory, and user boundaries while keeping ASR, language, and speech models
-replaceable.
+It is local-first: every part can run on hardware you control, and nothing falls back to a remote service on
+its own. It takes care of turns, interruption, playback, persona, memory and privacy, so your application
+does not have to.
 
-The SDK is cross-platform by design. The first validated product target is
-macOS on Apple Silicon, where the project proves a low-latency local voice loop
-before taking on additional operating-system integrations.
+## What you can build
+
+| You want | Use | Runs on |
+|---|---|---|
+| Voice calls with your web product's own assistant | [Call server](docs/browser-call-server.md) and the browser client | Linux or macOS server, any page over HTTPS |
+| A private voice companion on a Mac | [Desktop app](apps/desktop/README.md) with the gateway and the voice sidecar | macOS on Apple Silicon |
+| Text or voice in your own Node or desktop program | [`@conversation/runtime`](packages/typescript/README.md) with the gateway | Where the gateway runs; local voice needs macOS |
+| Transcripts and recordings of online meetings | The gateway's [online profile](docs/configuration.md#meeting-online-profile) | Bring your own meeting audio |
+
+The models are not included. You point the runtime at speech and language services you already have.
 
 ## Status
 
-R0 through R5 are complete. R3 (real-time voice loop and barge-in) was closed
-by product-owner acceptance on 2026-08-23. R6 (desktop reference app and SDK
-boundary) is in progress: the local gateway, public TypeScript SDK, Node
-example, and macOS desktop app with shared typed/spoken conversation, Voice
-Focus, persona controls, memory review, guided setup, and session continuation are
-built and covered by deterministic gates. Packaging and signing, and
-product-owner visual acceptance, remain open. The online meeting profile and the
-browser call server are implemented and wait for their human checks.
+The current version is 0.2.0. Until 1.0.0 a minor version may change an interface;
+[CHANGELOG.md](CHANGELOG.md) says which ones are kept.
 
-What the repository contains today:
+- **In use:** the macOS desktop app with local speech and language models.
+- **Built and tested automatically, not yet judged by a person:** browser calls and the online meeting profile.
+- **Not done:** a signed desktop installer, and packages on npm or crates.io. Build from this repository.
 
-- **Rust runtime** with typed commands and events, single-active-turn
-  orchestration, exactly one terminal event per turn, and cancellation that
-  reaches generation, synthesis, queued audio, and playback.
-- **Replaceable adapters**: a streaming Ollama-compatible language adapter, a
-  macOS system-speech adapter, an OpenAI-compatible local HTTP speech adapter
-  with buffered and streaming modes, and deterministic mocks that need no
-  downloaded models.
-- **Real-time voice loop**: a managed Swift macOS sidecar for capture, echo
-  cancellation, local recognition, and generation-tagged playback, driven by a
-  schema-v1 local-only session policy.
-- **Conversation quality controls**: visible persona dimensions, four
-  conversation modes, response limits, temporary corrections, and content-free
-  quality decisions.
-- **Controlled local memory**: an explicitly initialized SQLite store with
-  revision-checked mutation, approval-gated identity and relationship records,
-  bounded retrieval, optional extraction of memory candidates from completed
-  exchanges, and content-free traces.
-- **Gateway reference host**: a persistent Rust host speaking bounded framed
-  JSON over child-process stdin and stdout. Its configured media endpoint is
-  loopback-only in deterministic tests and requires TLS plus a session
-  credential when non-loopback; provider and sidecar ownership stay explicit.
-- **Online meeting profile**: a TLS media bridge, ordered online transcription,
-  encrypted recording with recovery, reconciliation with anonymous speakers,
-  and optional naming of enrolled people.
-- **Browser call server**: voice calls between a web page and a product's own
-  agent. See [docs/browser-call-server.md](docs/browser-call-server.md).
-- **Public TypeScript SDK** (`@conversation/runtime`) with a Node stdio
-  transport, a browser-safe entry, and a browser call client, speaking public
-  protocol v3 by default and v4 on request.
-- **Reference clients**: a minimal Node chat example, a browser call example,
-  and a macOS Tauri desktop app.
+[ROADMAP.md](ROADMAP.md) has the full status, and [the human checklist](docs/HUMAN-CHECKLIST.md) lists what a
+person still has to confirm. Measurements are in [docs/evaluations](docs/evaluations/).
 
-The complete Rust workspace, strict Clippy and formatting gates, the acceptance
-harness suite, the Swift sidecar tests, and the TypeScript workspaces pass.
-[ROADMAP.md](ROADMAP.md) is the authoritative per-release status. Evidence
-lives in the evaluations under [docs/](docs/):
-[R3](docs/r3-real-time-voice-evaluation.md),
-[R4](docs/r4-conversation-quality-evaluation.md),
-[R5](docs/r5-controlled-memory-evaluation.md),
-[R6 gateway](docs/r6-local-gateway-evaluation.md), and
-[R6 desktop](docs/r6-desktop-app-evaluation.md).
+## What is inside
+
+- **Conversation control:** one active turn at a time, one clear ending for each turn, and interruption that
+  stops the answer, the speech and the sound together.
+- **Replaceable adapters:** Ollama-compatible and OpenAI-compatible services, macOS system speech, and test
+  doubles that need no models.
+- **Voice on the Mac:** a Swift sidecar for the microphone, echo cancellation, local recognition and playback.
+- **Voice in the browser:** a call server for Linux or macOS and a small browser client.
+- **Persona and response controls:** tone, length, conversation modes and temporary corrections.
+- **Local memory:** off by default, stored in SQLite, and open to review, editing and deletion.
+- **Speaker identity:** optional recognition of enrolled people. See [the people command](docs/people-command.md).
+- **Encrypted recording:** opt-in, with recovery after a crash.
 
 ## Architecture
+
+**Browser calls.** The assistant stays yours: its prompt, tools, permissions and history.
+
+```mermaid
+flowchart LR
+    Page["Your web page"] <-->|"voice over WebSocket"| Call["Call server"]
+    Backend["Your backend"] -->|"creates the call"| Call
+    Call --> STT["Speech to text"]
+    Call --> Agent["Your agent"]
+    Call --> TTS["Text to speech"]
+```
+
+**Desktop and embedded use.**
 
 ```mermaid
 flowchart LR
@@ -100,10 +89,20 @@ generation, synthesis, queued audio, and playback after roughly `200 ms` of
 sustained user speech. Partial transcripts stay display-only. `LocalOnly`
 rejects remote or undeclared adapters before microphone access.
 
-See [docs/architecture.md](docs/architecture.md) for the canonical diagrams,
-ownership rules, invariants, and cancellation semantics.
+See [docs/architecture.md](docs/architecture.md) for the full diagrams, ownership rules and cancellation
+behavior.
 
 ## Quick Start
+
+### Browser call
+
+Follow [the browser call example](examples/browser-call/README.md). It needs a speech recognition server, a
+speech synthesis server and a chat server. To connect a real product, read
+[the call server guide](docs/browser-call-server.md).
+
+### Build the gateway
+
+Node chat and the desktop app both use it.
 
 Install Rust with [rustup](https://www.rust-lang.org/tools/install) (the
 workspace pins its toolchain in `rust-toolchain.toml`) and Node 22.12 or later,
@@ -167,226 +166,17 @@ printf 'Gateway: %s\nConfig: %s\n' \
 Voice behavior, session history and continuation, memory review, persona
 settings, and protocol compatibility are documented in
 [the desktop README](apps/desktop/README.md). Hardware-dependent checks are in
-[the native acceptance checklist](docs/r6-desktop-voice-session-native-check.md).
+[the native acceptance checklist](docs/evaluations/desktop-voice-native-check.md).
 
-## Configuration Notes
+## Going further
 
-### Local or API toggle
-
-A schema version 3 gateway file may hold a local and an API setup for each part
-and switch between them with one line. Each of `[language]`, `[voice.asr]`,
-`[voice.speech]` and `[voice.diarization]` becomes a `.local` and an `.api`
-block, written exactly as the plain section would be, and `mode = "local"` or
-`mode = "api"` selects one. `mode_overrides = { speech = "local" }` moves single
-parts to the other side. See
-[`configs/gateway.toggle.example.toml`](configs/gateway.toggle.example.toml).
-
-- `profile` and `privacy_mode` are derived: every part local gives `offline` /
-  `local-only`, any part on API gives `online` / `cloud`. Explicit values are
-  allowed only when they agree.
-- `[media]` serves API ASR. Local ASR hears the voice sidecar's microphone, so
-  an all-local file drops `[media]`, and an online file with local ASR must
-  not configure it.
-- Both blocks of a part are checked for unknown, missing, or mistyped keys;
-  environment variables and paths are checked only for the selected one.
-- Only provider hosts referenced by a selected block are started.
-- A file without `mode` is read exactly as before.
-
-### Meeting online profile
-
-Omitting `profile` selects `offline`; Meeting Agent explicitly requests the
-pinned `online` profile per session. Online status uses the existing `cloud`
-privacy mode and `remote` component locations. Configuration stores only
-environment-variable names for credentials, never values in TOML, status,
-events, commands, or diagnostics.
-
-TypeScript is control-plane only: media goes bridge-to-Rust and Rust-to-adapter,
-with no plaintext meeting audio on disk. Loopback plaintext is only for local
-tests; non-loopback media needs TLS and the session credential. An external-gated
-segment starts no language or TTS work until the caller authorizes that segment.
-Recording is opt-in and encrypted before provider work with a runtime-host key.
-`reconcileRecording` and `processText` are profile-neutral post-meeting batch
-contracts; local SpeechBrain and online diarization stay explicit choices.
-
-The monotonic timing events cover first audio, final transcript, authorization,
-first text/synthesis/validated PCM, and output flush acknowledgement. First
-playable PCM and flush acknowledgement are internal handoffs, not audible claims.
-Real provider, latency, device/Feishu, non-loopback TLS, and agent-box evidence
-remain human-gated in [docs/HUMAN-CHECKLIST.md](docs/HUMAN-CHECKLIST.md). The
-2,000 ms transcript, 2,500 ms first-audible, 300 ms audible-stop, one-hour
-capture, provider-shape, and deployment claims are not verified locally.
-
-### Scripted provider entry (tests only)
-
-`conversation-runtime-gateway-scripted` is the scripted E2E executable, not the
-production CLI. It exists so an online meeting can be driven end to end without a
-network: it composes the same public `GatewaySession`, framed stdio control,
-media server and provider adapters as `conversation-runtime-gateway`, admits the
-pinned `online` profile unchanged, and keeps capture, recognition, alignment,
-reconciliation and finalization on the real engine paths. Only the provider
-transports move, to loopback plaintext peers.
-
-It is compiled only with the `scripted-providers` feature, which no deployed
-gateway is built with, and it reads a configuration the production loader
-refuses: the ordinary online deployment file plus a `[scripted_providers]` table
-naming `http://127.0.0.1:…` and `ws://127.0.0.1:…` peers. The deployment half is
-still validated by the production rules, so it must still name remote HTTPS and
-WSS providers on non-loopback hosts, and there is no flag that turns the
-production binary into this mode. `conversation-runtime-scripted-peers` serves
-the four peers it needs — transcription over WebSocket, language, speech and
-diarization over HTTP — and appends a redacted line per request to its log.
-
-```bash
-cargo test -p conversation-runtime-gateway --features scripted-providers \
-  --test scripted_provider_entry
-```
-
-To drive it by hand, start the peers, take the JSON endpoint line they print,
-write it into `[scripted_providers]`, and run:
-
-```bash
-cargo run -p conversation-runtime-gateway --features scripted-providers \
-  --bin conversation-runtime-scripted-peers -- --log /tmp/scripted-peers.jsonl
-cargo run -p conversation-runtime-gateway --features scripted-providers \
-  --bin conversation-runtime-gateway-scripted -- \
-  --config /absolute/path/scripted-online.toml --client-protocol-version 4
-```
-
-Record that executable by name in scripted E2E evidence. A run of it is not a
-run of the production CLI.
-
-Schema-v1 session configuration accepts optional `[persona]`, `[response]`,
-and `[quality_metrics]` sections with explicit defaults:
-
-```toml
-[persona]
-warmth = 0.8
-humor = 0.6
-teasing = 0.4
-initiative = 0.35
-directness = 0.8
-intimacy = 0.3
-verbosity = 0.2
-follow_up_frequency = 0.25
-
-[response]
-mode = "direct-answer"
-maximum_spoken_seconds = 20
-pace = "natural"
-allow_silence = true
-ask_follow_up_by_default = false
-
-[quality_metrics]
-enabled = true
-record_content = false
-```
-
-Modes are `direct-answer`, `companionship`, `brainstorming`, and `reflective`.
-Pace values are `measured`, `natural`, and `brisk`. Persona values are finite
-`0.0..=1.0` inputs. `record_content = true` is rejected because quality metrics
-are content-free by contract. Temporary corrections never overwrite the saved
-persona, and failed exchanges never enter the bounded in-session
-history. An interrupted one enters with only the part of the reply that was heard or shown.
-
-Memory is opt-in. The runtime never creates the database during startup and
-never turns transcripts into durable records unless extraction is explicitly
-configured. Initialize and inspect a store with the probe:
-
-```bash
-MEMORY_DB="$HOME/Library/Application Support/Conversation Runtime/runtime.sqlite3"
-cargo run --locked -p conversation-memory-probe -- --database "$MEMORY_DB" init
-cargo run --locked -p conversation-memory-probe -- --database "$MEMORY_DB" \
-  add --kind semantic --content "Prefers concise technical explanations"
-cargo run --locked -p conversation-memory-probe -- --database "$MEMORY_DB" list
-```
-
-The probe also supports `inspect`, `edit`, `pin`, `unpin`, `approve`, `expire`,
-`delete`, and bounded `retrieve`. Mutations require the current revision.
-Identity and relationship records remain candidates until approved. Retrieval
-defaults to four records and `4096` content bytes with hard ceilings of eight
-records and `8192` bytes, and retrieved memory is passed to the language model
-as a separate, labeled untrusted message. Hard deletion removes the record and
-its provenance rows but is not secure erasure of filesystem or backup remnants.
-
-To use the store from a gateway or voice session, uncomment the memory block in
-the private configuration and set an absolute path to the initialized database.
-Memory and language execution must both be local; missing, relative, or remote
-configurations fail before startup. The one exception is a gateway with a remote
-language model and `[speaker_identity]`: the store then holds people and voices
-only, no memory is retrieved, and the status reports memory as off.
-
-## Probes and Evaluation Tools
-
-Each probe exercises one boundary in isolation. None selects a deployment
-model, voice, or backend.
-
-**Local inference** (requires a running Ollama-compatible service):
-
-```bash
-cargo run --locked -p conversation-ollama-probe -- \
-  "<installed-model-id>" "Answer briefly: hello"
-```
-
-The probe fixes `think: false`, temperature `0`, seed `42`, a 128-token cap,
-and an 8K context. Results and limits are in
-[docs/model-benchmarks.md](docs/model-benchmarks.md).
-
-**Local speech** (macOS system voices or an OpenAI-compatible local HTTP host):
-
-```bash
-cargo run --locked -p conversation-tts-probe -- --list-voices
-cargo run --locked -p conversation-tts-probe -- --voice "Tingting" --rate 180 \
-  "你好，这是本地中文语音。"
-cargo run --locked -p conversation-tts-probe -- \
-  --config "$PWD/configs/speech.example.toml" --profile mandarin \
-  "你好，这是命名语音配置。"
-```
-
-Precedence is `CLI > environment > selected profile > macOS system defaults`.
-Options and the MLX-Audio evaluation profiles are documented in
-[tests/tts/README.md](tests/tts/README.md) and
-[docs/neural-tts-evaluation.md](docs/neural-tts-evaluation.md).
-
-**Integrated text-to-audio** (one typed turn through language, speech, and
-audio output):
-
-```bash
-PRIVATE_VOICE_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/conversation-runtime/voice.toml"
-mkdir -p "$(dirname "$PRIVATE_VOICE_CONFIG")"
-cp configs/voice.example.toml "$PRIVATE_VOICE_CONFIG"
-cargo run --locked -p conversation-voice-probe -- --config "$PRIVATE_VOICE_CONFIG" \
-  "Answer in two short sentences: 你好，请简短介绍你自己。"
-```
-
-See [docs/runtime-text-to-audio-evaluation.md](docs/runtime-text-to-audio-evaluation.md).
-
-**Real-time voice CLI and acceptance harness**:
-
-```bash
-cargo build --locked --release -p conversation-voice-probe --bin conversation-voice-loop
-install -m 755 "$(tests/voice/build-macos-sidecar.sh)" target/release/conversation-voice-sidecar
-
-PRIVATE_SESSION_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/conversation-runtime/voice-session.toml"
-mkdir -p "$(dirname "$PRIVATE_SESSION_CONFIG")"
-cp configs/voice-session.example.toml "$PRIVATE_SESSION_CONFIG"
-
-target/release/conversation-voice-loop --config "$PRIVATE_SESSION_CONFIG" --once
-```
-
-The CLI resolves the sidecar beside its own executable, never through ambient
-`PATH`. Streaming speech is explicit (`[speech] mode = "streaming"`) and never
-falls back to buffered synthesis. The ten-minute harness in
-`tests/voice/acceptance-macos.sh` records content-free JSONL metrics to a
-private directory and requires observed completed turns and interruptions, not
-just process uptime. First audible sound and audible interruption stop need the
-external procedure in [tests/voice/acoustic/README.md](tests/voice/acoustic/README.md).
-
-**Latency harness** (deterministic mocks, verifies flow rather than a latency
-target):
-
-```bash
-cargo run -p conversation-latency-harness -- "hello runtime"
-```
+| Topic | Where |
+|---|---|
+| All documents | [docs/README.md](docs/README.md) |
+| Local or API services, meetings, persona and memory settings | [docs/configuration.md](docs/configuration.md) |
+| Tools that test one part at a time | [docs/probes.md](docs/probes.md) |
+| Naming and enrolling people | [docs/people-command.md](docs/people-command.md) |
+| Online transcription | [docs/online-transcription.md](docs/online-transcription.md) |
 
 ## Project Layout
 
@@ -401,7 +191,7 @@ crates/memory/         Backend-neutral memory contracts and SQLite reference sto
 crates/runtime/        Turn orchestration and interruption behavior
 crates/speaker-embedding/
                        Local voice embedding engine for speaker identity
-docs/                  Architecture, evaluations, and design history
+docs/                  Guides, contracts, evaluations, and design decisions
 examples/browser-call/ Page and stand-in product for trying browser calls
 examples/node-chat/    Minimal persistent TypeScript chat client
 models/                Registry schema and local model instructions
@@ -451,6 +241,10 @@ cancellation. It does not measure latency or model quality.
   and application-specific routing policy stay in configuration outside this
   repository.
 
-Design history lives under [docs/superpowers/specs](docs/superpowers/specs/)
-and [docs/superpowers/plans](docs/superpowers/plans/), starting from
-[the initial design](docs/superpowers/specs/2026-07-24-conversation-runtime-sdk-design.md).
+Decisions that still apply are in [docs/design](docs/design/).
+
+## License
+
+[Apache License 2.0](LICENSE). Two parts include third-party work under its own terms, listed in
+[NOTICE](NOTICE). The desktop app's React Bits scenes are not under the Apache License: they may be used in
+an application but not sold or redistributed on their own.

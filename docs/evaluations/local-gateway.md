@@ -1,4 +1,4 @@
-# R6 Local Gateway Evaluation
+# Local gateway evaluation
 
 ## Status
 
@@ -12,7 +12,7 @@ are implemented, while model setup and benchmark UI, packaging, signing, and
 installation remain open.
 Additional runtime-memory management beyond candidate approval and
 revision-bound deletion remains open. R3 was closed separately by
-product-owner acceptance on 2026-08-23; its human-spoken, ten-minute device,
+human acceptance on 2026-08-23; its human-spoken, ten-minute device,
 and external acoustic observations are not established by this gateway
 evidence.
 

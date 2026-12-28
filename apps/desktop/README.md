@@ -156,7 +156,7 @@ npm run build --workspace conversation-desktop
 ```
 
 For hardware-dependent observations, use
-[the native macOS checklist](../../docs/r6-desktop-voice-session-native-check.md).
+[the native macOS checklist](../../docs/evaluations/desktop-voice-native-check.md).
 Automated gates do not prove microphone selection, audible playback, subjective
 voice quality, first-audible latency, audible-stop latency, or ten-minute device
 continuity.
@@ -174,5 +174,5 @@ continuity.
 - Native microphone, playback, GPU-scene, ten-minute, first-audible,
   audible-stop, and 30-sample acoustic acceptance.
 
-See [the desktop evaluation](../../docs/r6-desktop-app-evaluation.md) for current
-automated evidence and remaining R6/R3 boundaries.
+See [the desktop evaluation](../../docs/evaluations/desktop-app.md) for current
+automated evidence and what remains open.

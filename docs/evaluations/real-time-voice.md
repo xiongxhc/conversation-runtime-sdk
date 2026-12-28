@@ -1,4 +1,4 @@
-# R3 Real-Time Voice Evaluation — Through 2026-08-23
+# Real-time voice evaluation, through 2026-08-23
 
 ## Scope and Status
 
@@ -7,15 +7,15 @@ commit `fd6e2f12d9a4bd3d1e0869e3006d1b90ad495ff8` on
 `feature/r3-real-time-voice-loop`. It separates repository contract evidence
 from process/device and acoustic evidence.
 
-**R3 status: CLOSED by product-owner acceptance on 2026-08-23.** Repository
+**R3 status: CLOSED by human acceptance on 2026-08-23.** Repository
 code and documentation gates pass. The checked-in process/device evidence
 remains partial, and raw human/acoustic measurements are not available in this
 checkout for independent reproduction. Sections below preserve the status that
 was recorded at each earlier evaluation date.
 
-## Product-Owner Closure — 2026-08-23
+## Closure — 2026-08-23
 
-The product owner reported R3 closed after external human acceptance. This
+R3 was reported closed after external human acceptance. This
 closure supersedes the earlier milestone-status statements below but does not
 retroactively create repository evidence: the checkout still does not contain
 the raw ten-minute session, first-audible samples, audible-stop measurements, or
@@ -433,7 +433,7 @@ remaining complete-turn, continuity, network-observation, or acoustic gates.
 
 No second recording device or calibrated loopback track was available. The
 required procedure is documented in
-[`tests/voice/acoustic/README.md`](../tests/voice/acoustic/README.md).
+[`tests/voice/acoustic/README.md`](../../tests/voice/acoustic/README.md).
 
 `first_playable_audio_ms` means Rust has a validated PCM frame.
 `first_sidecar_accept_ms` and `playback_render_ack_ms` are process/device

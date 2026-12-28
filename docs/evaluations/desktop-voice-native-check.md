@@ -1,4 +1,4 @@
-# R6 Desktop Voice Session Native Check
+# Desktop voice: checks on a real Mac
 
 **Status:** Not yet run for the current branch.
 

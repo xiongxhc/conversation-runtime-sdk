@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import type { ConversationSummary, HistoryRevision } from "../../history/conversation-history.js";
 import { Icon, type IconName } from "../Icon.js";
@@ -15,8 +15,9 @@ export interface SidebarProps {
   chatsProblem?: string;
   memory: Availability & { waiting: number };
   newChat: Availability;
-  /** On a narrow window the sidebar is a drawer. */
+  /** On a narrow window the sidebar is a drawer, opened with the button in `opener`. */
   open: boolean;
+  opener: RefObject<HTMLButtonElement | null>;
   personality: Availability;
   place: SidebarPlace;
   onClose(): void;
@@ -25,6 +26,8 @@ export interface SidebarProps {
   onNewChat(): void;
   onOpenChat(id: string): void;
   onPersonality(): void;
+  /** Reads the chats again; absent when that would not help. */
+  onRetryChats?: () => void;
 }
 
 export function Sidebar({
@@ -34,6 +37,7 @@ export function Sidebar({
   memory,
   newChat,
   open,
+  opener,
   personality,
   place,
   onClose,
@@ -42,6 +46,7 @@ export function Sidebar({
   onNewChat,
   onOpenChat,
   onPersonality,
+  onRetryChats,
 }: SidebarProps) {
   const [confirmId, setConfirmId] = useState<string>();
   const [deletingId, setDeletingId] = useState<string>();
@@ -50,6 +55,25 @@ export function Sidebar({
   const deleteButtons = useRef(new Map<string, HTMLButtonElement>());
   const confirmButton = useRef<HTMLButtonElement>(null);
   const newChatButton = useRef<HTMLButtonElement>(null);
+  const drawer = useRef<HTMLElement>(null);
+  const onCloseRef = useRef(onClose);
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose;
+  });
+  useEffect(() => {
+    if (!open) return;
+    const element = drawer.current!;
+    (element.querySelector<HTMLElement>("[aria-current=page]") ?? newChatButton.current)?.focus();
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onCloseRef.current();
+    };
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("keydown", escape);
+      // It is out of sight now, so the focus must not stay in it.
+      if (element.contains(document.activeElement)) opener.current?.focus();
+    };
+  }, [open, opener]);
 
   useEffect(() => {
     if (confirmId) confirmButton.current?.focus();
@@ -156,9 +180,7 @@ export function Sidebar({
         aria-label="Chats and settings"
         className="sidebar"
         data-open={open || undefined}
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && open) onClose();
-        }}
+        ref={drawer}
       >
         <div className="sidebar-top" data-tauri-drag-region="" />
         <PlaceButton
@@ -170,7 +192,12 @@ export function Sidebar({
           title="New chat (⌘N)"
         />
         <div className="chat-list">
-          {chatsProblem ? <p className="problem sidebar-note" role="alert">{chatsProblem}</p> : null}
+          {chatsProblem ? (
+            <div className="sidebar-note" role="alert">
+              <p className="problem">{chatsProblem}</p>
+              {onRetryChats ? <button className="button" onClick={onRetryChats} type="button">Try again</button> : null}
+            </div>
+          ) : null}
           {groupChats(chats, Date.now()).map((group) => (
             <section aria-label={group.label} key={group.label}>
               <h2>{group.label}</h2>

@@ -9,6 +9,7 @@ import type {
 } from "conversation-runtime/browser";
 
 import type { DesktopSession } from "../App.js";
+import { focusLater } from "./focus.js";
 import { answerMemory, isWaiting, memoryFailure, type MemoryAnswer } from "./memory-actions.js";
 
 export interface MemoryPaneProps {
@@ -85,9 +86,12 @@ export function MemoryPane({
     if (available) void load(null, true);
     return () => {
       listRun.current += 1;
-      openRun.current += 1;
     };
   }, [available, refreshSignal, session]);
+  // Not with the list: details being read stay wanted when it is read again.
+  useEffect(() => () => {
+    openRun.current += 1;
+  }, [session]);
   useEffect(() => {
     if (askingId !== undefined) confirmButton.current?.focus();
   }, [askingId]);
@@ -413,9 +417,4 @@ function words(value: string): string {
 function keep(map: Map<bigint, HTMLButtonElement>, id: bigint, button: HTMLButtonElement | null) {
   if (button) map.set(id, button);
   else map.delete(id);
-}
-
-/** After React has shown the change that made the old place disappear. */
-function focusLater(target: () => HTMLElement | null | undefined) {
-  setTimeout(() => target()?.focus(), 0);
 }

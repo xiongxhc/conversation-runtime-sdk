@@ -19,10 +19,14 @@ import {
   message,
   ready,
   renderApp,
+  storedConversation,
 } from "./support.js";
 import type { DesktopSession } from "../src/App.js";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 function replying(transcript = "Continue", response = "Working"): ConversationSessionState {
   const turn = conversationTurn(1n, transcript, response, "streaming");
@@ -35,6 +39,7 @@ function type(text: string) {
 
 describe("writing and reading", () => {
   it("sends with Enter, shows the reply as it is written, stops it, and marks it stopped", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const session = new FakeSession(localState());
     renderApp({ session });
     await ready();
@@ -49,6 +54,7 @@ describe("writing and reading", () => {
     act(() => session.emit(replying("Explain the tide", "It is **going** out")));
     expect(screen.getByText("going").tagName).toBe("STRONG");
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    act(() => vi.advanceTimersByTime(400));
     fireEvent.click(button("Stop"));
     await waitFor(() => expect(session.interrupt).toHaveBeenCalledOnce());
 
@@ -170,6 +176,33 @@ describe("writing and reading", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(button("Private")).toBeTruthy();
   });
+
+  it("does not stop the reply with the second click of a double click on Send", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const session = new FakeSession(localState());
+    renderApp({ session });
+    await ready();
+    type("Tell me a story");
+    fireEvent.click(button("Send"));
+    act(() => session.emit(replying("Tell me a story", "Once")));
+    fireEvent.click(button("Stop"));
+    expect(session.interrupt).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(400));
+    fireEvent.click(button("Stop"));
+    expect(session.interrupt).toHaveBeenCalledOnce();
+  });
+
+  it("does not announce a reply that is spoken aloud", async () => {
+    const said = [conversationTurn(1n, "Hello", "Hi")];
+    const session = new FakeSession(configuredVoiceState({ turns: said, voice: activeVoice() }));
+    renderApp({ session });
+    await ready();
+    act(() => session.emit(configuredVoiceState({
+      turns: [...said, conversationTurn(2n, "And now?", "Read by the voice")],
+      voice: activeVoice(),
+    })));
+    expect(screen.getAllByText("Read by the voice")).toHaveLength(1);
+  });
 });
 
 describe("a new chat", () => {
@@ -242,6 +275,59 @@ describe("a new chat", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("could not start");
     expect(button("Try again")).toBeTruthy();
   });
+
+  it("keeps what was being typed", async () => {
+    const [first, second] = [new FakeSession(finished), new FakeSession(localState())];
+    const connect = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    renderApp({ connectSession: connect });
+    await ready();
+    type("Half a thought");
+    fireEvent.click(button("New chat"));
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    await ready();
+    expect(message().value).toBe("Half a thought");
+  });
+
+  it("can be given up when it takes long", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const signals: AbortSignal[] = [];
+    const connect = vi.fn()
+      .mockResolvedValueOnce(new FakeSession(finished))
+      .mockImplementationOnce((_paths: unknown, signal: AbortSignal) => {
+        signals.push(signal);
+        return new Promise(() => undefined);
+      });
+    renderApp({ connectSession: connect });
+    await ready();
+    fireEvent.click(button("New chat"));
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    act(() => vi.advanceTimersByTime(3_000));
+    fireEvent.click(button("Cancel"));
+
+    expect(screen.getByRole("heading", { name: "Not connected" })).toBeTruthy();
+    expect(signals[0]!.aborted).toBe(true);
+  });
+
+  it("leaves a past chat open that was opened while it starts", async () => {
+    const pending = deferred<DesktopSession>();
+    const connect = vi.fn().mockResolvedValueOnce(new FakeSession(finished)).mockReturnValueOnce(pending.promise);
+    renderApp({ connectSession: connect, historyStore: new FakeHistoryStore([storedConversation()]) });
+    await ready();
+    fireEvent.click(button("New chat"));
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    fireEvent.click(button("Open Saved conversation"));
+    expect(await screen.findByRole("heading", { name: "Saved conversation" })).toBeTruthy();
+
+    await act(async () => pending.resolve(new FakeSession(localState())));
+
+    expect(await screen.findByRole("heading", { name: "Saved conversation" })).toBeTruthy();
+    await waitFor(() => expect(isOff("New chat")).toBe(false));
+    fireEvent.click(button("New chat"));
+    // The new chat was already there, empty: only the cursor moves into it.
+    await waitFor(() => expect(document.activeElement).toBe(message()));
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("what can be opened", () => {
@@ -313,6 +399,28 @@ describe("what can be opened", () => {
     fireEvent.click(button("Not fully private"));
     expect(screen.getByText("Some parts run outside this Mac")).toBeTruthy();
     expect(screen.queryByText("Everything stays on this Mac")).toBeNull();
+  });
+
+  it("opens the narrow drawer with the focus in it, and never leaves the focus behind", async () => {
+    renderApp({ session: new FakeSession(memoryState()) });
+    await ready();
+    const opener = button("Chats and settings");
+    const drawer = screen.getByRole("navigation", { name: "Chats and settings" });
+
+    fireEvent.click(opener);
+    expect(drawer.hasAttribute("data-open")).toBe(true);
+    expect(drawer.contains(document.activeElement)).toBe(true);
+    // From anywhere, also from the button that opened it.
+    opener.focus();
+    fireEvent.keyDown(opener, { key: "Escape" });
+    expect(drawer.hasAttribute("data-open")).toBe(false);
+
+    fireEvent.click(opener);
+    button("Memory").focus();
+    fireEvent.click(button("Memory"));
+    expect(drawer.hasAttribute("data-open")).toBe(false);
+    expect(document.activeElement).toBe(opener);
+    expect(screen.getByRole("heading", { name: "Memory" })).toBeTruthy();
   });
 });
 

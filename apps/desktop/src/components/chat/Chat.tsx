@@ -28,6 +28,8 @@ export type ChatTurn = {
 export type ChatAction = Availability & { onSelect(): void };
 
 export interface ChatProps {
+  /** Something about the assistant itself that has to be decided first. */
+  banner?: ReactNode;
   carried?: { title: string; exchanges: readonly { user: string; assistant: string }[] };
   composer: {
     canSend: boolean;
@@ -38,11 +40,11 @@ export interface ChatProps {
     ref: RefObject<HTMLTextAreaElement | null>;
     value: string;
   };
-  /** The assistant itself is not usable. */
-  fault?: { message: string; restart: ChatAction; changeSetup: ChatAction };
   /** Smaller trouble that does not stop the chat. */
   notice?: string;
   remembered: Pick<Remembered, "forget" | "keep" | "lines" | "unread"> & { canAnswer: boolean };
+  /** Replies are read by the companion's own voice, so they are not announced as well. */
+  spoken: boolean;
   /** A new chat is on its way: empty, and not yet able to answer. */
   starting: boolean;
   streaming: boolean;
@@ -65,11 +67,12 @@ const followDistance = 48;
 const composerLines = 8;
 
 export function Chat({
+  banner,
   carried,
   composer,
-  fault,
   notice,
   remembered,
+  spoken,
   starting,
   streaming,
   talk,
@@ -85,7 +88,7 @@ export function Chat({
 }: ChatProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
-  const announcement = useAnnouncement(turns, remembered.lines, voiceBar !== undefined);
+  const announcement = useAnnouncement(turns, remembered.lines, spoken);
   const empty = turns.length === 0 && !carried;
 
   useLayoutEffect(() => {
@@ -118,6 +121,7 @@ export function Chat({
       <MemoryLines
         canAnswer={remembered.canAnswer}
         lines={lines}
+        next={composer.ref}
         onForget={remembered.forget}
         onKeep={remembered.keep}
       />
@@ -169,15 +173,7 @@ export function Chat({
       </div>
 
       <div className="chat-foot">
-        {fault ? (
-          <div className="fault" role="alert">
-            <p>{fault.message}</p>
-            <div className="ask">
-              <ActionButton action={fault.restart} className="button" label="Restart" />
-              <ActionButton action={fault.changeSetup} className="button button-quiet" label="Change setup" />
-            </div>
-          </div>
-        ) : null}
+        {banner}
         {notice ? <p className="chat-hint" role="status">{notice}</p> : null}
         {voiceBar}
         <form
@@ -294,20 +290,6 @@ export function TurnView({ live = false, onRetry, turn }: {
         </div>
       ) : null}
     </article>
-  );
-}
-
-function ActionButton({ action, className, label }: { action: ChatAction; className: string; label: string }) {
-  return (
-    <button
-      className={className}
-      disabled={!action.enabled}
-      onClick={action.onSelect}
-      title={action.enabled ? undefined : action.reason}
-      type="button"
-    >
-      {label}
-    </button>
   );
 }
 

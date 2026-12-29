@@ -93,8 +93,8 @@ running, but the service must be available before the first text or spoken turn.
 ## Voice Behavior
 
 - Pressing the pearl starts the microphone and opens the voice room. Nothing
-  else starts it. The room says it is waiting for permission until the sidecar
-  confirms that it is listening.
+  else starts it. The room says "Starting" until the sidecar confirms that it is
+  listening, and after a moment adds that macOS may ask for the microphone.
 - Typed and finalized spoken turns appear in one chat and use one bounded
   runtime context. Partial ASR text is display-only and is not saved.
 - Focusing the composer pauses capture before typed send. Send remains disabled

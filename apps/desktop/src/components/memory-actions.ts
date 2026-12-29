@@ -53,15 +53,16 @@ export function isWaiting(record: Pick<MemorySummary, "state">): boolean {
   return record.state === "candidate";
 }
 
-export async function countWaiting(
+/** The page that was read and all that follow it. */
+export async function readToEnd(
   session: Pick<DesktopSession, "listMemories">,
   first: MemoryPage,
-): Promise<number> {
+): Promise<MemorySummary[]> {
+  const records = [...first.records];
   let page = first;
-  let waiting = page.records.filter(isWaiting).length;
   while (page.nextCursor) {
     page = await session.listMemories(page.nextCursor);
-    waiting += page.records.filter(isWaiting).length;
+    records.push(...page.records);
   }
-  return waiting;
+  return records;
 }

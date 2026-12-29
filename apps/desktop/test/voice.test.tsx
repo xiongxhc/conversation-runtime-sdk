@@ -149,6 +149,26 @@ describe("talking", () => {
     act(() => session.emit(configuredVoiceState({ turns: said })));
     noRoom();
   });
+
+  it("keeps everything behind the room out of reach", async () => {
+    renderApp({ session: new FakeSession(speaking()) });
+    await ready();
+    const behind = message().closest(".shell")!;
+    expect(behind.hasAttribute("inert")).toBe(false);
+    fireEvent.click(button("Open"));
+    expect(behind.hasAttribute("inert")).toBe(true);
+    fireEvent.click(button("Back to chat"));
+    expect(behind.hasAttribute("inert")).toBe(false);
+  });
+
+  it("gives the focus to the pearl after End in the chat", async () => {
+    const session = realistic(new FakeSession(speaking()));
+    renderApp({ session });
+    await ready();
+    button("End").focus();
+    await act(async () => fireEvent.click(button("End")));
+    expect(document.activeElement).toBe(button("Talk"));
+  });
 });
 
 describe("captions and background", () => {
@@ -298,6 +318,18 @@ describe("trouble", () => {
     await act(async () => fireEvent.click(button("End")));
     await act(async () => pause.resolve(undefined));
     expect(screen.getByRole("alert").textContent).toBe("Voice could not stop. Try again.");
+  });
+
+  it("does not claim to listen while the microphone is muted", async () => {
+    const session = new FakeSession(speaking());
+    renderApp({ session });
+    await ready();
+    fireEvent.click(button("Open"));
+    const error = { code: "adapter_failure", kind: "adapter", stage: "speech_recognizer", message: "decoder" } as const;
+    act(() => session.emit(speaking({ capture: "paused", visual: "error", error })));
+    const said = within(room()).getByRole("alert").textContent!;
+    expect(said).not.toContain("still listening");
+    expect(said).toContain("muted");
   });
 });
 

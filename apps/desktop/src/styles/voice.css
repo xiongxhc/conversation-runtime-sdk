@@ -42,6 +42,11 @@
 .voice-scene-space { flex: none; height: var(--voice-pearl); }
 .voice-state { font: 600 26px/1.3 var(--type-round); letter-spacing: -0.01em; margin-top: clamp(28px, 6vh, 52px); }
 
+.voice-hint { color: var(--quiet); font-size: 15px; margin-top: var(--space-1); }
+/* Most starts are over before it would be worth reading. */
+.voice-hint-late { animation: voice-hint 0.3s ease 1.2s both; }
+@keyframes voice-hint { from { opacity: 0; } }
+
 .voice-problem { display: grid; gap: var(--space-1); justify-items: center; margin-top: var(--space-2); max-width: 520px; text-align: center; }
 
 .voice-captions {

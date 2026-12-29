@@ -36,6 +36,8 @@ import type {
   ConversationSessionState,
   VoiceSessionState,
 } from "../runtime/conversation-session.js";
+import { Banner } from "./Banner.js";
+import { focusLater } from "./focus.js";
 import { Chat } from "./chat/Chat.js";
 import { useRemembered } from "./chat/use-remembered.js";
 import { VoiceBar } from "./chat/VoiceBar.js";
@@ -50,18 +52,27 @@ import { pearlState, VoiceFocus, voiceStateLabel } from "./VoiceFocus.js";
 
 export interface WorkspaceProps {
   historyStore: ConversationHistoryStore;
-  /** The chat to show first, such as the one a restart interrupted. */
+  initialDraft?: string;
+  /** The past chat to show first, such as the one a restart interrupted. */
   openChatId?: string;
   session: DesktopSession;
   storage: StorageLike;
+  /** Gives up on the new chat that is on its way. */
+  onCancelNewChat(): void;
+  /** Which past chat is on screen, so that it can stay there when the assistant is a new one. */
+  onPastChat(id: string | undefined): void;
   /** Each of these is called once the session has been closed. */
   onChangeSetup(): void;
   onDisconnected(): void;
-  onNewChat(): void;
-  onRestart(chatId: string | undefined): void;
+  onNewChat(next: NextChat): void;
+  onRestart(next: NextChat): void;
 }
 
+type NextChat = { draft: string; openChatId?: string };
+
 type View = "chat" | "past" | "memory" | "personality";
+/** Where the person goes when the session is closed on purpose. */
+type Exit = "new-chat" | "restart" | "setup" | "off";
 type VoiceFault = { message: string; retry: () => Promise<void> };
 type ActiveConversation = ConversationHistoryWrite & { revision?: HistoryRevision };
 type HistoryReconciliationCheckpoint = {
@@ -70,28 +81,35 @@ type HistoryReconciliationCheckpoint = {
 };
 
 const toastMs = 6_000;
+/** Long enough that a normal start is over before anyone thinks of stopping it. */
+const slowStartMs = 3_000;
+/** The second click of a double click on Send lands on Stop, which has just taken its place. */
+const doubleClickMs = 400;
 /** The native history store refuses a conversation with more turns than this. */
 const storedTurnLimit = 512;
 
 export function Workspace({
   historyStore,
+  initialDraft = "",
   openChatId,
   session,
   storage,
+  onCancelNewChat,
   onChangeSetup,
   onDisconnected,
   onNewChat,
+  onPastChat,
   onRestart,
 }: WorkspaceProps) {
   const [sessionState, setSessionState] = useState<ConversationSessionState>(session.state);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialDraft);
   const [sendNotice, setSendNotice] = useState<string>();
   const [preferences, setPreferences] = useState(() => loadPreferences(storage));
   const preferencesRef = useRef(preferences);
   const personaApplicationGeneration = useRef(0);
   const personaReplaySession = useRef<DesktopSession | undefined>(undefined);
   const [personaNotice, setPersonaNotice] = useState<string>();
-  const [view, setView] = useState<View>("chat");
+  const [view, setView] = useState<View>(openChatId ? "past" : "chat");
   const [menuOpen, setMenuOpen] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [voiceLossSeen, setVoiceLossSeen] = useState(false);
@@ -101,6 +119,9 @@ export function Workspace({
   const [selectedHistory, setSelectedHistory] = useState<ConversationHistory>();
   const [historyPath, setHistoryPath] = useState<string>();
   const [historyError, setHistoryError] = useState<string>();
+  /** Counts the readings of the list of chats; the first one failing is the only one asked for again. */
+  const [historyReading, setHistoryReading] = useState(1);
+  const [historyUnread, setHistoryUnread] = useState(false);
   const [historyReconciliationCheckpoint, setHistoryReconciliationCheckpoint] =
     useState<HistoryReconciliationCheckpoint>();
   const [pastError, setPastError] = useState<string>();
@@ -110,7 +131,12 @@ export function Workspace({
     useState<CarriedConversationContext>();
   const [operationError, setOperationError] = useState<string>();
   /** Set while the session is closed on purpose, so its end is not shown as a failure. */
-  const [leaving, setLeaving] = useState<"new-chat" | "closing">();
+  const [leaving, setLeaving] = useState<Exit>();
+  /** Where the person wanted to go when a chat could not be saved. */
+  const [heldExit, setHeldExit] = useState<Exit>();
+  const [slowStart, setSlowStart] = useState(false);
+  /** The runtime still knows a chat that was deleted, until it is started anew. */
+  const [restartOwed, setRestartOwed] = useState(false);
   /** The chat on screen: which saved chat it is, and where it begins in the session's turns. */
   const [activeChatId, setActiveChatId] = useState<string>();
   const [chatStart, setChatStart] = useState(0);
@@ -121,10 +147,16 @@ export function Workspace({
   const latestSessionState = useRef(session.state);
   const historyWrite = useRef(Promise.resolve());
   const lastSaved = useRef<{ id: string; revision: HistoryRevision } | undefined>(undefined);
+  /** What the store refused, by chat; the next successful save of a chat takes it out. */
+  const unsavedChats = useRef(new Map<string, ActiveConversation>());
+  const sentAt = useRef(0);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const content = useRef<HTMLElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const talkButton = useRef<HTMLButtonElement>(null);
   const voiceBarButton = useRef<HTMLButtonElement>(null);
   const restoreFocusAfterVoice = useRef(false);
+  const voiceEnding = useRef(false);
   const voiceHasRun = useRef(false);
   const voiceControlOperation = useRef(0);
   const typedResume = useRef<{ sessionId: bigint; turnCount: number } | undefined>(undefined);
@@ -209,8 +241,9 @@ export function Workspace({
         setHistoryPath(path);
         const reconciled = await reconcilePreparingHistory(historyStore, conversations, lastSeedOperationId);
         if (!cancelled) {
+          setHistoryUnread(false);
           setHistory((current) => mergeHistory(reconciled.conversations, current));
-          if (reconciled.activeBranch) {
+          if (reconciled.activeBranch && !currentConversation.current) {
             activateContinuationBranch(reconciled.activeBranch, {
               confirmationPending: reconciled.confirmationPending,
               focusComposer: false,
@@ -218,7 +251,9 @@ export function Workspace({
           }
         }
       } catch {
-        if (!cancelled) setHistoryError("Your past chats could not be read.");
+        if (cancelled) return;
+        setHistoryUnread(true);
+        setHistoryError("Your past chats could not be read.");
       } finally {
         if (!cancelled) {
           setHistoryReconciliationCheckpoint({ historyStore, operationId: lastSeedOperationId });
@@ -228,19 +263,35 @@ export function Workspace({
     return () => {
       cancelled = true;
     };
-  }, [historyStore, lastSeedOperationId]);
+  }, [historyReading, historyStore, lastSeedOperationId]);
   useEffect(() => {
     if (historyReconciliationPending || firstChatOpened.current) return;
     firstChatOpened.current = true;
     if (openChatId && !currentConversation.current) void openHistory(openChatId);
   }, [historyReconciliationPending]);
+  useEffect(() => {
+    onPastChat(view === "past" ? selectedHistory?.id : undefined);
+    return () => onPastChat(undefined);
+  }, [selectedHistory?.id, view]);
+  useEffect(() => {
+    if (leaving !== "new-chat") return;
+    const timer = setTimeout(() => setSlowStart(true), slowStartMs);
+    return () => {
+      clearTimeout(timer);
+      setSlowStart(false);
+    };
+  }, [leaving]);
+  useEffect(() => {
+    if (!restartOwed || busyReason !== undefined || heldExit) return;
+    void leave("new-chat");
+  }, [busyReason, heldExit, restartOwed]);
   useEffect(() => composer.current?.focus(), []);
   useEffect(() => {
-    if (voiceOpen || !restoreFocusAfterVoice.current) return;
-    restoreFocusAfterVoice.current = false;
+    if (voiceOpen || !restoreFocusAfterVoice.current || (voiceEnding.current && voiceRunning)) return;
+    restoreFocusAfterVoice.current = voiceEnding.current = false;
     // Never the message field: focusing it pauses the microphone.
-    (voiceBarButton.current ?? talkButton.current)?.focus();
-  }, [voiceOpen]);
+    (voiceBarButton.current ?? talkButton.current ?? content.current)?.focus();
+  }, [voiceOpen, voiceRunning]);
   useEffect(() => {
     const unavailable = (view === "memory" && memoryAvailable && busyReason !== undefined)
       || (view === "personality" && (!personaAvailable || busyReason !== undefined));
@@ -362,6 +413,15 @@ export function Workspace({
     };
     currentConversation.current = conversation;
     setActiveChatId(conversation.id);
+    store(conversation);
+    if (unstored.length > capacity) {
+      historyTurnOffset.current += capacity;
+      currentConversation.current = undefined;
+      persistConversation(state);
+    }
+  };
+
+  const store = (conversation: ActiveConversation) => {
     historyWrite.current = historyWrite.current.then(async () => {
       const active = currentConversation.current;
       const expectedRevision = active?.id === conversation.id
@@ -373,6 +433,10 @@ export function Workspace({
       const result = await historyStore.save(write, expectedRevision);
       const saved: ConversationHistory = { ...write, revision: result.revision };
       lastSaved.current = { id: conversation.id, revision: result.revision };
+      if (unsavedChats.current.delete(conversation.id) && unsavedChats.current.size === 0) {
+        setHistoryError((current) => current === notSavedMessage ? undefined : current);
+        setHeldExit(undefined);
+      }
       if (currentConversation.current?.id === conversation.id) {
         currentConversation.current = { ...currentConversation.current, revision: result.revision };
       }
@@ -381,13 +445,17 @@ export function Workspace({
         ...current.filter((item) => item.id !== conversation.id),
       ]);
     }).catch(() => {
-      setHistoryError("This chat could not be saved on this Mac.");
+      unsavedChats.current.set(conversation.id, conversation);
+      setHistoryError(notSavedMessage);
     });
-    if (unstored.length > capacity) {
-      historyTurnOffset.current += capacity;
-      currentConversation.current = undefined;
-      persistConversation(state);
-    }
+  };
+
+  /** Whether everything said is stored, after one more try for what was refused. */
+  const chatsStored = async (): Promise<boolean> => {
+    await historyWrite.current;
+    for (const chat of [...unsavedChats.current.values()]) store(chat);
+    await historyWrite.current;
+    return unsavedChats.current.size === 0;
   };
 
   /** What is said from now on is another chat: the runtime no longer knows the one on screen. */
@@ -404,34 +472,50 @@ export function Workspace({
     remembered.clear();
   };
 
-  /** Closes the session; false when it did not close, with the failure on screen. */
-  const closeSession = async (reason: "new-chat" | "closing"): Promise<boolean> => {
-    setLeaving(reason);
-    setOperationError(undefined);
-    await historyWrite.current;
+  /** Closes the session and goes on from there, unless something said would be lost by it. */
+  const leave = async (exit: Exit, { evenUnsaved = false } = {}) => {
+    setLeaving(exit);
+    setHeldExit(undefined);
+    const hold = () => {
+      setLeaving(undefined);
+      setHeldExit(exit);
+    };
+    if (!await chatsStored() && !evenUnsaved) return hold();
+    // Restart leads back to what was read; a chat begun after a deletion must not vanish either.
+    const interrupted = currentConversation.current?.id;
     try {
       await session.close();
     } catch {
-      setLeaving(undefined);
-      setView("chat");
-      setOperationError("The assistant did not stop cleanly. Restart it, or change the setup.");
-      return false;
+      // Restart and Change setup are the way out of just this.
+      if (exit === "new-chat" || exit === "off") {
+        setLeaving(undefined);
+        setView("chat");
+        setOperationError("The assistant did not stop cleanly. Restart it, or change the setup.");
+        return;
+      }
     }
     // Closing stores the end of the last turn.
-    await historyWrite.current;
-    return true;
+    if (!await chatsStored() && !evenUnsaved) return hold();
+    switch (exit) {
+      case "new-chat":
+        return onNewChat({ draft, openChatId: restartOwed ? interrupted : undefined });
+      case "restart":
+        return onRestart({ draft, openChatId: view === "past" ? selectedHistory?.id : interrupted });
+      case "setup":
+        return onChangeSetup();
+      default:
+        return onDisconnected();
+    }
   };
 
-  const startNewChat = async ({ evenIfEmpty = false } = {}) => {
+  const startNewChat = () => {
     setMenuOpen(false);
     if (busyReason !== undefined) return;
     setView("chat");
-    if (!evenIfEmpty && turns.length === 0 && !carried) {
-      composer.current?.focus();
-      return;
-    }
     // A new gateway is a new memory of the conversation, so this is a real new chat.
-    if (await closeSession("new-chat")) onNewChat();
+    if (restartOwed || turns.length > 0 || carried) void leave("new-chat");
+    else if (composer.current) composer.current.focus();
+    else focusLater(() => composer.current);
   };
   const startNewChatRef = useRef(startNewChat);
   startNewChatRef.current = startNewChat;
@@ -439,32 +523,15 @@ export function Workspace({
     const shortcut = (event: KeyboardEvent) => {
       if (!event.metaKey || event.shiftKey || event.altKey || event.key.toLowerCase() !== "n") return;
       event.preventDefault();
-      void startNewChatRef.current();
+      startNewChatRef.current();
     };
     document.addEventListener("keydown", shortcut);
     return () => document.removeEventListener("keydown", shortcut);
   }, []);
 
-  const disconnect = async () => {
-    if (historyReconciliationPendingRef.current) return;
-    if (await closeSession("closing")) onDisconnected();
-  };
-
-  const changeSetup = async () => {
-    if (historyReconciliationPendingRef.current) return;
-    setLeaving("closing");
-    await historyWrite.current;
-    await session.close().catch(() => undefined);
-    onChangeSetup();
-  };
-
-  const restart = async () => {
-    if (historyReconciliationPendingRef.current) return;
-    setLeaving("closing");
-    const chatId = currentConversation.current?.id;
-    await session.close().catch(() => undefined);
-    await historyWrite.current;
-    onRestart(chatId);
+  /** A way out that does not wait for a reply or voice, only for the chats to be settled. */
+  const leaveOnRequest = (exit: Exit) => {
+    if (!historyReconciliationPendingRef.current) void leave(exit);
   };
 
   const openHistory = async (id: string) => {
@@ -480,12 +547,14 @@ export function Workspace({
       if (!conversation) {
         setHistoryError("That chat no longer exists.");
         setHistory((current) => current.filter((item) => item.id !== id));
+        if (!selectedHistory) setView("chat");
         return;
       }
       setSelectedHistory(conversation);
       setView("past");
     } catch {
       setHistoryError("That chat could not be opened.");
+      if (!selectedHistory) setView("chat");
     }
   };
 
@@ -501,10 +570,10 @@ export function Workspace({
         setSelectedHistory(undefined);
         setView("chat");
       }
+      unsavedChats.current.delete(id);
       if (live) {
         beginFreshChat();
-        // The runtime still remembers what was just deleted; a new chat makes it forget.
-        void startNewChatRef.current({ evenIfEmpty: true });
+        setRestartOwed(true);
       }
     } catch (error) {
       const message = deletionProblem(error);
@@ -639,6 +708,9 @@ export function Workspace({
     setVoiceOpen(false);
   };
 
+  /** To the message field, or past it while voice is on: focusing it pauses the microphone. */
+  const focusChat = () => focusLater(() => voiceRunning ? voiceBarButton.current : composer.current);
+
   const endVoice = () => {
     typedResume.current = undefined;
     pausedForComposerSession.current = undefined;
@@ -648,7 +720,14 @@ export function Workspace({
       return;
     }
     runVoiceControl(async () => {
-      await session.stopVoice();
+      // Said beforehand: what takes the place of End is there the moment voice is over.
+      restoreFocusAfterVoice.current = voiceEnding.current = true;
+      try {
+        await session.stopVoice();
+      } catch (error) {
+        restoreFocusAfterVoice.current = voiceEnding.current = false;
+        throw error;
+      }
       closeVoice();
     }, "Voice could not stop. Try again.");
   };
@@ -705,6 +784,7 @@ export function Workspace({
     }
     setSendNotice(undefined);
     setPersonaNotice(undefined);
+    sentAt.current = Date.now();
     void Promise.resolve(session.send(transcript)).catch(() => {
       typedResume.current = undefined;
       setDraft((current) => current === "" ? draft : current);
@@ -716,6 +796,7 @@ export function Workspace({
   };
 
   const stop = async () => {
+    if (Date.now() - sentAt.current < doubleClickMs) return;
     setOperationError(undefined);
     try {
       await session.interrupt();
@@ -747,6 +828,29 @@ export function Workspace({
   const lastTurn = sessionState.turns.at(-1);
   const spokenTurn = sessionState.activeTurn ?? (voice.visual === "speaking" ? lastTurn : undefined);
   const reasonFor = (reason: string | undefined) => ({ enabled: reason === undefined, reason });
+  const whenSettled = reasonFor(historyReconciliationPending ? "Your chats are still loading." : undefined);
+  const banner = heldExit ? (
+    <Banner
+      actions={[
+        { enabled: true, label: "Try again", onSelect: () => void leave(heldExit) },
+        { enabled: true, label: "Go on without saving", onSelect: () => void leave(heldExit, { evenUnsaved: true }) },
+      ]}
+      message="I could not save this chat on this Mac, so I kept it open. Check that the disk is not full, then try again."
+    />
+  ) : needsAttention ? (
+    <Banner
+      actions={[
+        { ...whenSettled, label: "Restart", onSelect: () => leaveOnRequest("restart") },
+        { ...whenSettled, label: "Change setup", onSelect: () => leaveOnRequest("setup") },
+      ]}
+      message={operationError ?? "The assistant stopped working. Restart it to go on."}
+    />
+  ) : slowStart ? (
+    <Banner
+      actions={[{ enabled: true, label: "Cancel", onSelect: onCancelNewChat }]}
+      message="The new chat is taking longer than usual."
+    />
+  ) : undefined;
 
   return (
     <>
@@ -755,6 +859,12 @@ export function Workspace({
           activeChatId={view === "past" ? selectedHistory?.id : view === "chat" ? activeChatId : undefined}
           chats={history}
           chatsProblem={historyError}
+          onRetryChats={historyUnread
+            ? () => {
+              setHistoryError(undefined);
+              setHistoryReading((current) => current + 1);
+            }
+            : undefined}
           memory={{ ...reasonFor(memoryAvailable ? busyReason : undefined), waiting: remembered.waiting }}
           newChat={reasonFor(busyReason)}
           onClose={() => setMenuOpen(false)}
@@ -763,7 +873,7 @@ export function Workspace({
             setMenuOpen(false);
             setView("memory");
           }}
-          onNewChat={() => void startNewChat()}
+          onNewChat={startNewChat}
           onOpenChat={(id) => void openHistory(id)}
           onPersonality={() => {
             setMenuOpen(false);
@@ -771,55 +881,59 @@ export function Workspace({
             setView("personality");
           }}
           open={menuOpen}
+          opener={menuButton}
           personality={reasonFor(personaAvailable
             ? busyReason
             : "This setup does not let you change the personality.")}
           place={view}
         />
-        <main className="content">
+        <main className="content" ref={content} tabIndex={-1}>
           <header className="topbar" data-tauri-drag-region="">
             <button
               aria-expanded={menuOpen}
               aria-label="Chats and settings"
               className="icon-button menu-button"
               onClick={() => setMenuOpen(true)}
+              ref={menuButton}
               type="button"
             >
               <Icon name="menu" />
             </button>
             <StatusMenu
               attention={needsAttention}
-              changeSetup={{ ...reasonFor(leavingReason()), onSelect: () => void changeSetup() }}
+              changeSetup={{ ...reasonFor(leavingReason()), onSelect: () => leaveOnRequest("setup") }}
               disconnect={{
                 ...reasonFor(needsAttention ? "The assistant is not running." : leavingReason()),
-                onSelect: () => void disconnect(),
+                onSelect: () => leaveOnRequest("off"),
               }}
               local={status.components.every((component) => component.executionLocation === "local")}
               readings={readings()}
             />
           </header>
-          {view === "past" && selectedHistory ? (
-            <>
-              <PastChat
-                chat={selectedHistory}
-                continueChat={{
-                  ...reasonFor(leaving || historyReconciliationPending
-                    ? busyReason
-                    : continuationReason(sessionState, operationError)),
-                  onSelect: () => void continueChat(),
-                }}
-                continuing={continuing}
-                onDelete={() => deleteHistory(selectedHistory.id, selectedHistory.revision)}
-                problem={pastError}
-              />
-              {voiceBar ? <div className="chat-foot">{voiceBar}</div> : null}
-            </>
+          {view === "past" ? selectedHistory ? (
+            <PastChat
+              chat={selectedHistory}
+              continueChat={{
+                ...reasonFor(leaving || historyReconciliationPending
+                  ? busyReason
+                  : continuationReason(sessionState, operationError)),
+                onSelect: () => void continueChat(),
+              }}
+              continuing={continuing}
+              onDelete={async () => {
+                await deleteHistory(selectedHistory.id, selectedHistory.revision);
+                focusChat();
+              }}
+              problem={pastError}
+            />
+          ) : (
+            <div aria-busy="true" className="page" />
           ) : view === "memory" ? (
             <MemoryPane
               available={memoryAvailable}
               canChange={status.capabilities.includes("memory_mutation")}
-              onChanged={remembered.refreshWaiting}
-              onChangeSetup={() => void changeSetup()}
+              onChanged={remembered.refresh}
+              onChangeSetup={() => leaveOnRequest("setup")}
               refreshSignal={remembered.signal}
               session={session}
             />
@@ -835,6 +949,7 @@ export function Workspace({
             />
           ) : (
             <Chat
+              banner={banner}
               carried={carried && leaving !== "new-chat"
                 ? { title: carried.sourceTitle, exchanges: carried.exchanges }
                 : undefined}
@@ -846,19 +961,6 @@ export function Workspace({
                 ref: composer,
                 value: draft,
               }}
-              fault={needsAttention
-                ? {
-                  message: operationError ?? "The assistant stopped working. Restart it to go on.",
-                  changeSetup: {
-                    ...reasonFor(historyReconciliationPending ? "Your chats are still loading." : undefined),
-                    onSelect: () => void changeSetup(),
-                  },
-                  restart: {
-                    ...reasonFor(historyReconciliationPending ? "Your chats are still loading." : undefined),
-                    onSelect: () => void restart(),
-                  },
-                }
-                : undefined}
               notice={continuationNotice ?? personaNotice}
               onBlur={() => {
                 composerFocused.current = false;
@@ -890,6 +992,7 @@ export function Workspace({
                 lines: remembered.lines,
                 unread: remembered.unread,
               }}
+              spoken={voiceRunning}
               starting={leaving === "new-chat"}
               streaming={phase === "streaming"}
               talk={voiceConfigured
@@ -905,6 +1008,7 @@ export function Workspace({
               voiceBar={voiceBar}
             />
           )}
+          {view !== "chat" && (banner || voiceBar) ? <div className="chat-foot">{banner}{voiceBar}</div> : null}
         </main>
       </div>
       {canShowVoice ? (
@@ -938,7 +1042,7 @@ export function Workspace({
 
   function composerHint(): string | undefined {
     if (needsAttention || phase === "streaming") return undefined;
-    if (leaving) return "Getting a new chat ready…";
+    if (leaving) return leaving === "new-chat" ? "Getting a new chat ready…" : "One moment…";
     if (historyReconciliationPending) return "Your chats are still loading.";
     if (continuing) return "This chat is being made ready.";
     if (!voiceRunning) return undefined;
@@ -978,6 +1082,7 @@ export function Workspace({
   }
 }
 
+const notSavedMessage = "This chat could not be saved on this Mac.";
 const microphoneOffMessage = "The microphone could not be turned on again. Try again, or end voice.";
 
 function continuationReason(
@@ -1000,9 +1105,10 @@ function continuationReason(
 
 function voiceErrorText(voice: VoiceSessionState, running: boolean): string | undefined {
   if (voice.error) {
-    return running
+    if (!running) return `Voice stopped working. (${voice.error.message})`;
+    return voice.capture === "listening"
       ? `Something went wrong, but I'm still listening. Say it again. (${voice.error.message})`
-      : `Voice stopped working. (${voice.error.message})`;
+      : `Something went wrong, and the microphone is muted. Unmute it to say it again. (${voice.error.message})`;
   }
   return voice.session === "error" ? "Voice stopped working." : undefined;
 }

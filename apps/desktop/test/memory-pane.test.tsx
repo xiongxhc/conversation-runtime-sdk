@@ -218,6 +218,23 @@ describe("answers", () => {
     await waitFor(() => expect(session.approveMemory).toHaveBeenCalledWith(8n, 3n));
   });
 
+  it("does not keep the stored words while open details still show older ones", async () => {
+    const { refresh, session } = show([sister]);
+    fireEvent.click(await screen.findByRole("button", { name: /Xiaoyu/ }));
+    await screen.findByRole("group", { name: "Details" });
+    const changed = { ...sister, contentPreview: "Has a brother", updatedAtMs: at + 1n };
+    session.listMemories.mockResolvedValue({ records: [changed], nextCursor: null });
+    session.inspectMemory.mockResolvedValue(inspection(changed));
+    refresh();
+    await waitFor(() => expect(session.listMemories).toHaveBeenCalledTimes(2));
+
+    expect(screen.getByText("Has a sister called Xiaoyu")).toBeTruthy();
+    fireEvent.click(button("Keep"));
+    expect(await screen.findByText(/changed in the meantime/)).toBeTruthy();
+    expect(session.approveMemory).not.toHaveBeenCalled();
+    expect(screen.getByText("Has a brother")).toBeTruthy();
+  });
+
   it("only shows memories when the runtime does not allow changes", async () => {
     show([sister, coffee], { canChange: false });
     await screen.findByText("Likes pour-over coffee");

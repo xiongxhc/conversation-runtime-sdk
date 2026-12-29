@@ -46,7 +46,7 @@ describe("preferences", () => {
 
   it("rejects malformed and unsupported stored preferences", () => {
     expect(loadPreferences(storageWith("not json"))).toEqual(defaultPreferences);
-    expect(loadPreferences(storageWith({ version: 5, focusScene: "orb" }))).toEqual(defaultPreferences);
+    expect(loadPreferences(storageWith({ version: 6, focusScene: "orb" }))).toEqual(defaultPreferences);
   });
 
   it("migrates version 1 with transcript visibility forgotten by default", () => {
@@ -60,8 +60,8 @@ describe("preferences", () => {
     }));
 
     expect(preferences).toEqual({
-      version: 4,
-      focusScene: "orb",
+      version: 5,
+      focusScene: "none",
       focusIntensity: 0.8,
       focusEntry: "manual",
       rememberTranscriptVisibility: false,
@@ -84,7 +84,7 @@ describe("preferences", () => {
       }),
     );
 
-    expect(preferences).toEqual({ ...defaultPreferences, focusScene: "orb" });
+    expect(preferences).toEqual(defaultPreferences);
   });
 
   it("stores only normalized local UI preferences", () => {
@@ -92,7 +92,7 @@ describe("preferences", () => {
     const preset: PersonaPreset = { name: "Focused", persona: samplePersona };
 
     savePreferences(storage, {
-      version: 4,
+      version: 5,
       focusScene: "still-gradient",
       focusIntensity: 0.8,
       focusEntry: "manual",
@@ -104,7 +104,7 @@ describe("preferences", () => {
     });
 
     expect(JSON.parse(storage.getItem(preferencesStorageKey) ?? "")).toEqual({
-      version: 4,
+      version: 5,
       focusScene: "still-gradient",
       focusIntensity: 0.8,
       focusEntry: "manual",
@@ -128,8 +128,8 @@ describe("preferences", () => {
     }));
 
     expect(preferences).toEqual({
-      version: 4,
-      focusScene: "threads",
+      version: 5,
+      focusScene: "none",
       focusIntensity: 0.7,
       focusEntry: "manual",
       rememberTranscriptVisibility: true,
@@ -138,6 +138,15 @@ describe("preferences", () => {
       personaPresets: [],
       activePresetName: null,
     });
+  });
+
+  it("starts with the pearl after an update and keeps a scene picked since", () => {
+    const stored = { focusScene: "orb", personaPresets: [{ name: "Focused", persona: samplePersona }], activePresetName: "Focused" };
+
+    const updated = loadPreferences(storageWith({ version: 4, ...stored }));
+    expect(updated.focusScene).toBe("none");
+    expect(updated.activePresetName).toBe("Focused");
+    expect(loadPreferences(storageWith({ version: 5, ...stored })).focusScene).toBe("orb");
   });
 
   it("migrates version 3 without persona presets to empty presets", () => {
@@ -155,9 +164,9 @@ describe("preferences", () => {
     expect(preferences.activePresetName).toBeNull();
   });
 
-  it("keeps valid persona presets and an active preset name for version 4", () => {
+  it("keeps valid persona presets and an active preset name", () => {
     const preferences = loadPreferences(storageWith({
-      version: 4,
+      version: 5,
       focusScene: "orb",
       focusIntensity: 0.6,
       focusEntry: "manual",
@@ -174,7 +183,7 @@ describe("preferences", () => {
 
   it("drops persona presets with invalid names, duplicate names, or malformed persona levels", () => {
     const preferences = loadPreferences(storageWith({
-      version: 4,
+      version: 5,
       focusScene: "orb",
       focusIntensity: 0.6,
       focusEntry: "manual",
@@ -199,7 +208,7 @@ describe("preferences", () => {
 
   it("clears activePresetName when it does not match a stored preset", () => {
     const preferences = loadPreferences(storageWith({
-      version: 4,
+      version: 5,
       focusScene: "orb",
       focusIntensity: 0.6,
       focusEntry: "manual",

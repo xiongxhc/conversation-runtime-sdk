@@ -14,7 +14,7 @@ export interface PersonaPreset {
 }
 
 export interface Preferences {
-  version: 4;
+  version: 5;
   focusScene: FocusSceneId;
   focusIntensity: number;
   focusEntry: "manual";
@@ -30,7 +30,7 @@ export interface Preferences {
 export const preferencesStorageKey = "conversation-desktop.preferences";
 
 export const defaultPreferences: Preferences = {
-  version: 4,
+  version: 5,
   focusScene: "none",
   focusIntensity: 0.55,
   focusEntry: "manual",
@@ -109,7 +109,7 @@ function validatePreferences(value: unknown): Preferences {
     );
   }
 
-  if (value.version !== 4) {
+  if (value.version !== 4 && value.version !== 5) {
     return { ...defaultPreferences };
   }
 
@@ -136,8 +136,12 @@ function normalizePreferences(
   activePresetName: string | null,
 ): Preferences {
   return {
-    version: 4,
-    focusScene: isFocusSceneId(value.focusScene) ? value.focusScene : defaultPreferences.focusScene,
+    version: 5,
+    // Up to version 4 a scene was always there, chosen or not. The voice room is built around the
+    // pearl now, so only a scene picked since then takes its place.
+    focusScene: value.version === 5 && isFocusSceneId(value.focusScene)
+      ? value.focusScene
+      : defaultPreferences.focusScene,
     focusIntensity: isIntensity(value.focusIntensity) ? value.focusIntensity : defaultPreferences.focusIntensity,
     focusEntry: "manual",
     rememberTranscriptVisibility,

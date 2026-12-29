@@ -356,7 +356,6 @@ impl GatewaySession {
             store,
             language,
             settings,
-            self.runtime.context().speaker_identity_enabled(),
             clock,
             Arc::new(move |extracted| {
                 let _ = counts.send(extracted);
@@ -2963,8 +2962,8 @@ impl VoiceExchange {
     // buffered utterance belongs to a turn that has *not* ended yet: it is kept for that turn
     // rather than discarded along with this one, which would otherwise cost two exchanges
     // instead of one. A turn cancelled after its text was complete has already been taken.
-    // With identity on, the subject is the person this same turn's label opened memories for;
-    // a late or someone-new turn, or a label from another turn, extracts nothing.
+    // With identity on, the subject is who this same turn's label says its notes are about; a
+    // late or someone-new turn, or a label from another turn, extracts nothing.
     fn ended(&mut self, turn_id: TurnId) -> Option<ObservedExchange> {
         let spoken = self.spoken.take_if(|spoken| spoken.turn_id == turn_id)?;
         let (subject, certain) = if self.identity {

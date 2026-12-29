@@ -127,8 +127,6 @@ pub struct MemoryExtractor {
     language: Arc<dyn GenerationLanguageModel>,
     clock: Arc<dyn MemoryClock>,
     settings: MemoryExtractionSettings,
-    /// Whether retrieval looks at one person's memories. Without identity it looks at everyone's.
-    speaker_identity: bool,
     on_extracted: MemoryExtractionSink,
     line: Mutex<Line>,
     quiet: Notify,
@@ -210,7 +208,6 @@ impl MemoryExtractor {
         store: Arc<dyn MemoryStore>,
         language: Arc<dyn GenerationLanguageModel>,
         settings: MemoryExtractionSettings,
-        speaker_identity: bool,
         clock: Arc<dyn MemoryClock>,
         on_extracted: MemoryExtractionSink,
     ) -> Self {
@@ -219,7 +216,6 @@ impl MemoryExtractor {
             language,
             clock,
             settings,
-            speaker_identity,
             on_extracted,
             line: Mutex::new(Line::default()),
             quiet: Notify::new(),
@@ -353,7 +349,6 @@ impl MemoryExtractor {
             turn_id: batch.turn_id(),
             subject,
             certain: batch.certain(),
-            scanned: self.speaker_identity.then_some(subject),
             now,
             maximum,
             episodic_retention_days: self.settings.episodic_retention_days,
@@ -605,8 +600,6 @@ struct Write {
     turn_id: TurnId,
     subject: PersonId,
     certain: bool,
-    /// Whose records retrieval looks at, everyone's when `None`.
-    scanned: Option<PersonId>,
     now: UnixTimestampMillis,
     maximum: usize,
     episodic_retention_days: u16,
@@ -622,7 +615,10 @@ impl Write {
         notes.sort_by_key(|note| {
             !same_words(known, note).any(|old| old.state() == MemoryState::Active)
         });
-        let held = self.store.unexpired_count(self.scanned, self.now).ok()?;
+        let held = self
+            .store
+            .unexpired_count(Some(self.subject), self.now)
+            .ok()?;
         let room = MAX_MEMORY_SCAN_RECORDS.saturating_sub(held);
         let mut counts = MemoryExtractedCounts::default();
         let mut written = HashSet::new();
@@ -670,10 +666,10 @@ impl Write {
     fn replaces(&self, old: &MemoryRecord, note: &Note) -> bool {
         self.certain
             && !note.kind.requires_approval()
+            && !old.pinned()
+            && old.approval().is_none()
             && (waits_for_a_sure_voice(old)
                 || (old.state() == MemoryState::Active
-                    && !old.kind().requires_approval()
-                    && !old.pinned()
                     && local_day(old.provenance().source_timestamp()) != local_day(self.now)))
     }
 
@@ -755,7 +751,8 @@ fn same_words<'a>(
         .filter(move |record| comparable(record.content()) == content)
 }
 
-/// A record that waits for approval only because the voice that said it was unsure.
+/// A record that waits for approval although its kind does not ask for one: the voice that said it
+/// was unsure, or its approved words were changed.
 fn waits_for_a_sure_voice(record: &MemoryRecord) -> bool {
     record.state() == MemoryState::Candidate && !record.kind().requires_approval()
 }
@@ -800,7 +797,9 @@ mod tests {
 
     use conversation_memory::{MemoryStoreResult, NeverCancelled, SqliteMemoryStore};
     use conversation_model_adapters::MockGenerationLanguageModel;
-    use conversation_protocol::{MemoryRecord, MemoryRetrievalRequest};
+    use conversation_protocol::{
+        MemoryApproval, MemoryPatch, MemoryRecord, MemoryRetrievalRequest,
+    };
     use tempfile::TempDir;
 
     use super::*;
@@ -1006,39 +1005,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_speaker_identity_everyones_records_count_toward_the_scan() {
-        let (_temporary, store) = initialized_store();
-        let jack = create_jack(&store);
-        for index in 2..MAX_MEMORY_SCAN_RECORDS {
-            create_semantic(&store, &format!("fact {index}"));
-        }
-        let model = MockGenerationLanguageModel::new([
-            r#"[{"kind":"semantic","content":"about jack","explicit":false,"confidence":700}]"#,
-        ]);
-        let (identified, mut counts) = extractor_for(&store, Arc::new(model), settings(3, 90));
-        identified.observe_exchange(said(1, jack, "facts", "noted"));
-        assert_eq!(next_counts(&mut counts).await.created, 1);
-
-        let model = MockGenerationLanguageModel::new([concat!(
-            r#"[{"kind":"semantic","content":"the last fact","explicit":false,"confidence":700},"#,
-            r#"{"kind":"semantic","content":"one too many","explicit":false,"confidence":700}]"#
-        )]);
-        let (extractor, mut counts) =
-            extractor_with(&store, Arc::new(model), settings(3, 90), false);
-        extractor.observe_exchange(said(2, PersonId::OWNER, "facts", "noted"));
-        assert_eq!(next_counts(&mut counts).await.created, 1);
-
-        let request =
-            MemoryRetrievalRequest::new(TurnId::new(3), "the last fact", timestamp(NOW), 4, 4_096)
-                .unwrap();
-        assert!(!store
-            .retrieve(request, &NeverCancelled)
-            .unwrap()
-            .items()
-            .is_empty());
-    }
-
-    #[tokio::test]
     async fn created_records_stop_at_the_configured_maximum() {
         let (_temporary, store) = initialized_store();
         let model = MockGenerationLanguageModel::new([concat!(
@@ -1215,6 +1181,52 @@ mod tests {
         };
         assert_eq!(day("lives in Oslo"), timestamp(NOW));
         assert_eq!(day("likes rain"), timestamp(1_000), "pinned, so untouched");
+    }
+
+    /// A copy would be active without the approval, or lose the pin.
+    #[tokio::test]
+    async fn what_someone_approved_or_pinned_is_not_replaced_when_it_is_said_again() {
+        let (_temporary, store) = initialized_store();
+        let approved = |content: &str| {
+            let model_note = MemoryDraft::new(
+                MemoryKind::Semantic,
+                content,
+                provenance(MemoryProvenanceKind::UserProvided, 1_000),
+                MemoryConfidence::new(900).unwrap(),
+                timestamp(1_000),
+                MemoryRetention::UntilDeleted,
+            );
+            let waiting = store.create(model_note.unwrap().awaiting_approval());
+            let waiting = waiting.unwrap();
+            let approval =
+                MemoryApproval::new("yes", "local-user", timestamp(2_000), waiting.revision());
+            store.approve(waiting.id(), approval.unwrap()).unwrap()
+        };
+        let home = approved("lives in Oslo");
+        let drink = approved("likes tea");
+        let drink = store
+            .set_pinned(drink.id(), drink.revision(), true, timestamp(3_000))
+            .unwrap();
+        let reworded = MemoryPatch::new(
+            drink.revision(),
+            Some("likes green tea".to_owned()),
+            None,
+            None,
+            timestamp(4_000),
+            provenance(MemoryProvenanceKind::UserEdited, 4_000),
+        );
+        let drink = store.edit(drink.id(), reworded.unwrap()).unwrap();
+        assert_eq!(drink.state(), MemoryState::Candidate);
+        let model = MockGenerationLanguageModel::new([concat!(
+            r#"[{"kind":"semantic","content":"lives in Oslo","explicit":true,"confidence":900},"#,
+            r#"{"kind":"semantic","content":"likes green tea","explicit":true,"confidence":900}]"#
+        )]);
+        let (extractor, _counts) = extractor_for(&store, Arc::new(model), settings(3, 90));
+
+        extractor.observe_exchange(said(1, PersonId::OWNER, "Oslo, and green tea", "ok"));
+        wait_for_idle(&extractor).await;
+
+        assert_eq!(store.list(timestamp(NOW)).unwrap(), [home, drink]);
     }
 
     #[tokio::test]
@@ -1547,24 +1559,11 @@ mod tests {
         Arc<MemoryExtractor>,
         mpsc::UnboundedReceiver<MemoryExtractedCounts>,
     ) {
-        extractor_with(store, language, settings, true)
-    }
-
-    fn extractor_with(
-        store: &SqliteMemoryStore,
-        language: Arc<dyn GenerationLanguageModel>,
-        settings: MemoryExtractionSettings,
-        speaker_identity: bool,
-    ) -> (
-        Arc<MemoryExtractor>,
-        mpsc::UnboundedReceiver<MemoryExtractedCounts>,
-    ) {
         let (sender, receiver) = mpsc::unbounded_channel();
         let extractor = Arc::new(MemoryExtractor::new(
             Arc::new(store.clone()),
             language,
             settings,
-            speaker_identity,
             Arc::new(FixedClock(timestamp(NOW))),
             Arc::new(move |counts| {
                 let _ = sender.send(counts);
@@ -1617,14 +1616,7 @@ mod tests {
                 MemoryDraft::new(
                     MemoryKind::Semantic,
                     content,
-                    MemoryProvenance::new(
-                        MemoryProvenanceKind::UserProvided,
-                        "extraction-test",
-                        timestamp(1_000),
-                        "local-user",
-                        None,
-                    )
-                    .unwrap(),
+                    provenance(MemoryProvenanceKind::UserProvided, 1_000),
                     MemoryConfidence::new(900).unwrap(),
                     timestamp(1_000),
                     MemoryRetention::UntilDeleted,
@@ -1632,6 +1624,10 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
+    }
+
+    fn provenance(kind: MemoryProvenanceKind, at: i64) -> MemoryProvenance {
+        MemoryProvenance::new(kind, "extraction-test", timestamp(at), "local-user", None).unwrap()
     }
 
     fn initialized_store() -> (TempDir, SqliteMemoryStore) {

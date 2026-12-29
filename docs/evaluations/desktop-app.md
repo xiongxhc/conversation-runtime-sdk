@@ -1,18 +1,38 @@
 # Desktop app evaluation
 
-**Date:** 2026-09-02
+**Date:** 2026-12-29
 **Scope:** Public SDK, compiled local gateway voice lane, shared typed/spoken
-desktop session model, Session Management and Continuation, live-capable Voice
-Focus, and native-acceptance boundary
+desktop session model, Session Management and Continuation, the redesigned
+screens, and native-acceptance boundary
+
+## Redesign of 2026-12-29
+
+The app was rebuilt as a companion instead of a control panel. It connects by
+itself, keeps past chats in a sidebar, starts voice with one press of the pearl,
+shows in the chat what it just remembered, and keeps runtime details in one menu.
+
+| Check | Result |
+| --- | --- |
+| Desktop tests | 19 files, 299 passed |
+| Type checks, production build, scene chunks | passed |
+| Window settings and permissions | `cargo check --locked -p conversation-desktop` passed |
+| Layout, from screenshots with a scripted runtime in Chromium | All screens, the main ones in light and dark, at 1120x760, 900x680, 600x760, 600x560, and 560x380 (the first size at 200% zoom) |
+| Layout in WebKit, the engine the app uses | Chat, voice room, and Personality |
+| Text contrast | At least 4.8:1 for quiet, accent, and error text on every background, in both themes |
+
+The screenshots were judged by the developing agent. Nobody has yet seen the new
+screens in the native window, used them with a real microphone, or tried them
+with VoiceOver. The sections below describe the runtime work underneath, which
+the redesign did not change.
 
 ## Result
 
 The R6 desktop voice-session slice passes the complete mechanical gate. The
 desktop now consumes the public voice-session surface rather than presenting an
-idle-only shell: explicit Start, acknowledged capture pause/resume, Stop,
+idle-only shell: explicit start, acknowledged capture pause/resume, stop,
 shared typed/spoken history, recoverable failure, background microphone status,
-Voice Focus exit choices, persona inspection/update, candidate-memory approval,
-and revision-bound memory deletion are implemented and independently reviewed.
+persona inspection/update, candidate-memory approval, and revision-bound memory
+deletion are implemented and independently reviewed.
 
 This is deterministic and compiled integration evidence, not native acoustic
 evidence. No current-branch human observation is recorded for microphone
@@ -25,7 +45,7 @@ raw human and acoustic observations are not stored in this checkout.
 Task 5 is implemented and independently reviewed. It provides four native
 setup commands for bounded loopback discovery, numeric-only model benchmarking,
 private configuration preparation, and temporary-provider ownership cleanup.
-The guided React setup UI, bundle/DMG, signing/install work, final packaging
+The first-run screen uses them. Bundle/DMG, signing/install work, final packaging
 and release evidence, and real-device acceptance remain open.
 
 Session Management and Continuation is implemented across desktop schema-2
@@ -50,7 +70,7 @@ not cascade into copied branch context.
 | Public `conversation-runtime` SDK | Strict protocol-v1/v2 validation, Ready-version-aware encoding/decoding, bounded framing, request correlation, context seeding, typed/voice lifecycle streams, transport-neutral client, Node stdio transport, browser-safe entry. |
 | Rust runtime | Monotonic typed/spoken identifiers, one-active-turn arbitration, shared completed context, persona/quality decisions, optional memory, cancellation, backpressure, terminals. |
 | Local gateway reference host | Private config loading, local adapter composition, shared runtime/context ownership, framed stdio, gateway and sidecar cleanup; no network listener. |
-| Tauri desktop reference app | Explicit microphone intent, shared conversation presentation, app transcript history, Focus preferences/scenes, accessibility, visible privacy and background voice status. |
+| Tauri desktop reference app | Explicit microphone intent, shared conversation presentation, app transcript history, voice room preferences/scenes, accessibility, visible privacy and background voice status. |
 
 The public gateway now speaks protocol v2, including
 `conversation_context_seed` and the nullable last seed operation ID. The
@@ -64,18 +84,18 @@ remain separate version domains. Unsupported versions fail explicitly.
 | Surface | Current evidence | Boundary |
 | --- | --- | --- |
 | Shared conversation | Runtime and compiled SDK tests prove typed→spoken→typed turns preserve completed history and monotonic identities through one context. | Deterministic fixture content does not establish model usefulness or quality. |
-| Voice start/stop | Desktop tests prove Focus entry is idle, Start is explicit, pending start can be stopped, failure can retry, and Stop rejection restores usable state. | Physical permission and device behavior still require the native checklist. |
+| Voice start/stop | Desktop tests prove only pressing the pearl starts voice, a pending start can be stopped, a failure can be retried in the room or in the chat, and a rejected stop leaves voice usable. | Physical permission and device behavior still require the native checklist. |
 | Composer coexistence | Desktop and runtime tests prove pause acknowledgement precedes typed send and same-session resume follows typed terminal. | Human interaction timing and OS focus behavior remain a native observation. |
-| Voice Focus exit | Stop, Keep, Cancel, session replacement, pending-stop focus trap, persistent failure, and retry are test-covered. | Audible stop and child observation require native/acoustic checks. |
+| Leaving the voice room | Back to chat keeps voice on with a visible bar, End stops it, and session replacement, focus return, a failed End, and its retry are test-covered. | Audible stop and child observation require native/acoustic checks. |
 | Barge-in and cleanup | Rust tests cover generation/synthesis/queue/playback cancellation, blocked output, EOF, repeated Stop, failure, and child reaping. | No external recording proves audible-stop p95. |
 | Partial/final text | Partial hypotheses remain transient; final transcript and exact completed assistant text are retained under backpressure. | No private transcript or ASR-quality claim is recorded. |
 | History, memory, and persona | App history is local SQLite and separate from optional runtime memory. The public SDK provides memory inspection, candidate approval, revision-bound deletion, persona inspection, and persona update. | Memory creation, editing, pinning, and other management controls remain open. |
 | Session deletion and continuation | Desktop tests cover revision-CAS list/detail deletion, immutable-source branch preparation, exact bounded context selection, correlated seeding, operation-ID recovery, carried-context/live-turn separation, branch reopening, and source-deletion survival. | Automated coverage does not establish native focus feel, visual clarity, provider usefulness, spoken hardware behavior, or restart behavior in the packaged app. |
-| Focus scenes | Seven scenes, lazy chunks, hidden transcript default, preference migration, and reduced-motion fallback pass automated checks. | Native GPU appearance has not received a recorded human pass. |
+| Voice room backgrounds | Seven choices, lazy chunks, captions shown until turned off, preference migration, and reduced-motion fallback pass automated checks. | Native GPU appearance has not received a recorded human pass. |
 
 ## Complete Mechanical Gate
 
-Current Session Management verification observed on 2026-09-02 used Node.js
+The full gate observed on 2026-09-02, for Session Management, used Node.js
 v24.9.0 and npm 11.6.0 from the explicit PATH below:
 
 ```text
@@ -161,14 +181,15 @@ cargo build --locked -p conversation-runtime-gateway
 npm run desktop:dev
 ```
 
-Entering Voice Focus does not start the microphone. Select `Start voice` only
-after verifying the displayed component locality. The app never silently falls
-back to a remote provider.
+Pressing the pearl starts the microphone. The **Private** menu shows beforehand
+that everything runs on this Mac. The app never silently falls back to a remote
+provider.
 
 ## Native Acceptance Status
 
-A fresh debug macOS app bundle was inspected on 2026-09-02. These
-non-destructive checks were observed:
+A fresh debug macOS app bundle was inspected on 2026-09-02, before the redesign,
+so these observations need repeating on the new screens. These non-destructive
+checks were observed:
 
 ```text
 Native window and local connection: observed
@@ -190,7 +211,7 @@ Microphone permission observed: skipped
 Shared typed/spoken transcript: skipped
 Audible playback observed: skipped
 Audible barge-in observed: skipped
-Exit choices observed: skipped
+Back to chat and End observed: skipped
 Composer pause/resume observed: skipped
 Child cleanup observed by a human: skipped
 Permanent list/detail deletion observed: skipped
@@ -202,7 +223,7 @@ Restart recovery and v1-unavailable disclosure observed: skipped
 
 Human visual and acoustic acceptance remains a separate open gate,
 including light/dark review, narrow layout, 200% zoom, keyboard flow, carried
-context clarity, Voice Focus cohesion, and real-device acoustic judgment.
+context clarity, the voice room as a whole, and real-device acoustic judgment.
 
 Use [the native macOS checklist](desktop-voice-native-check.md) and
 keep device names, private paths, transcripts, and exact model/voice selections
@@ -211,8 +232,7 @@ in an untracked local record.
 ## Open Work
 
 - Additional runtime-memory management beyond candidate approval and deletion.
-- Guided local model setup and benchmark UI (the native setup commands are
-  available, but the React UI remains open).
+- A person's look at the redesigned screens in the native window.
 - Packaging, signing, notarization, installation, and upgrade validation.
 - Native data-mutating Session deletion/continuation, typed and spoken
   follow-up, branch reopening, source-deletion survival, restart recovery, and

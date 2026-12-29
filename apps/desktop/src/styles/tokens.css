@@ -1,0 +1,53 @@
+:root {
+  color-scheme: light dark;
+
+  --porcelain: #f7faf8;
+  --glaze: #eaf1ee;
+  --surface: #ffffff;
+  --ink: #15221d;
+  --quiet: #586a63;
+  --line: #d8e3de;
+  --jade: #1c7560;
+  --on-jade: #ffffff;
+  --apricot: #e8954a;
+  --danger: #a63a32;
+
+  --hover: rgb(21 34 29 / 0.05);
+  --pressed: rgb(21 34 29 / 0.09);
+  --float: 0 1px 2px rgb(21 34 29 / 0.05), 0 12px 32px rgb(21 34 29 / 0.11);
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  --radius-control: 8px;
+  --radius-row: 10px;
+  --radius-bubble: 20px;
+  --radius-field: 24px;
+
+  --type-round: ui-rounded, "SF Pro Rounded", -apple-system, "PingFang SC", sans-serif;
+  --type-text: -apple-system, "SF Pro Text", "PingFang SC", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --porcelain: #17211e;
+    --glaze: #1f2b27;
+    --surface: #243330;
+    --ink: #eaf2ee;
+    --quiet: #a3b5ae;
+    --line: #33443f;
+    --jade: #7fcdb6;
+    --on-jade: #0f1e19;
+    --apricot: #f3b271;
+    --danger: #ffa79e;
+
+    --hover: rgb(234 242 238 / 0.06);
+    --pressed: rgb(234 242 238 / 0.11);
+    --float: 0 1px 2px rgb(0 0 0 / 0.2), 0 14px 36px rgb(0 0 0 / 0.34);
+  }
+}

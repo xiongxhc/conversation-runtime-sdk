@@ -1,0 +1,115 @@
+/* A past chat */
+.past { flex: 1; height: auto; min-height: 0; }
+.past-head { align-items: flex-start; display: flex; gap: var(--space-3); justify-content: space-between; }
+.past-menu { position: relative; }
+.past-menu-panel { border-radius: 12px; padding: 4px; position: absolute; right: 0; top: calc(100% + 4px); white-space: nowrap; z-index: 20; }
+.past-ask { margin-top: var(--space-3); }
+.past-ask .ask { margin-left: -12px; }
+.past-note { background: var(--glaze); border-radius: 12px; margin-top: var(--space-3); padding: 10px 14px; }
+.past .turns { padding-top: var(--space-5); }
+.past .carried { padding-top: var(--space-4); }
+.past-continue { align-items: center; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding: var(--space-2) 0; }
+.past-continue .button { flex: none; }
+.past-continue p { flex: 1 1 220px; }
+
+/* Memory */
+.memory-notice:not(:empty) { margin-top: var(--space-3); }
+.memory-empty { padding-top: var(--space-5); }
+.memory-off { display: grid; gap: var(--space-1); justify-items: start; padding-top: var(--space-4); }
+.memory-off .button { margin: var(--space-2) 0 0 -12px; }
+.memory-group { margin-top: var(--space-5); }
+.memory-group > h2 { margin-bottom: var(--space-1); }
+.memory { border-radius: 12px; margin: 0 -12px; }
+.memory:hover { background: var(--hover); }
+.memory-main { align-items: center; display: flex; gap: var(--space-2); padding-right: 6px; }
+.memory-open { border-radius: 12px; flex: 1; min-width: 0; padding: 8px 12px; text-align: left; }
+.memory-text { display: block; overflow-wrap: anywhere; }
+.memory-date { color: var(--quiet); display: flex; font-size: 13px; gap: var(--space-3); line-height: 1.45; }
+.memory-answers { flex: none; }
+.memory-forget { opacity: 0; }
+.memory:hover .memory-forget, .memory:focus-within .memory-forget { opacity: 1; }
+.memory-ask { padding: 0 6px 6px 12px; }
+.memory-details { color: var(--quiet); font-size: 14px; padding: 2px 12px 12px; }
+.memory-details dl { display: grid; gap: 4px; }
+.memory-details dl > div { display: grid; gap: var(--space-3); grid-template-columns: 112px minmax(0, 1fr); }
+.memory-details dd { color: var(--ink); overflow-wrap: anywhere; }
+.memory-details h3 { color: var(--ink); font: 600 14px/1.5 var(--type-text); margin-top: var(--space-3); }
+.memory-details li { overflow-wrap: anywhere; }
+
+/* What is behind "more", closed until asked for */
+.more { margin-top: var(--space-4); }
+.more > summary { color: var(--quiet); font-weight: 500; width: fit-content; }
+.more > summary:hover { color: var(--ink); }
+.memory-details .more { margin-top: var(--space-2); }
+.memory-details .more > dl { margin-top: var(--space-2); }
+.more-line { align-items: center; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.more-line .field { flex: 1 1 220px; width: auto; }
+
+/* Personality */
+.modes { display: grid; margin: var(--space-4) -12px 0; }
+.mode { align-items: center; border-radius: 12px; cursor: pointer; display: grid; gap: 0 12px; grid-template-columns: 20px minmax(0, 1fr); padding: 9px 12px; }
+.mode:hover { background: var(--hover); }
+.mode:has(input:checked) { background: var(--glaze); }
+.mode-name { font-family: var(--type-round); font-weight: 600; }
+.mode .quiet { grid-column: 2; line-height: 1.45; }
+
+.tune-title { margin-top: var(--space-6); }
+.tune { display: grid; gap: 4px; margin-top: var(--space-2); }
+.level { align-items: center; display: grid; gap: var(--space-4); grid-template-columns: 104px minmax(0, 1fr) 104px; min-height: 36px; }
+.level-low { text-align: right; }
+.level-low, .level-high { color: var(--quiet); }
+.level input { width: 100%; }
+
+.save-line { align-items: center; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); margin-top: var(--space-5); }
+.presets { margin: var(--space-1) 0 var(--space-3); }
+.presets li { align-items: center; display: flex; gap: var(--space-1); min-height: 42px; }
+.preset-name { flex: 1; font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
+
+/* Radios, sliders and the switch, in the app's own colours */
+input[type="radio"] {
+  appearance: none;
+  border: 1.5px solid var(--quiet);
+  border-radius: 50%;
+  display: grid;
+  flex: none;
+  height: 18px;
+  margin: 0;
+  place-content: center;
+  width: 18px;
+}
+input[type="radio"]:checked { border: 5.5px solid var(--jade); }
+
+input[type="range"] {
+  --level: 50%;
+  appearance: none;
+  background: linear-gradient(to right, var(--jade) var(--level), var(--line) var(--level)) center / 100% 4px no-repeat;
+  border-radius: 12px;
+  cursor: pointer;
+  height: 24px;
+  margin: 0;
+}
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  box-shadow: 0 1px 4px rgb(21 34 29 / 0.24);
+  height: 22px;
+  width: 22px;
+}
+
+@media (prefers-color-scheme: dark) {
+  input[type="range"]::-webkit-slider-thumb { background: var(--ink); border-color: transparent; }
+}
+
+.switch { background: var(--line); border-radius: 13px; flex: none; height: 26px; position: relative; transition: background 0.18s ease; width: 44px; }
+.switch::after { background: #fff; border-radius: 50%; box-shadow: 0 1px 3px rgb(0 0 0 / 0.25); content: ""; height: 22px; left: 2px; position: absolute; top: 2px; transition: transform 0.18s ease; width: 22px; }
+.switch[aria-checked="true"] { background: var(--jade); }
+.switch[aria-checked="true"]::after { transform: translateX(18px); }
+.switch:disabled { opacity: 0.6; }
+
+@media (max-width: 760px) {
+  .level { gap: var(--space-2); grid-template-columns: 84px minmax(0, 1fr) 84px; }
+  .level-low, .level-high { font-size: 13px; line-height: 1.3; }
+  .memory-forget { opacity: 1; }
+}

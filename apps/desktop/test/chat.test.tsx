@@ -1,0 +1,376 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { ConversationSessionState } from "../src/runtime/conversation-session.js";
+import {
+  activeVoice,
+  button,
+  commandRejection,
+  configuredVoiceState,
+  conversationTurn,
+  deferred,
+  FakeHistoryStore,
+  FakeSession,
+  isOff,
+  localState,
+  memoryState,
+  message,
+  ready,
+  renderApp,
+} from "./support.js";
+import type { DesktopSession } from "../src/App.js";
+
+afterEach(cleanup);
+
+function replying(transcript = "Continue", response = "Working"): ConversationSessionState {
+  const turn = conversationTurn(1n, transcript, response, "streaming");
+  return localState({ phase: "streaming", turns: [turn], activeTurn: turn });
+}
+
+function type(text: string) {
+  fireEvent.change(message(), { target: { value: text } });
+}
+
+describe("writing and reading", () => {
+  it("sends with Enter, shows the reply as it is written, stops it, and marks it stopped", async () => {
+    const session = new FakeSession(localState());
+    renderApp({ session });
+    await ready();
+    expect(document.activeElement).toBe(message());
+    type("Explain the tide");
+    fireEvent.keyDown(message(), { key: "Enter" });
+    expect(session.send).toHaveBeenCalledWith("Explain the tide");
+    expect(message().value).toBe("");
+
+    act(() => session.emit(replying("Explain the tide", "")));
+    expect(screen.getByText("Thinking")).toBeTruthy();
+    act(() => session.emit(replying("Explain the tide", "It is **going** out")));
+    expect(screen.getByText("going").tagName).toBe("STRONG");
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    fireEvent.click(button("Stop"));
+    await waitFor(() => expect(session.interrupt).toHaveBeenCalledOnce());
+
+    act(() => session.emit(localState({
+      turns: [conversationTurn(1n, "Explain the tide", "It is going", "cancelled")],
+    })));
+    expect(screen.getByText("Stopped")).toBeTruthy();
+  });
+
+  it("breaks the line with Shift or Option and never sends while an input method is choosing", async () => {
+    const session = new FakeSession(localState());
+    renderApp({ session });
+    await ready();
+    type("今天");
+
+    fireEvent.keyDown(message(), { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(message(), { key: "Enter", altKey: true });
+    fireEvent.keyDown(message(), { key: "Enter", isComposing: true });
+    // What WebKit sends for the Enter that accepts a choice: composing is already over.
+    fireEvent.keyDown(message(), { key: "Enter", isComposing: false, keyCode: 229 });
+    expect(session.send).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(message(), { key: "Enter", keyCode: 13 });
+    expect(session.send).toHaveBeenCalledWith("今天");
+  });
+
+  it("neither sends nothing nor a second message while a reply is coming", async () => {
+    const session = new FakeSession(localState());
+    renderApp({ session });
+    await ready();
+    type("   ");
+    fireEvent.keyDown(message(), { key: "Enter" });
+    act(() => session.emit(replying()));
+    type("And another thing");
+    fireEvent.keyDown(message(), { key: "Enter" });
+
+    expect(session.send).not.toHaveBeenCalled();
+    expect(message().value).toBe("And another thing");
+  });
+
+  it("reads a finished reply aloud once and not word by word", async () => {
+    const session = new FakeSession(localState());
+    renderApp({ session });
+    await ready();
+    act(() => session.emit(replying("Hello", "Good")));
+    const log = screen.getByRole("log", { name: "Messages" });
+    expect(log.getAttribute("aria-live")).toBe("off");
+    expect(log.getAttribute("aria-busy")).toBe("true");
+    const spoken = () => screen.getAllByRole("status").map((status) => status.textContent);
+    expect(spoken()).not.toContain("Good");
+
+    act(() => session.emit(localState({ turns: [conversationTurn(1n, "Hello", "Good **morning**")] })));
+
+    expect(spoken().filter((text) => text === "Good morning")).toHaveLength(1);
+    expect(screen.getByRole("log").getAttribute("aria-busy")).toBe("false");
+  });
+
+  it.each([
+    [{ code: "adapter_failure", kind: "adapter", stage: "language_model", message: "The model gave up." } as const, "The model gave up."],
+    [undefined, "This reply could not be finished."],
+  ])("puts a failed message back into the field without sending it", async (failure, text) => {
+    const session = new FakeSession(localState({
+      turns: [{ ...conversationTurn(1n, "Please try once more", ""), state: "failed", failure }],
+    }));
+    renderApp({ session });
+    await ready();
+
+    expect(screen.getByRole("alert").textContent).toBe(text);
+    fireEvent.click(button("Try again"));
+
+    expect(message().value).toBe("Please try once more");
+    expect(document.activeElement).toBe(message());
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["x".repeat(16_385), "This message is too long to send. Shorten it and try again."],
+    ["short", "The message was not sent. Try again."],
+  ])("keeps an unsent message and says why", async (text, notice) => {
+    const session = new FakeSession(localState());
+    session.send.mockRejectedValueOnce(new Error("refused"));
+    renderApp({ session });
+    await ready();
+    type(text);
+    fireEvent.click(button("Send"));
+
+    expect(await screen.findByText(notice)).toBeTruthy();
+    expect(message().value).toBe(text);
+    expect(button("Send").disabled).toBe(false);
+    type("shorter");
+    expect(screen.queryByText(notice)).toBeNull();
+  });
+
+  it("says when Stop did not work and offers a restart", async () => {
+    const session = new FakeSession(replying());
+    session.interrupt.mockRejectedValueOnce(new Error("native stop detail"));
+    renderApp({ session });
+    await ready();
+    fireEvent.click(button("Stop"));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("The reply could not be stopped.");
+    expect(button("Restart").disabled).toBe(false);
+  });
+
+  it.each([
+    ["the runtime refuses it", replying(), commandRejection()],
+    ["the reply has just ended", localState(), new Error("no active turn to interrupt")],
+  ])("stays usable when Stop is late: %s", async (_name, after, rejection) => {
+    const session = new FakeSession(replying());
+    session.interrupt.mockImplementationOnce(async () => {
+      session.emit(after);
+      throw rejection;
+    });
+    renderApp({ session });
+    await ready();
+    await act(async () => fireEvent.click(button("Stop")));
+
+    expect(session.interrupt).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(button("Private")).toBeTruthy();
+  });
+});
+
+describe("a new chat", () => {
+  const finished = localState({ turns: [conversationTurn(1n, "Old question", "Old answer")] });
+
+  it("connects again for a fresh context and shows the empty chat at once", async () => {
+    const historyStore = new FakeHistoryStore();
+    const [first, second] = [new FakeSession(finished), new FakeSession(localState())];
+    const pending = deferred<DesktopSession>();
+    const connect = vi.fn().mockResolvedValueOnce(first).mockReturnValueOnce(pending.promise);
+    renderApp({ connectSession: connect, historyStore });
+    await ready();
+    first.close.mockImplementation(async () => {
+      first.emit({ ...finished, phase: "closed" });
+    });
+
+    fireEvent.click(button("New chat"));
+
+    expect(screen.queryByText("Old answer")).toBeNull();
+    expect(message().disabled).toBe(true);
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await act(async () => pending.resolve(second));
+    await ready();
+    expect(message().disabled).toBe(false);
+    expect(document.activeElement).toBe(message());
+    expect(button("Open Old question")).toBeTruthy();
+    type("New question");
+    fireEvent.click(button("Send"));
+    expect(second.send).toHaveBeenCalledWith("New question");
+    expect(first.send).not.toHaveBeenCalled();
+  });
+
+  it("starts with Command N, and only moves the cursor when the chat is still empty", async () => {
+    const session = new FakeSession(localState());
+    const { connect } = renderApp({ session });
+    await ready();
+    message().blur();
+    fireEvent.keyDown(document, { key: "n", metaKey: true });
+    expect(document.activeElement).toBe(message());
+    expect(session.close).not.toHaveBeenCalled();
+
+    act(() => session.emit(finished));
+    fireEvent.keyDown(document, { key: "n", metaKey: true });
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+  });
+
+  it.each([
+    ["a reply is coming", replying(), "Wait for the reply to finish, or stop it."],
+    ["voice is on", configuredVoiceState({ voice: activeVoice() }), "End voice first."],
+  ])("is off while %s and says so", async (_name, state, reason) => {
+    const session = new FakeSession(state);
+    renderApp({ session });
+    await ready();
+    expect(isOff("New chat")).toBe(true);
+    expect(button("New chat").title).toBe(reason);
+    fireEvent.click(button("New chat"));
+    fireEvent.keyDown(document, { key: "n", metaKey: true });
+    expect(session.close).not.toHaveBeenCalled();
+  });
+
+  it("shows why when the assistant does not come back", async () => {
+    const connect = vi.fn().mockResolvedValueOnce(new FakeSession(finished)).mockRejectedValueOnce(new Error("no"));
+    renderApp({ connectSession: connect });
+    await ready();
+    fireEvent.click(button("New chat"));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("could not start");
+    expect(button("Try again")).toBeTruthy();
+  });
+});
+
+describe("what can be opened", () => {
+  it.each([
+    ["a reply is coming", memoryState({ phase: "streaming", turns: [conversationTurn(1n, "Q", "A", "streaming")] })],
+    ["the assistant failed", memoryState({ phase: "failed" })],
+  ])("turns Memory and Personality off while %s, with past chats still there", async (_name, state) => {
+    const session = new FakeSession(memoryState());
+    renderApp({ historyStore: new FakeHistoryStore([]), session });
+    await ready();
+    fireEvent.click(button("Memory"));
+    expect(await screen.findByRole("heading", { name: "Memory" })).toBeTruthy();
+
+    act(() => session.emit(state));
+
+    expect(await screen.findByLabelText("Message")).toBeTruthy();
+    for (const name of ["Memory", "Personality"]) {
+      expect(isOff(name)).toBe(true);
+      expect(button(name).getAttribute("aria-describedby")).toBeTruthy();
+    }
+  });
+
+  it("says that memory is off, and never asks a runtime for what it cannot do", async () => {
+    const session = new FakeSession(localState({
+      status: { ...localState().status, capabilities: ["text"], memoryEnabled: true, memoryLocation: "local" },
+    }));
+    renderApp({ session });
+    await ready();
+    fireEvent.click(button("Personality"));
+    expect(button("Personality").title).toBe("This setup does not let you change the personality.");
+    fireEvent.click(button("Memory"));
+
+    expect(await screen.findByText("Memory is off.")).toBeTruthy();
+    expect(session.listMemories).not.toHaveBeenCalled();
+    expect(session.getPersona).not.toHaveBeenCalled();
+    fireEvent.click(button("Change setup"));
+    expect(await screen.findByRole("heading", { name: "Let's get you talking" })).toBeTruthy();
+  });
+
+  it("states only what the runtime reports in the Private menu", async () => {
+    const session = new FakeSession(configuredVoiceState({
+      voice: { ...activeVoice(), devices: { inputLabel: "Desk microphone", outputLabel: "陈的 AirPods" } },
+    }));
+    renderApp({ session });
+    await ready();
+    fireEvent.click(button("Private"));
+    const menu = screen.getByRole("group", { name: "Private" });
+    const text = menu.textContent ?? "";
+    for (const part of ["Everything stays on this Mac", "Local Model", "local-model", "Desk microphone", "陈的 AirPods", "conversations.sqlite3"]) {
+      expect(text).toContain(part);
+    }
+    expect(within(menu).getByText("Memory").nextSibling?.textContent).toBe("Off");
+    expect(text).not.toMatch(/\b(STT|LLM|TTS)\b/);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("group", { name: "Private" })).toBeNull();
+    expect(document.activeElement).toBe(button("Private"));
+  });
+
+  it("does not claim privacy when a part runs elsewhere", async () => {
+    const base = localState();
+    renderApp({ session: new FakeSession(localState({
+      status: {
+        ...base.status,
+        components: [...base.status.components, { kind: "speech_synthesis", executionLocation: "remote", providerLabel: "x" }],
+      },
+    })) });
+    await ready();
+    fireEvent.click(button("Not fully private"));
+    expect(screen.getByText("Some parts run outside this Mac")).toBeTruthy();
+    expect(screen.queryByText("Everything stays on this Mac")).toBeNull();
+  });
+});
+
+describe("what is saved", () => {
+  it("keeps partial speech out and stores finished spoken turns", async () => {
+    const historyStore = new FakeHistoryStore();
+    const session = new FakeSession(localState());
+    renderApp({ historyStore, session });
+    await ready();
+    act(() => session.emit(configuredVoiceState({
+      voice: { ...activeVoice(), partialTranscript: "unfinished words", lastHeardTranscript: "unfinished words" },
+    })));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(historyStore.saved).toHaveLength(0);
+
+    act(() => session.emit(configuredVoiceState({
+      turns: [conversationTurn(1n, "Spoken question", "Spoken answer")],
+      voice: activeVoice(),
+    })));
+    await waitFor(() => expect(historyStore.saved).toHaveLength(1));
+    expect(historyStore.saved[0]!.turns).toEqual([{
+      turnId: "1",
+      transcript: "Spoken question",
+      response: "Spoken answer",
+      state: "completed",
+      failureMessage: null,
+      origin: "live",
+    }]);
+  });
+
+  it("makes titles that can be stored from control characters and split surrogate pairs", async () => {
+    const historyStore = new FakeHistoryStore();
+    const session = new FakeSession(localState());
+    renderApp({ historyStore, session });
+    await ready();
+    act(() => session.emit(localState({
+      turns: [conversationTurn(1n, `Fix\u0007 the \u001bbug ${"🚀".repeat(40)}`, "Done")],
+    })));
+    await waitFor(() => expect(historyStore.saved).toHaveLength(1));
+    expect(historyStore.saved[0]!.title).toBe(`Fix the bug ${"🚀".repeat(28)}…`);
+  });
+
+  it("goes on in another stored chat at the store's turn limit", async () => {
+    const historyStore = new FakeHistoryStore();
+    const session = new FakeSession(localState());
+    renderApp({ historyStore, session });
+    await ready();
+    const turns = Array.from({ length: 513 }, (_, index) =>
+      conversationTurn(BigInt(index + 1), `Question ${index + 1}`, "Answer"));
+    const save = historyStore.pauseNextSave();
+    act(() => session.emit(localState({ turns: turns.slice(0, 512) })));
+    act(() => session.emit(localState({ turns })));
+    await act(async () => save.resolve());
+
+    await waitFor(() => expect(historyStore.saved.at(-1)?.turns.at(-1)?.transcript).toBe("Question 513"));
+    const [first, second] = [historyStore.saved[0]!, historyStore.saved.at(-1)!];
+    expect(second.id).not.toBe(first.id);
+    expect([first.turns.length, second.turns.length]).toEqual([512, 1]);
+    expect(screen.queryByText("This chat could not be saved on this Mac.")).toBeNull();
+  });
+});

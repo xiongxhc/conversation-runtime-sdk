@@ -1,0 +1,109 @@
+.voice {
+  --voice-pearl: clamp(132px, min(40vw, 38vh), 340px);
+  background: var(--porcelain);
+  display: grid;
+  grid-template-rows: auto minmax(min-content, 1fr) auto;
+  inset: 0;
+  overflow: hidden auto;
+  position: fixed;
+  z-index: 50;
+}
+
+/* The scenes are made of light, so they need a dark room in both themes. */
+.voice:not([data-scene="none"]) {
+  --porcelain: #17211e;
+  --glaze: #1f2b27;
+  --surface: #243330;
+  --ink: #eaf2ee;
+  --quiet: #a3b5ae;
+  --line: #33443f;
+  --jade: #7fcdb6;
+  --on-jade: #0f1e19;
+  --danger: #ffa79e;
+  --hover: rgb(234 242 238 / 0.08);
+  --pressed: rgb(234 242 238 / 0.13);
+  color: var(--ink);
+  color-scheme: dark;
+}
+
+.voice-scene { inset: 0; pointer-events: none; position: absolute; }
+.voice > :not(.voice-scene) { position: relative; }
+
+.voice-head { padding: 10px var(--space-3) 0 80px; }
+
+.voice-room {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: var(--space-4) var(--space-5) 0;
+}
+
+.voice-scene-space { flex: none; height: var(--voice-pearl); }
+.voice-state { font: 600 26px/1.3 var(--type-round); letter-spacing: -0.01em; margin-top: clamp(28px, 6vh, 52px); }
+
+.voice-problem { display: grid; gap: var(--space-1); justify-items: center; margin-top: var(--space-2); max-width: 520px; text-align: center; }
+
+.voice-captions {
+  height: clamp(76px, 20vh, 168px);
+  margin-top: var(--space-3);
+  -webkit-mask-image: linear-gradient(transparent, #000 18px);
+  mask-image: linear-gradient(transparent, #000 18px);
+  max-width: 620px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-top: 18px;
+  text-align: center;
+  width: 100%;
+}
+
+.voice-captions > div { display: grid; font-size: 17px; gap: var(--space-2); line-height: 1.55; }
+.voice-captions p { overflow-wrap: anywhere; text-wrap: pretty; }
+.voice-heard { color: var(--quiet); }
+
+.voice-foot {
+  align-items: end;
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  padding: var(--space-3) var(--space-5) var(--space-5);
+}
+
+.voice-device { color: var(--quiet); font-size: 13px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-controls { display: flex; gap: var(--space-5); justify-content: center; }
+
+.voice-control { align-items: center; display: flex; flex-direction: column; font: 500 13px/1.4 var(--type-round); gap: 6px; min-width: 60px; }
+.voice-control-face { align-items: center; background: var(--glaze); border-radius: 50%; display: flex; height: 54px; justify-content: center; transition: background 0.15s ease; width: 54px; }
+.voice-control-face .icon { height: 24px; width: 24px; }
+.voice-control:hover:not(:disabled) .voice-control-face { background: var(--line); }
+.voice-control[aria-pressed="true"] .voice-control-face { background: color-mix(in srgb, var(--jade) 17%, var(--glaze)); color: var(--jade); }
+.voice-control[data-danger] .voice-control-face { background: #b3423a; color: #fff; }
+.voice-control[data-danger]:hover:not(:disabled) .voice-control-face { background: #9c362f; }
+.voice-control:disabled { opacity: 0.5; }
+.voice-control:focus-visible { outline: none; }
+.voice-control:focus-visible .voice-control-face { outline: 2px solid var(--jade); outline-offset: 3px; }
+
+.voice-background { align-items: center; color: var(--quiet); display: flex; font-size: 13px; gap: 6px; justify-self: end; margin-bottom: -3px; }
+.voice-background select { appearance: none; background: none; border: 0; border-radius: 6px; color: var(--ink); cursor: pointer; field-sizing: content; padding: 3px 20px 3px 6px; }
+.voice-background::after { border: solid var(--quiet); border-width: 0 1.5px 1.5px 0; content: ""; height: 5px; margin: -4px 6px 0 -20px; pointer-events: none; transform: rotate(45deg); width: 5px; }
+.voice-background select:hover { background: var(--hover); }
+
+.voice-toast { border-radius: 18px; left: 50%; padding: 8px 18px; position: absolute !important; top: 14px; transform: translateX(-50%); white-space: nowrap; }
+
+@media (max-width: 760px) {
+  .voice-foot { grid-template-columns: minmax(0, 1fr) auto; }
+  .voice-controls { grid-column: 1 / -1; order: -1; }
+}
+
+/* A short window, or a zoomed one. Everything gets smaller and shares rows, so nothing lands on the captions. */
+@media (max-height: 620px) {
+  .voice { --voice-pearl: clamp(72px, 25vh, 150px); }
+  .voice-room { padding-top: var(--space-2); }
+  .voice-state { font-size: 20px; margin-top: clamp(12px, 5vh, 28px); }
+  .voice-captions { height: clamp(66px, 20vh, 110px); margin-top: 0; }
+  .voice-captions > div { font-size: 15px; gap: var(--space-1); }
+  .voice-foot { gap: var(--space-3); grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); padding: var(--space-2) var(--space-4) var(--space-3); }
+  .voice-controls { gap: var(--space-3); grid-column: auto; order: 0; }
+  .voice-control-face { height: 44px; width: 44px; }
+  .voice-background { flex-wrap: wrap; justify-content: flex-end; row-gap: 0; }
+}

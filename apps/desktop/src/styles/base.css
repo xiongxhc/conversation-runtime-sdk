@@ -1,0 +1,148 @@
+* { box-sizing: border-box; }
+
+html, body, #root { height: 100%; margin: 0; }
+
+:root {
+  background: var(--porcelain);
+  color: var(--ink);
+  font-family: var(--type-text);
+  font-size: 15px;
+  font-synthesis: none;
+  line-height: 1.6;
+}
+
+button, input, select, textarea {
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+button { background: none; border: 0; cursor: pointer; margin: 0; padding: 0; }
+button:disabled, button[aria-disabled="true"] { cursor: default; }
+h1, h2, h3, p, pre, ul, ol, dl, dd, fieldset { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+fieldset { border: 0; min-width: 0; }
+summary { cursor: pointer; }
+code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.9em; }
+
+:focus-visible { outline: 2px solid var(--jade); outline-offset: 2px; }
+/* Focus put here by the app after something was removed, not by the keyboard. */
+[tabindex="-1"]:focus { outline: none; }
+
+::selection { background: color-mix(in srgb, var(--jade) 24%, transparent); }
+
+.icon {
+  display: block;
+  fill: none;
+  flex: none;
+  height: 20px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
+  width: 20px;
+}
+
+.icon[data-icon="more"] { stroke-width: 2.8; }
+
+.visually-hidden {
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+.quiet { color: var(--quiet); }
+
+/* Buttons. One filled action on a screen; the rest are plain words. */
+.button {
+  align-items: center;
+  border-radius: var(--radius-control);
+  color: var(--jade);
+  display: inline-flex;
+  font-family: var(--type-round);
+  font-weight: 600;
+  gap: var(--space-2);
+  justify-content: center;
+  line-height: 1.3;
+  min-height: 34px;
+  padding: 6px 12px;
+}
+
+.button:hover:not(:disabled) { background: var(--hover); }
+.button:active:not(:disabled) { background: var(--pressed); }
+.button:disabled { color: var(--quiet); opacity: 0.6; }
+.button-quiet { color: var(--quiet); }
+.button-quiet:hover:not(:disabled) { color: var(--ink); }
+.button-danger { color: var(--danger); }
+
+.button-main {
+  background: var(--jade);
+  color: var(--on-jade);
+  min-height: 42px;
+  padding: 9px 22px;
+  border-radius: 21px;
+}
+
+.button-main:hover:not(:disabled) { background: color-mix(in srgb, var(--jade) 88%, var(--ink)); }
+.button-main:active:not(:disabled) { background: color-mix(in srgb, var(--jade) 78%, var(--ink)); }
+.button-main:disabled { background: var(--glaze); color: var(--quiet); opacity: 1; }
+
+.icon-button {
+  align-items: center;
+  border-radius: 50%;
+  color: var(--quiet);
+  display: inline-flex;
+  flex: none;
+  height: 34px;
+  justify-content: center;
+  width: 34px;
+}
+
+.icon-button:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.icon-button:active:not(:disabled) { background: var(--pressed); }
+
+.field {
+  background: var(--glaze);
+  border: 1px solid transparent;
+  border-radius: 12px;
+  min-height: 40px;
+  padding: 8px 14px;
+  width: 100%;
+}
+
+.field:focus { border-color: var(--jade); outline: none; }
+.field[aria-invalid="true"] { border-color: var(--danger); }
+
+.problem { color: var(--danger); }
+
+/* A question asked in place, with its answers beside it. */
+.ask {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+
+/* Floats above the page. */
+.floating {
+  background: var(--surface);
+  border-radius: 16px;
+  box-shadow: var(--float);
+}
+
+/* Pages that are read: memory, personality, a past chat. */
+.page { height: 100%; overflow: auto; overscroll-behavior: contain; padding: 0 var(--space-6) var(--space-7); }
+.page-column { margin: 0 auto; max-width: 680px; width: 100%; }
+.page h1 { font: 600 27px/1.25 var(--type-round); letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.page h2 { font: 600 16px/1.4 var(--type-round); }
+
+@media (max-width: 760px) {
+  .page { padding: 0 var(--space-4) var(--space-6); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; scroll-behavior: auto !important; transition: none !important; }
+}

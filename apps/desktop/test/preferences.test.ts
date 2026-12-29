@@ -24,14 +24,24 @@ const samplePersona: PersonaState = {
 };
 
 describe("preferences", () => {
+  it("keeps the personality in use, and drops one it cannot trust", () => {
+    const persona = { mode: "reflective", warmth: 1, humor: 2, teasing: 3, initiative: 4, directness: 5, intimacy: 6, verbosity: 7, followUpFrequency: 8 } as const;
+    const storage = storageWith();
+    savePreferences(storage, { ...defaultPreferences, persona });
+    expect(loadPreferences(storage)).toEqual({ ...defaultPreferences, persona });
+
+    savePreferences(storage, { ...defaultPreferences, persona: { ...persona, warmth: 101 } });
+    expect(loadPreferences(storage)).toEqual(defaultPreferences);
+  });
+
   it("uses the documented defaults when no preferences are stored", () => {
     expect(loadPreferences(storageWith())).toEqual(defaultPreferences);
   });
 
-  it("falls back to Soft Aurora for unknown stored scenes", () => {
+  it("falls back to the plain room for unknown stored scenes", () => {
     const preferences = loadPreferences(storageWith({ version: 3, focusScene: "unknown" }));
 
-    expect(preferences.focusScene).toBe("soft-aurora");
+    expect(preferences.focusScene).toBe("none");
   });
 
   it("rejects malformed and unsupported stored preferences", () => {

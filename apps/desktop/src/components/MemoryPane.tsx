@@ -1,580 +1,421 @@
-import { useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import {
-  CommandRejectedError,
-  type MemoryCursor,
-  type MemoryInspection,
-  type MemoryPage,
-  type MemoryRetention,
-  type MemorySummary,
-  type RuntimeStatus,
+import type {
+  MemoryCursor,
+  MemoryInspection,
+  MemoryPage,
+  MemoryRetention,
+  MemorySummary,
 } from "conversation-runtime/browser";
 
 import type { DesktopSession } from "../App.js";
+import { answerMemory, isWaiting, memoryFailure, type MemoryAnswer } from "./memory-actions.js";
 
 export interface MemoryPaneProps {
+  /** Off when this setup keeps no memory; then the page says how to turn it on. */
+  available: boolean;
+  canChange: boolean;
+  /** Counts up when something new was remembered. */
+  refreshSignal: number;
   session: DesktopSession;
-  status: RuntimeStatus;
-  onBack(): void;
-  refreshSignal?: number;
+  onChanged(): void;
+  onChangeSetup(): void;
 }
 
-type MemoryError =
-  | {
-    message: string;
-    scope: "list";
-    cursor: MemoryCursor | null;
-    replace: boolean;
-    noticeOnSuccess?: string;
-  }
-  | {
-    message: string;
-    scope: "detail";
-  };
+type Problem = { message: string; cursor: MemoryCursor | null; replace: boolean };
 
-export function MemoryPane({ session, status, onBack, refreshSignal = 0 }: MemoryPaneProps) {
-  const [records, setRecords] = useState<MemorySummary[]>([]);
-  const [nextCursor, setNextCursor] = useState<MemoryCursor | null>();
-  const [selectedId, setSelectedId] = useState<bigint>();
-  const [inspection, setInspection] = useState<MemoryInspection>();
-  const [loadingList, setLoadingList] = useState(true);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [actionPending, setActionPending] = useState(false);
-  const [deleteConfirmationPending, setDeleteConfirmationPending] = useState(false);
-  const [error, setError] = useState<MemoryError>();
+const groups: { label: string; kinds: readonly MemorySummary["kind"][] }[] = [
+  { label: "About you", kinds: ["semantic", "identity"] },
+  { label: "People", kinds: ["relationship"] },
+  { label: "Recent", kinds: ["episodic", "working"] },
+];
+
+export function MemoryPane({
+  available,
+  canChange,
+  refreshSignal,
+  session,
+  onChanged,
+  onChangeSetup,
+}: MemoryPaneProps) {
+  const [records, setRecords] = useState<readonly MemorySummary[]>([]);
+  const [loading, setLoading] = useState(available);
+  const [problem, setProblem] = useState<Problem>();
   const [notice, setNotice] = useState<string>();
-  const listGeneration = useRef(0);
-  const selectionGeneration = useRef(0);
-  const originMemoryId = useRef<bigint | undefined>(undefined);
-  const restoreListFocus = useRef(false);
-  const listBackRef = useRef<HTMLButtonElement>(null);
-  const detailBackRef = useRef<HTMLButtonElement>(null);
-  const rowRefs = useRef(new Map<bigint, HTMLButtonElement>());
+  const [openId, setOpenId] = useState<bigint>();
+  const [details, setDetails] = useState<MemoryInspection>();
+  const [askingId, setAskingId] = useState<bigint>();
+  const [busyId, setBusyId] = useState<bigint>();
+  const listRun = useRef(0);
+  const openRun = useRef(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const rows = useRef(new Map<bigint, HTMLButtonElement>());
+  const forgetButtons = useRef(new Map<bigint, HTMLButtonElement>());
+  const confirmButton = useRef<HTMLButtonElement>(null);
 
-  const loadPage = async (
-    cursor: MemoryCursor | null,
-    replace: boolean,
-    noticeOnSuccess?: string,
-  ) => {
-    const generation = replace ? ++listGeneration.current : listGeneration.current;
-    setLoadingList(true);
-    setError(undefined);
-    if (replace) {
-      setRecords([]);
-      setNextCursor(undefined);
-    }
+  // Everything is read, page after page, because the groups only make sense when complete.
+  const load = async (from: MemoryCursor | null, replace: boolean) => {
+    const run = ++listRun.current;
+    setLoading(true);
+    setProblem(undefined);
+    let cursor = from;
+    let first = replace;
     try {
-      const page = await session.listMemories(cursor);
-      if (generation !== listGeneration.current) return;
-      setRecords((current) => mergeRecords(replace ? [] : current, page));
-      setNextCursor(page.nextCursor);
-      if (noticeOnSuccess) setNotice(noticeOnSuccess);
-    } catch (loadError) {
-      if (generation !== listGeneration.current) return;
-      setError({
-        message: memoryErrorMessage(loadError),
-        scope: "list",
+      do {
+        const page: MemoryPage = await session.listMemories(cursor);
+        if (run !== listRun.current) return;
+        const known = first ? [] : undefined;
+        setRecords((current) => merge(known ?? current, page.records));
+        first = false;
+        cursor = page.nextCursor;
+      } while (cursor);
+    } catch (error) {
+      if (run !== listRun.current) return;
+      setProblem({
         cursor,
-        replace,
-        noticeOnSuccess,
+        message: memoryFailure(error).kind === "unavailable"
+          ? "Memory is not available for a moment."
+          : "Your memories could not be read.",
+        replace: first,
       });
-    } finally {
-      if (generation === listGeneration.current) setLoadingList(false);
     }
+    if (run === listRun.current) setLoading(false);
   };
-
   useEffect(() => {
-    void loadPage(null, true);
+    if (available) void load(null, true);
     return () => {
-      listGeneration.current += 1;
-      selectionGeneration.current += 1;
+      listRun.current += 1;
+      openRun.current += 1;
     };
-  }, [session]);
-  const skipInitialRefresh = useRef(true);
+  }, [available, refreshSignal, session]);
   useEffect(() => {
-    if (skipInitialRefresh.current) {
-      skipInitialRefresh.current = false;
-      return;
-    }
-    void loadPage(null, true);
-  }, [refreshSignal]);
-  useEffect(() => {
-    if (selectedId !== undefined) {
-      detailBackRef.current?.focus();
-      return;
-    }
-    if (!restoreListFocus.current || loadingList) return;
-    restoreListFocus.current = false;
-    const origin = originMemoryId.current;
-    const target = origin === undefined ? undefined : rowRefs.current.get(origin);
-    (target ?? listBackRef.current)?.focus();
-  }, [loadingList, records, selectedId]);
-  // Before paint, so it cannot undo a Delete pressed on the memory just shown.
-  useLayoutEffect(() => {
-    setDeleteConfirmationPending(false);
-  }, [inspection?.record.id, inspection?.record.revision]);
+    if (askingId !== undefined) confirmButton.current?.focus();
+  }, [askingId]);
 
-  const returnToListAfterNotFound = async (generation: number) => {
-    if (generation !== selectionGeneration.current) return;
-    selectionGeneration.current += 1;
-    restoreListFocus.current = true;
-    setSelectedId(undefined);
-    setInspection(undefined);
-    setNotice("That memory no longer exists.");
-    await loadPage(
-      null,
-      true,
-      "That memory no longer exists. The list has been refreshed.",
-    );
+  const close = () => {
+    openRun.current += 1;
+    setOpenId(undefined);
+    setDetails(undefined);
   };
 
-  const openMemory = async (memoryId: bigint) => {
-    const generation = ++selectionGeneration.current;
-    originMemoryId.current = memoryId;
-    setSelectedId(memoryId);
-    setInspection(undefined);
-    setLoadingDetail(true);
-    setActionPending(false);
-    setError(undefined);
+  const toggle = async (id: bigint) => {
+    if (openId === id) {
+      close();
+      return;
+    }
+    const run = ++openRun.current;
+    setOpenId(id);
+    setDetails(undefined);
     setNotice(undefined);
-    setDeleteConfirmationPending(false);
     try {
-      const detail = await session.inspectMemory(memoryId);
-      if (generation === selectionGeneration.current) setInspection(detail);
-    } catch (inspectionError) {
-      if (generation !== selectionGeneration.current) return;
-      if (
-        inspectionError instanceof CommandRejectedError
-        && inspectionError.code === "memory_not_found"
-      ) {
-        await returnToListAfterNotFound(generation);
+      const inspection = await session.inspectMemory(id);
+      if (run === openRun.current) setDetails(inspection);
+    } catch (error) {
+      if (run !== openRun.current) return;
+      setOpenId(undefined);
+      if (memoryFailure(error).kind === "gone") {
+        setNotice("That memory is already gone.");
+        await load(null, true);
       } else {
-        setError({
-          message: memoryErrorMessage(inspectionError),
-          scope: "detail",
-        });
+        setNotice("The details could not be read. Try again.");
       }
-    } finally {
-      if (generation === selectionGeneration.current) setLoadingDetail(false);
     }
   };
 
-  const showList = () => {
-    selectionGeneration.current += 1;
-    restoreListFocus.current = true;
-    setSelectedId(undefined);
-    setInspection(undefined);
-    setLoadingDetail(false);
-    setActionPending(false);
-    setError(undefined);
-    setDeleteConfirmationPending(false);
-  };
-
-  const retry = () => {
-    if (error?.scope === "detail" && selectedId !== undefined) {
-      void openMemory(selectedId);
-    } else if (error?.scope === "list") {
-      void loadPage(error.cursor, error.replace, error.noticeOnSuccess);
-    } else {
-      void loadPage(null, true);
+  const answer = async (record: MemorySummary, choice: MemoryAnswer) => {
+    if (busyId !== undefined) return;
+    const position = records.findIndex((candidate) => candidate.id === record.id);
+    const neighbour = records[position + 1]?.id ?? records[position - 1]?.id;
+    setBusyId(record.id);
+    setNotice(undefined);
+    const outcome = await answerMemory(session, record, choice);
+    setBusyId(undefined);
+    setAskingId(undefined);
+    if (openId === record.id) close();
+    switch (outcome.kind) {
+      case "done":
+        if (choice === "forget") {
+          setRecords((current) => current.filter((candidate) => candidate.id !== record.id));
+          setNotice(isWaiting(record) ? "Not kept." : "Forgotten.");
+          focusLater(() => (neighbour === undefined ? undefined : rows.current.get(neighbour)) ?? heading.current);
+        } else {
+          const kept = outcome.inspection?.record;
+          setRecords((current) => current.map((candidate) => candidate.id === record.id
+            ? { ...candidate, state: "active", updatedAtMs: kept?.updatedAtMs ?? candidate.updatedAtMs }
+            : candidate));
+          setNotice("I'll remember that.");
+          focusLater(() => rows.current.get(record.id) ?? heading.current);
+        }
+        onChanged();
+        break;
+      case "changed":
+        setNotice("That memory changed in the meantime. Read it again before you answer.");
+        await load(null, true);
+        break;
+      case "gone":
+        setNotice("That memory is already gone.");
+        await load(null, true);
+        break;
+      default:
+        setNotice(choice === "keep" ? "It could not be kept. Try again." : "It could not be forgotten. Try again.");
+        focusLater(() => forgetButtons.current.get(record.id) ?? heading.current);
     }
   };
 
-  const refreshAfterConflict = async (memoryId: bigint, generation: number) => {
-    if (generation !== selectionGeneration.current) return;
-    setLoadingDetail(true);
-    try {
-      const detail = await session.inspectMemory(memoryId);
-      if (generation === selectionGeneration.current) setInspection(detail);
-    } catch {
-      // Best-effort refresh; keep the prior inspection visible if it fails.
-    } finally {
-      if (generation === selectionGeneration.current) setLoadingDetail(false);
-    }
-  };
+  const waiting = records.filter(isWaiting);
+  const active = records.filter((record) => record.state === "active");
+  const expired = records.filter((record) => record.state === "expired");
 
-  const handleMutationError = async (
-    mutationError: unknown,
-    memoryId: bigint,
-    action: "approved" | "deleted",
-    generation: number,
-  ) => {
-    if (generation !== selectionGeneration.current) return;
-    if (mutationError instanceof CommandRejectedError && mutationError.code === "memory_conflict") {
-      setNotice("This memory changed elsewhere — refreshed; try again.");
-      setDeleteConfirmationPending(false);
-      await refreshAfterConflict(memoryId, generation);
-    } else if (
-      mutationError instanceof CommandRejectedError
-      && mutationError.code === "memory_not_found"
-    ) {
-      await returnToListAfterNotFound(generation);
-    } else {
-      setError({ message: mutationErrorMessage(mutationError, action), scope: "detail" });
-    }
-  };
-
-  const approve = async () => {
-    if (!inspection || inspection.record.state !== "candidate") return;
-    const { id, revision } = inspection.record;
-    const generation = selectionGeneration.current;
-    setActionPending(true);
-    setError(undefined);
-    try {
-      const updated = await session.approveMemory(id, revision);
-      if (generation !== selectionGeneration.current) return;
-      setInspection(updated);
-      setDeleteConfirmationPending(false);
-      setNotice("Memory approved");
-    } catch (approveError) {
-      await handleMutationError(approveError, id, "approved", generation);
-    } finally {
-      if (generation === selectionGeneration.current) setActionPending(false);
-    }
-  };
-
-  const deleteRecord = async () => {
-    if (!inspection) return;
-    const { id, revision } = inspection.record;
-    const generation = selectionGeneration.current;
-    setDeleteConfirmationPending(false);
-    setActionPending(true);
-    setError(undefined);
-    try {
-      await session.deleteMemory(id, revision);
-      if (generation !== selectionGeneration.current) return;
-      setActionPending(false);
-      selectionGeneration.current += 1;
-      restoreListFocus.current = true;
-      setSelectedId(undefined);
-      setInspection(undefined);
-      setLoadingDetail(false);
-      await loadPage(null, true, "Memory deleted");
-    } catch (deleteError) {
-      await handleMutationError(deleteError, id, "deleted", generation);
-    } finally {
-      if (generation === selectionGeneration.current) setActionPending(false);
-    }
-  };
-
-  if (selectedId !== undefined) {
-    const memoryMutationAvailable = status.capabilities.includes("memory_mutation");
+  const row = (record: MemorySummary) => {
+    const open = openId === record.id;
+    const full = open ? details?.record.content : undefined;
     return (
-      <section
-        aria-busy={loadingDetail || actionPending}
-        aria-label="Memory detail"
-        className="memory-pane"
-      >
-        <MemoryHeader
-          actionLabel="All memories"
-          actionRef={detailBackRef}
-          eyebrow={memoryMutationAvailable ? "Review and manage" : "Read-only inspection"}
-          onAction={showList}
-          title="Memory detail"
-        />
-        {notice ? <p className="memory-notice" role="status">{notice}</p> : null}
-        {error ? <MemoryErrorState error={error.message} onRetry={retry} /> : null}
-        {loadingDetail ? <p className="memory-loading">Loading memory…</p> : null}
-        {inspection ? (
-          <>
-            <MemoryDetail inspection={inspection} />
-            {memoryMutationAvailable ? <div className="memory-detail-actions">
-              {inspection.record.state === "candidate" ? (
-                <button
-                  className="quiet-action"
-                  disabled={actionPending}
-                  onClick={() => void approve()}
-                  type="button"
-                >
-                  Approve
-                </button>
-              ) : null}
-              {deleteConfirmationPending ? (
-                <div>
-                  <p>Delete this memory permanently?</p>
-                  <button
-                    className="delete-history-action"
-                    disabled={actionPending}
-                    onClick={() => void deleteRecord()}
-                    type="button"
-                  >
-                    Confirm delete
-                  </button>
-                  <button
-                    className="quiet-action"
-                    disabled={actionPending}
-                    onClick={() => setDeleteConfirmationPending(false)}
-                    type="button"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                <button
-                  className="delete-history-action"
-                  disabled={actionPending}
-                  onClick={() => setDeleteConfirmationPending(true)}
-                  type="button"
-                >
-                  Delete
-                </button>
-              )}
-            </div> : null}
-          </>
-        ) : null}
-      </section>
-    );
-  }
-
-  return (
-    <section aria-busy={loadingList} aria-label="Memory review" className="memory-pane">
-      <MemoryHeader
-        actionLabel="Conversation"
-        actionRef={listBackRef}
-        eyebrow="Stored on this Mac"
-        onAction={onBack}
-        title="Memory review"
-      />
-      <p className="memory-disclosure">
-        Memory for {status.modelId} stays local. Stored memory is fallible context, not an
-        instruction or fixed behavior. Only eligible active memory may be used. Candidate and
-        expired records remain visible for inspection.
-      </p>
-      {notice ? <p className="memory-notice" role="status">{notice}</p> : null}
-      {error ? <MemoryErrorState error={error.message} onRetry={retry} /> : null}
-      {loadingList && records.length === 0 ? (
-        <p className="memory-loading">Loading memories…</p>
-      ) : null}
-      {!loadingList && !error && records.length === 0 ? (
-        <p className="empty-memory">No memories to inspect.</p>
-      ) : null}
-      {records.length > 0 ? (
-        <div className="memory-list" aria-label="Memories">
-          {records.map((record) => (
+      <li className="memory" key={record.id.toString()}>
+        <div className="memory-main">
+          <button
+            aria-expanded={open}
+            className="memory-open"
+            onClick={() => void toggle(record.id)}
+            ref={(button) => keep(rows.current, record.id, button)}
+            type="button"
+          >
+            <span className="memory-text">{full ?? record.contentPreview}</span>
+            <span className="memory-date">
+              {formatDay(record.updatedAtMs)}
+              {record.pinned ? <span className="memory-pinned">Pinned</span> : null}
+            </span>
+          </button>
+          {isWaiting(record) && canChange ? (
+            <span className="ask memory-answers">
+              <button className="button" disabled={busyId !== undefined} onClick={() => void answer(record, "keep")} type="button">
+                Keep
+              </button>
+              <button
+                className="button button-quiet"
+                disabled={busyId !== undefined}
+                onClick={() => void answer(record, "forget")}
+                ref={(button) => keep(forgetButtons.current, record.id, button)}
+                type="button"
+              >
+                Don&apos;t keep
+              </button>
+            </span>
+          ) : canChange && askingId !== record.id ? (
             <button
-              className="memory-item"
-              key={record.id.toString()}
-              onClick={() => void openMemory(record.id)}
-              ref={(element) => {
-                if (element) rowRefs.current.set(record.id, element);
-                else rowRefs.current.delete(record.id);
+              className="button button-quiet memory-forget"
+              disabled={busyId !== undefined}
+              onClick={() => setAskingId(record.id)}
+              ref={(button) => keep(forgetButtons.current, record.id, button)}
+              type="button"
+            >
+              Forget
+            </button>
+          ) : null}
+        </div>
+        {askingId === record.id ? (
+          <div aria-label="Forget this?" className="ask memory-ask" role="group">
+            <span>Forget this? It cannot be undone.</span>
+            <button
+              className="button button-danger"
+              disabled={busyId !== undefined}
+              onClick={() => void answer(record, "forget")}
+              ref={confirmButton}
+              type="button"
+            >
+              Forget
+            </button>
+            <button
+              className="button button-quiet"
+              disabled={busyId !== undefined}
+              onClick={() => {
+                setAskingId(undefined);
+                focusLater(() => forgetButtons.current.get(record.id));
               }}
               type="button"
             >
-              <span className="memory-item-copy">{record.contentPreview}</span>
-              <span className="memory-item-meta">
-                <span>{label(record.kind)} · {formatTimestamp(record.updatedAtMs)}</span>
-                <span className={`memory-state-badge memory-state-${record.state}`}>
-                  {label(record.state)}
-                </span>
-                {record.pinned ? <span className="memory-pin-badge">Pinned</span> : null}
-              </span>
+              Cancel
             </button>
-          ))}
-        </div>
-      ) : null}
-      {nextCursor ? (
-        <button
-          className="memory-load-more"
-          disabled={loadingList}
-          onClick={() => void loadPage(nextCursor, false)}
-          type="button"
-        >
-          {loadingList ? "Loading…" : "Load more"}
-        </button>
-      ) : null}
-    </section>
-  );
-}
+          </div>
+        ) : null}
+        {open ? details ? <Details inspection={details} /> : <p className="quiet memory-details">Reading…</p> : null}
+      </li>
+    );
+  };
 
-function MemoryHeader({
-  actionLabel,
-  actionRef,
-  eyebrow,
-  onAction,
-  title,
-}: {
-  actionLabel: string;
-  actionRef?: Ref<HTMLButtonElement>;
-  eyebrow: string;
-  onAction(): void;
-  title: string;
-}) {
   return (
-    <header className="memory-header">
-      <div>
-        <p className="utility-label">{eyebrow}</p>
-        <h1>{title}</h1>
+    <section aria-busy={loading} aria-labelledby="memory-title" className="page">
+      <div className="page-column">
+        <h1 id="memory-title" ref={heading} tabIndex={-1}>Memory</h1>
+        {!available ? (
+          <div className="memory-off">
+            <p>Memory is off.</p>
+            <p className="quiet">Turn it on in the setup, and I can remember things between chats.</p>
+            <button className="button" onClick={onChangeSetup} type="button">Change setup</button>
+          </div>
+        ) : (
+          <>
+            <p className="quiet">What I know about you. It stays on this Mac.</p>
+            <p className="memory-notice" role="status">{notice}</p>
+            {problem ? (
+              <div className="ask" role="alert">
+                <p className="problem">{problem.message}</p>
+                <button className="button" onClick={() => void load(problem.cursor, problem.replace)} type="button">
+                  Try again
+                </button>
+              </div>
+            ) : null}
+            {!loading && !problem && records.length === 0 ? (
+              <p className="memory-empty">
+                Nothing yet. Tell me something about yourself and I&apos;ll remember it.
+              </p>
+            ) : null}
+            {waiting.length > 0 ? (
+              <section aria-labelledby="memory-waiting" className="memory-group">
+                <h2 id="memory-waiting">Should I remember this?</h2>
+                <ul>{waiting.map(row)}</ul>
+              </section>
+            ) : null}
+            {groups.map((group) => {
+              const members = active.filter((record) => group.kinds.includes(record.kind));
+              return members.length > 0 ? (
+                <section aria-label={group.label} className="memory-group" key={group.label}>
+                  <h2>{group.label}</h2>
+                  <ul>{members.map(row)}</ul>
+                </section>
+              ) : null;
+            })}
+            {expired.length > 0 ? (
+              <details className="memory-group more">
+                <summary>No longer used</summary>
+                <ul>{expired.map(row)}</ul>
+              </details>
+            ) : null}
+          </>
+        )}
       </div>
-      <button
-        className="quiet-action"
-        onClick={onAction}
-        ref={actionRef}
-        type="button"
-      >
-        {actionLabel}
-      </button>
-    </header>
-  );
-}
-
-function MemoryErrorState({ error, onRetry }: { error: string; onRetry(): void }) {
-  return (
-    <div className="memory-error" role="alert">
-      <p>{error}</p>
-      <button className="quiet-action" onClick={onRetry} type="button">Retry</button>
-    </div>
-  );
-}
-
-function MemoryDetail({ inspection }: { inspection: MemoryInspection }) {
-  const { record } = inspection;
-  const confidence = Number(record.confidence) / 10;
-  return (
-    <div className="memory-detail">
-      <p className="memory-content">{record.content}</p>
-      <dl className="memory-metadata">
-        <Metadata label="Memory ID" value={record.id.toString()} code />
-        <Metadata label="Kind" value={label(record.kind)} />
-        <Metadata label="State" value={label(record.state)} />
-        <div>
-          <dt>Confidence</dt>
-          <dd
-            aria-label={`Confidence ${formatPercentage(confidence)}, exact value ${record.confidence} out of 1000`}
-          >
-            {formatPercentage(confidence)}
-          </dd>
-        </div>
-        <Metadata label="Created" value={formatTimestamp(record.createdAtMs)} />
-        <Metadata label="Updated" value={formatTimestamp(record.updatedAtMs)} />
-        <Metadata
-          label="Last used"
-          value={record.lastUsedAtMs === null ? "Never" : formatTimestamp(record.lastUsedAtMs)}
-        />
-        <Metadata label="Retention" value={formatRetention(record.retention)} />
-        <Metadata
-          label="Last retrieval"
-          value={record.lastRetrievalReason === null ? "Not retrieved" : label(record.lastRetrievalReason)}
-        />
-        <Metadata label="Pin status" value={record.pinned ? "Pinned" : "Not pinned"} />
-        <Metadata label="Revision" value={record.revision.toString()} />
-      </dl>
-
-      <HistorySection title="Provenance">
-        {inspection.sources.map((source, index) => (
-          <article className="memory-history-entry" key={`${source.sourceId}-${index}`}>
-            <p>{label(source.kind)}</p>
-            <dl>
-              <Metadata label="Source" value={source.sourceId} code />
-              <Metadata label="Actor" value={source.actor} code />
-              <Metadata label="Recorded" value={formatTimestamp(source.sourceTimestampMs)} />
-            </dl>
-          </article>
-        ))}
-        {inspection.sourcesTruncated ? (
-          <p className="memory-history-note">Older provenance entries are not shown</p>
-        ) : null}
-      </HistorySection>
-
-      <HistorySection title="Approvals">
-        {inspection.approvals.length === 0 ? (
-          <p className="empty-memory-history">No approval history.</p>
-        ) : inspection.approvals.map((approval, index) => (
-          <article className="memory-history-entry" key={`${approval.confirmationId}-${index}`}>
-            <p>{approval.confirmationId}</p>
-            <dl>
-              <Metadata label="Actor" value={approval.actor} code />
-              <Metadata label="Confirmed" value={formatTimestamp(approval.confirmedAtMs)} />
-              <Metadata label="Approved revision" value={approval.approvedRevision.toString()} />
-            </dl>
-          </article>
-        ))}
-        {inspection.approvalsTruncated ? (
-          <p className="memory-history-note">Older approval entries are not shown</p>
-        ) : null}
-      </HistorySection>
-    </div>
-  );
-}
-
-function Metadata({ label: name, value, code = false }: {
-  label: string;
-  value: string;
-  code?: boolean;
-}) {
-  return (
-    <div>
-      <dt>{name}</dt>
-      <dd>{code ? <code>{value}</code> : value}</dd>
-    </div>
-  );
-}
-
-function HistorySection({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <section className="memory-history" aria-labelledby={`memory-${title.toLowerCase()}`}>
-      <h2 id={`memory-${title.toLowerCase()}`}>{title}</h2>
-      {children}
     </section>
   );
 }
 
-function mergeRecords(current: MemorySummary[], page: MemoryPage): MemorySummary[] {
+function Details({ inspection }: { inspection: MemoryInspection }) {
+  const { record } = inspection;
+  const source = inspection.sources[0];
+  return (
+    <div aria-label="Details" className="memory-details" role="group">
+      <dl>
+        <Fact label="Learned" value={formatMoment(record.createdAtMs)} />
+        <Fact label="From" value={source ? sourceName(source.kind) : "Unknown"} />
+        <Fact label="Kept" value={keptUntil(record.retention)} />
+        <Fact label="Last used" value={record.lastUsedAtMs === null ? "Not yet" : formatMoment(record.lastUsedAtMs)} />
+      </dl>
+      <details className="more">
+        <summary>Technical details</summary>
+        <dl>
+          <Fact label="Memory ID" value={record.id.toString()} />
+          <Fact label="Kind" value={words(record.kind)} />
+          <Fact label="State" value={words(record.state)} />
+          <Fact label="Confidence" value={`${record.confidence} of 1000`} />
+          <Fact label="Revision" value={record.revision.toString()} />
+          <Fact label="Updated" value={formatMoment(record.updatedAtMs)} />
+          <Fact label="Pinned" value={record.pinned ? "Yes" : "No"} />
+          <Fact label="Retention" value={words(record.retention.kind)} />
+          {record.retention.kind === "session" ? (
+            <Fact label="Session" value={record.retention.sessionId.toString()} />
+          ) : null}
+          <Fact
+            label="Last found by"
+            value={record.lastRetrievalReason === null ? "Not found yet" : words(record.lastRetrievalReason)}
+          />
+        </dl>
+        <h3>Where it came from</h3>
+        <ul>
+          {inspection.sources.map((entry, index) => (
+            <li key={index}>
+              {words(entry.kind)}, <code>{entry.sourceId}</code>, by <code>{entry.actor}</code>,{" "}
+              {formatMoment(entry.sourceTimestampMs)}
+            </li>
+          ))}
+        </ul>
+        {inspection.sourcesTruncated ? <p>Older entries are not shown.</p> : null}
+        <h3>Approvals</h3>
+        {inspection.approvals.length === 0 ? <p>None.</p> : (
+          <ul>
+            {inspection.approvals.map((entry, index) => (
+              <li key={index}>
+                <code>{entry.confirmationId}</code>, by <code>{entry.actor}</code>, revision{" "}
+                {entry.approvedRevision.toString()}, {formatMoment(entry.confirmedAtMs)}
+              </li>
+            ))}
+          </ul>
+        )}
+        {inspection.approvalsTruncated ? <p>Older approvals are not shown.</p> : null}
+      </details>
+    </div>
+  );
+}
+
+function Fact({ label, value }: { label: string; value: string }) {
+  return <div><dt>{label}</dt><dd>{value}</dd></div>;
+}
+
+function merge(current: readonly MemorySummary[], added: readonly MemorySummary[]): MemorySummary[] {
   const known = new Set(current.map((record) => record.id));
-  return [
-    ...current,
-    ...page.records.filter((record) => {
-      if (known.has(record.id)) return false;
-      known.add(record.id);
-      return true;
-    }),
-  ];
+  return [...current, ...added.filter((record) => !known.has(record.id))];
 }
 
-function memoryErrorMessage(error: unknown): string {
-  if (error instanceof CommandRejectedError && error.code === "memory_unavailable") {
-    return "Memory inspection is temporarily unavailable.";
-  }
-  return "Memory inspection could not be loaded.";
-}
-
-function mutationErrorMessage(error: unknown, action: "approved" | "deleted"): string {
-  if (error instanceof CommandRejectedError && error.code === "memory_unavailable") {
-    return `This memory could not be ${action} because memory is temporarily unavailable.`;
-  }
-  return `This memory could not be ${action}.`;
-}
-
-function formatRetention(retention: MemoryRetention): string {
-  switch (retention.kind) {
-    case "working":
-      return `Working memory · Expires ${formatTimestamp(retention.expiresAtMs)}`;
-    case "session":
-      return `Session memory · Session ID ${retention.sessionId}`;
-    case "until":
-      return `Time-limited · Expires ${formatTimestamp(retention.expiresAtMs)}`;
+function sourceName(kind: MemoryInspection["sources"][number]["kind"]): string {
+  switch (kind) {
+    case "user_provided":
+      return "You told me";
+    case "user_edited":
+      return "You changed it";
+    case "completed_exchange":
+      return "One of our chats";
     default:
-      return "Until deleted";
+      return "Another app";
   }
 }
 
-function formatTimestamp(timestamp: bigint): string {
-  if (timestamp < 0n || timestamp > 8_640_000_000_000_000n) {
-    return "Timestamp out of range";
+function keptUntil(retention: MemoryRetention): string {
+  switch (retention.kind) {
+    case "until":
+    case "working":
+      return `Until ${formatMoment(retention.expiresAtMs)}`;
+    case "session":
+      return "Until this chat ends";
+    default:
+      return "Until you delete it";
   }
-  const date = new Date(Number(timestamp));
-  if (Number.isNaN(date.getTime())) return "Timestamp out of range";
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date);
 }
 
-function formatPercentage(value: number): string {
-  return `${Number.isInteger(value) ? value : value.toFixed(1)}%`;
+const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const momentFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+function formatDay(timestamp: bigint): string {
+  return format(dayFormat, timestamp);
 }
 
-function label(value: string): string {
-  const words = value.replaceAll("_", " ");
-  return `${words[0].toUpperCase()}${words.slice(1)}`;
+function formatMoment(timestamp: bigint): string {
+  return format(momentFormat, timestamp);
+}
+
+/** The runtime's clock is a 64-bit number; a JavaScript date holds less. */
+function format(formatter: Intl.DateTimeFormat, timestamp: bigint): string {
+  if (timestamp < 0n || timestamp > 8_640_000_000_000_000n) return "Unknown date";
+  return formatter.format(new Date(Number(timestamp)));
+}
+
+function words(value: string): string {
+  const text = value.replaceAll("_", " ");
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+}
+
+function keep(map: Map<bigint, HTMLButtonElement>, id: bigint, button: HTMLButtonElement | null) {
+  if (button) map.set(id, button);
+  else map.delete(id);
+}
+
+/** After React has shown the change that made the old place disappear. */
+function focusLater(target: () => HTMLElement | null | undefined) {
+  setTimeout(() => target()?.focus(), 0);
 }

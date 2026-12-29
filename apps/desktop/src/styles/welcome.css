@@ -1,0 +1,37 @@
+/* First run, and the moments without a running assistant. */
+.welcome { display: flex; flex-direction: column; min-height: 100%; padding: 64px var(--space-5) var(--space-7); }
+.welcome-drag { height: 48px; left: 0; position: fixed; right: 0; top: 0; }
+.welcome h1 { font: 600 30px/1.2 var(--type-round); letter-spacing: -0.012em; }
+.welcome-column { margin: auto; max-width: 440px; width: 100%; }
+.welcome-column > .pearl { margin: 0 0 var(--space-5) -4px; }
+.welcome-column h1 + p { margin-top: var(--space-2); }
+
+.welcome-center { align-items: center; gap: var(--space-2); justify-content: center; text-align: center; }
+.welcome-center h1 { margin-top: var(--space-5); }
+.welcome-center > p { max-width: 440px; }
+.welcome-actions { align-items: center; display: flex; flex-wrap: wrap; gap: var(--space-2); min-height: 42px; }
+.welcome-center .welcome-actions { justify-content: center; margin-top: var(--space-3); }
+.welcome-column .welcome-actions { margin-top: var(--space-5); }
+
+.welcome-saved { margin: var(--space-4) 0 0 -12px; }
+.welcome-saved .problem { padding-left: 12px; }
+.welcome-models { margin-top: var(--space-5); }
+.welcome-models .button-main { margin-top: var(--space-4); }
+.welcome-models legend { font: 600 16px/1.4 var(--type-round); margin-bottom: var(--space-1); padding: 0; }
+
+.model { align-items: center; border-radius: 12px; cursor: pointer; display: grid; gap: 0 12px; grid-template-columns: 20px minmax(0, 1fr); margin: 0 -12px; padding: 8px 12px; }
+.model:hover { background: var(--hover); }
+.model:has(input:checked) { background: var(--glaze); }
+.model-name { font-weight: 500; overflow-wrap: anywhere; }
+.model-id { color: var(--quiet); font-size: 13px; grid-column: 2; line-height: 1.4; overflow-wrap: anywhere; }
+
+.switch-row { align-items: flex-start; display: flex; gap: var(--space-4); justify-content: space-between; margin-top: var(--space-5); }
+.switch-row > div > span { font-weight: 500; }
+.switch-row p { font-size: 14px; line-height: 1.45; }
+
+.welcome .more { margin-top: var(--space-6); }
+.more-part { display: grid; gap: 6px; margin-top: var(--space-4); }
+.more-part > p:first-child, .more-part > label { font-weight: 500; }
+.more-part .more-line .button { margin-left: -12px; }
+.more-part .more-line .field + .button { margin-left: 0; }
+.more-part label + .field { margin-bottom: var(--space-1); }

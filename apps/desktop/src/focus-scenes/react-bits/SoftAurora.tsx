@@ -162,7 +162,7 @@ export default function SoftAurora(props: FocusSceneProps) {
           uScale: { value: 1.5 },
           uBrightness: { value: 0.45 + intensity * 0.9 },
           uColor1: { value: hexToVec3(voiceStateColors[props.state]) },
-          uColor2: { value: hexToVec3("#7356b8") },
+          uColor2: { value: hexToVec3("#3f8c76") },
           uNoiseFreq: { value: 2.5 },
           uNoiseAmp: { value: 0.6 + intensity * 0.4 },
           uBandHeight: { value: 0.5 },

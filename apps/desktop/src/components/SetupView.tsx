@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
 import {
   defaultLocalModelEndpoint,
@@ -7,10 +7,13 @@ import {
   type RuntimeSetupClient,
 } from "../runtime/runtime-setup.js";
 import type { RuntimePaths } from "../runtime/tauri-transport.js";
+import { modelName } from "./model-name.js";
+import { Pearl } from "./Pearl.js";
 
 export interface SetupViewProps {
   connecting: boolean;
   error?: string;
+  /** Empty before the first setup. */
   initialPaths: RuntimePaths;
   onCancelConnect(): void;
   onConnect(paths: RuntimePaths): Promise<void>;
@@ -18,46 +21,64 @@ export interface SetupViewProps {
 }
 
 type PathErrors = Partial<Record<keyof RuntimePaths, string>>;
-
-type GuidedStep = "idle" | "discovering" | "checking" | "preparing";
-
+type Step = "idle" | "looking" | "checking" | "preparing";
+type Origin = "saved" | "model" | "paths";
 type LatencyOutcome = { kind: "report"; report: LocalModelLatency } | { kind: "cancelled" };
 
-export function SetupView({ connecting, error, initialPaths, onCancelConnect, onConnect, setupClient }: SetupViewProps) {
+export function SetupView({
+  connecting,
+  error,
+  initialPaths,
+  onCancelConnect,
+  onConnect,
+  setupClient,
+}: SetupViewProps) {
   const [gatewayPath, setGatewayPath] = useState(initialPaths.gatewayPath);
   const [configPath, setConfigPath] = useState(initialPaths.configPath);
   const [pathErrors, setPathErrors] = useState<PathErrors>({});
   const [endpoint, setEndpoint] = useState(defaultLocalModelEndpoint);
   const [models, setModels] = useState<string[]>();
   const [model, setModel] = useState<string>();
-  const [step, setStep] = useState<GuidedStep>("idle");
+  const [memory, setMemory] = useState(true);
+  const [step, setStep] = useState<Step>("looking");
   const [latency, setLatency] = useState<LatencyOutcome>();
-  const [guidedError, setGuidedError] = useState<string>();
-  const [lastConnection, setLastConnection] = useState<"guided" | "manual">("manual");
+  const [problem, setProblem] = useState<string>();
+  const [origin, setOrigin] = useState<Origin>("model");
+  const latestLook = useRef(0);
+  const memoryHintId = useId();
 
   const busy = step !== "idle" || connecting;
+  const saved = initialPaths.gatewayPath !== "" && initialPaths.configPath !== "";
 
-  const findModels = async (event: FormEvent) => {
-    event.preventDefault();
-    setStep("discovering");
-    setGuidedError(undefined);
+  const look = async () => {
+    const run = ++latestLook.current;
+    setStep("looking");
+    setProblem(undefined);
     setLatency(undefined);
     try {
-      const discovered = await setupClient.discoverModels(endpoint);
-      setModels(discovered);
-      setModel(discovered[0]);
+      const found = await setupClient.discoverModels(endpoint);
+      if (run !== latestLook.current) return;
+      setModels(found);
+      setModel(found[0]);
+      if (found.length === 0) setProblem("Ollama is running, but it has no models yet. Add one there, then look again.");
     } catch (caught) {
+      if (run !== latestLook.current) return;
       setModels(undefined);
-      setGuidedError(guidedSetupGuidance(caught));
-    } finally {
-      setStep("idle");
+      setProblem(setupGuidance(caught));
     }
+    setStep("idle");
   };
+  useEffect(() => {
+    void look();
+    return () => {
+      latestLook.current += 1;
+    };
+  }, []);
 
   const checkLatency = async () => {
     if (!model) return;
     setStep("checking");
-    setGuidedError(undefined);
+    setProblem(undefined);
     setLatency(undefined);
     try {
       setLatency({ kind: "report", report: await setupClient.checkLatency(endpoint, model) });
@@ -65,206 +86,254 @@ export function SetupView({ connecting, error, initialPaths, onCancelConnect, on
       if (caught instanceof RuntimeSetupError && caught.category === "benchmark_cancelled") {
         setLatency({ kind: "cancelled" });
       } else {
-        setGuidedError(guidedSetupGuidance(caught));
+        setProblem(setupGuidance(caught));
       }
     } finally {
       setStep("idle");
     }
   };
 
-  const connectGuided = async () => {
+  const start = async () => {
     if (!model) return;
     setStep("preparing");
-    setGuidedError(undefined);
-    setLastConnection("guided");
+    setProblem(undefined);
+    setOrigin("model");
     try {
-      const paths = await setupClient.prepareConnection(endpoint, model);
+      const paths = await setupClient.prepareConnection(endpoint, model, { memory });
       setStep("idle");
       await onConnect(paths);
     } catch (caught) {
-      setGuidedError(guidedSetupGuidance(caught));
+      setProblem(setupGuidance(caught));
       setStep("idle");
     }
   };
 
-  const submit = (event: FormEvent) => {
+  const submitPaths = (event: FormEvent) => {
     event.preventDefault();
     const nextErrors: PathErrors = {};
-    if (!gatewayPath.startsWith("/")) {
-      nextErrors.gatewayPath = "Enter an absolute path beginning with /.";
-    }
-    if (!configPath.startsWith("/")) {
-      nextErrors.configPath = "Enter an absolute path beginning with /.";
-    }
+    if (!gatewayPath.startsWith("/")) nextErrors.gatewayPath = "Enter the full path, beginning with /.";
+    if (!configPath.startsWith("/")) nextErrors.configPath = "Enter the full path, beginning with /.";
     setPathErrors(nextErrors);
     if (Object.keys(nextErrors).length === 0) {
-      setLastConnection("manual");
+      setOrigin("paths");
       void onConnect({ gatewayPath, configPath });
     }
   };
 
-  const connectionError = (
-    <p className="setup-error" role="alert">
-      {error}
-    </p>
-  );
-
-  const cancelConnection = connecting ? (
-    <button className="quiet-action" onClick={onCancelConnect} type="button">
-      Cancel connection
-    </button>
+  const connectionProblem = error && !connecting ? <p className="problem" role="alert">{error}</p> : null;
+  const cancel = connecting ? (
+    <button className="button button-quiet" onClick={onCancelConnect} type="button">Cancel</button>
   ) : null;
 
   return (
-    <main className="setup-view">
-      <section className="setup-panel" aria-labelledby="setup-title">
-        <p className="utility-label">Local runtime setup</p>
-        <h1 id="setup-title">Conversation Runtime</h1>
-        <p className="setup-introduction">
-          Pick a model from a local model host on this Mac, check how fast it replies, then connect.
-        </p>
-        <form aria-label="Local model setup" onSubmit={(event) => void findModels(event)} noValidate>
-          <label htmlFor="setup-endpoint">Local model address</label>
-          <input
-            id="setup-endpoint"
-            autoComplete="off"
-            onChange={(event) => {
-              setEndpoint(event.target.value);
-              setModels(undefined);
-              setModel(undefined);
-              setLatency(undefined);
-              setGuidedError(undefined);
-            }}
-            spellCheck={false}
-            value={endpoint}
-          />
-          <button className="secondary-action" disabled={busy} type="submit">
-            {step === "discovering" ? "Finding models…" : "Find local models"}
-          </button>
-        </form>
+    <main className="welcome">
+      <div className="welcome-drag" data-tauri-drag-region="" />
+      <section aria-labelledby="setup-title" className="welcome-column">
+        <Pearl moving={step === "looking" || connecting} size={104} state="idle" />
+        <h1 id="setup-title">Let&apos;s get you talking</h1>
+        <p className="quiet">Everything runs on this Mac. Nothing you say leaves it.</p>
 
-        {models ? (
-          models.length === 0 ? (
-            <p className="setup-note">This model host has no models installed yet.</p>
-          ) : (
-            <div className="setup-models">
-              <fieldset disabled={busy}>
-                <legend>Model</legend>
-                {models.map((name) => (
-                  <label className="setup-model-option" key={name}>
-                    <input
-                      checked={model === name}
-                      name="setup-model"
-                      onChange={() => {
-                        setModel(name);
-                        setLatency(undefined);
-                      }}
-                      type="radio"
-                      value={name}
-                    />
-                    <span>{name}</span>
-                  </label>
-                ))}
-              </fieldset>
-              <div className="setup-latency">
+        {saved ? (
+          <div className="welcome-saved">
+            <button
+              className="button"
+              disabled={busy && step !== "looking"}
+              onClick={() => {
+                setOrigin("saved");
+                void onConnect(initialPaths);
+              }}
+              type="button"
+            >
+              {connecting && origin === "saved" ? "Starting…" : "Start with your current setup"}
+            </button>
+            {origin === "saved" ? cancel : null}
+            {origin === "saved" ? connectionProblem : null}
+          </div>
+        ) : null}
+
+        <div className="welcome-models">
+          {step === "looking" ? <p className="quiet" role="status">Looking for models on this Mac</p> : null}
+          {models && models.length > 0 ? (
+            <fieldset disabled={busy}>
+              <legend>{saved ? "Or choose a model" : "Choose a model"}</legend>
+              {models.map((id) => (
+                <label className="model" key={id}>
+                  <input
+                    checked={model === id}
+                    name="setup-model"
+                    onChange={() => {
+                      setModel(id);
+                      setLatency(undefined);
+                    }}
+                    type="radio"
+                    value={id}
+                  />
+                  <span className="model-name">{modelName(id)}</span>
+                  <span className="model-id">{id}</span>
+                </label>
+              ))}
+            </fieldset>
+          ) : null}
+          {problem ? <p className="problem" role="alert">{problem}</p> : null}
+          {step !== "looking" && !(models && models.length > 0) ? (
+            <button className="button button-main" disabled={busy} onClick={() => void look()} type="button">
+              Look again
+            </button>
+          ) : null}
+        </div>
+
+        {models && models.length > 0 ? (
+          <>
+            <div className="switch-row">
+              <div>
+                <span id={`${memoryHintId}-label`}>Remember things between chats</span>
+                <p className="quiet" id={memoryHintId}>
+                  Saved only on this Mac. You can see and delete everything.
+                </p>
+              </div>
+              <button
+                aria-checked={memory}
+                aria-describedby={memoryHintId}
+                aria-labelledby={`${memoryHintId}-label`}
+                className="switch"
+                disabled={busy}
+                onClick={() => setMemory((current) => !current)}
+                role="switch"
+                type="button"
+              />
+            </div>
+            <div className="welcome-actions">
+              <button className="button button-main" disabled={busy} onClick={() => void start()} type="button">
+                {step === "preparing" || (connecting && origin === "model") ? "Starting…" : "Start"}
+              </button>
+              {origin === "model" ? cancel : null}
+            </div>
+            {origin === "model" ? connectionProblem : null}
+          </>
+        ) : null}
+
+        <details className="more" open={origin === "paths" || undefined}>
+          <summary>More options</summary>
+          <form
+            className="more-part"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              void look();
+            }}
+          >
+            <label htmlFor="setup-endpoint">Model address</label>
+            <div className="more-line">
+              <input
+                autoComplete="off"
+                className="field"
+                id="setup-endpoint"
+                onChange={(event) => {
+                  latestLook.current += 1;
+                  setEndpoint(event.target.value);
+                  setModels(undefined);
+                  setModel(undefined);
+                  setLatency(undefined);
+                  setProblem(undefined);
+                  setStep("idle");
+                }}
+                spellCheck={false}
+                value={endpoint}
+              />
+              <button className="button" disabled={busy} type="submit">Look here</button>
+            </div>
+          </form>
+
+          {model ? (
+            <div className="more-part">
+              <p>Response time</p>
+              <div className="more-line">
                 {step === "checking" ? (
-                  <button className="quiet-action" onClick={() => void setupClient.cancelLatencyCheck()} type="button">
+                  <button className="button" onClick={() => void setupClient.cancelLatencyCheck()} type="button">
                     Cancel check
                   </button>
                 ) : (
-                  <button className="quiet-action" disabled={busy} onClick={() => void checkLatency()} type="button">
+                  <button className="button" disabled={busy} onClick={() => void checkLatency()} type="button">
                     Check response time
                   </button>
                 )}
-                <div role="status">
-                  {step === "checking" ? <p className="setup-note">Checking response time…</p> : null}
-                  {latency?.kind === "report" ? (
-                    <>
-                      <p className="setup-latency-result">
-                        First words after {formatDuration(latency.report.firstDeltaMs)}. Full reply after{" "}
-                        {formatDuration(latency.report.totalMs)}.
-                      </p>
-                      <p className="setup-note">
-                        One run of a short fixed prompt. It measures speed only, not answer or voice quality.
-                      </p>
-                    </>
-                  ) : null}
-                  {latency?.kind === "cancelled" ? (
-                    <p className="setup-note">Response time check cancelled.</p>
-                  ) : null}
-                </div>
               </div>
-              <button className="primary-action" disabled={busy} onClick={() => void connectGuided()} type="button">
-                {step === "preparing" || (connecting && lastConnection === "guided")
-                  ? "Connecting…"
-                  : "Use this model and connect"}
-              </button>
-              {lastConnection === "guided" ? cancelConnection : null}
+              <div className="quiet" role="status">
+                {step === "checking" ? <p>Checking…</p> : null}
+                {latency?.kind === "report" ? (
+                  <p>
+                    First words after {formatDuration(latency.report.firstDeltaMs)}, full reply after{" "}
+                    {formatDuration(latency.report.totalMs)}. This is one short test of speed, not of quality.
+                  </p>
+                ) : null}
+                {latency?.kind === "cancelled" ? <p>Check cancelled.</p> : null}
+              </div>
             </div>
-          )
-        ) : null}
-        {guidedError ? (
-          <p className="setup-error" role="alert">
-            {guidedError}
-          </p>
-        ) : null}
-        {error && lastConnection === "guided" ? connectionError : null}
-
-        <h2 className="setup-advanced-title">Advanced setup</h2>
-        <p className="setup-note">Connect a gateway and configuration file you manage yourself.</p>
-        <form aria-label="Runtime setup" onSubmit={submit} noValidate>
-          <label htmlFor="gateway-path">Gateway executable</label>
-          <input
-            id="gateway-path"
-            aria-describedby={pathErrors.gatewayPath ? "gateway-path-error" : undefined}
-            aria-invalid={pathErrors.gatewayPath ? true : undefined}
-            autoComplete="off"
-            onChange={(event) => {
-              const value = event.target.value;
-              setGatewayPath(value);
-              if (value.startsWith("/")) {
-                setPathErrors((current) => ({ ...current, gatewayPath: undefined }));
-              }
-            }}
-            placeholder="/absolute/path/to/runtime-gateway"
-            value={gatewayPath}
-          />
-          {pathErrors.gatewayPath ? (
-            <p className="field-error" id="gateway-path-error">
-              {pathErrors.gatewayPath}
-            </p>
           ) : null}
 
-          <label htmlFor="config-path">Runtime configuration</label>
-          <input
-            id="config-path"
-            aria-describedby={pathErrors.configPath ? "config-path-error" : undefined}
-            aria-invalid={pathErrors.configPath ? true : undefined}
-            autoComplete="off"
-            onChange={(event) => {
-              const value = event.target.value;
-              setConfigPath(value);
-              if (value.startsWith("/")) {
-                setPathErrors((current) => ({ ...current, configPath: undefined }));
-              }
-            }}
-            placeholder="/absolute/path/to/runtime.toml"
-            value={configPath}
-          />
-          {pathErrors.configPath ? (
-            <p className="field-error" id="config-path-error">
-              {pathErrors.configPath}
-            </p>
-          ) : null}
-
-          {error && lastConnection === "manual" ? connectionError : null}
-          <button className="primary-action" disabled={busy} type="submit">
-            {connecting && lastConnection === "manual" ? "Connecting…" : "Connect local runtime"}
-          </button>
-          {lastConnection === "manual" ? cancelConnection : null}
-        </form>
+          <form aria-label="Use my own configuration" className="more-part" noValidate onSubmit={submitPaths}>
+            <p>Use my own configuration</p>
+            <p className="quiet">For a setup you manage yourself.</p>
+            <PathField
+              error={pathErrors.gatewayPath}
+              id="gateway-path"
+              label="Runtime program"
+              onChange={(value) => {
+                setGatewayPath(value);
+                if (value.startsWith("/")) setPathErrors((current) => ({ ...current, gatewayPath: undefined }));
+              }}
+              value={gatewayPath}
+            />
+            <PathField
+              error={pathErrors.configPath}
+              id="config-path"
+              label="Configuration file"
+              onChange={(value) => {
+                setConfigPath(value);
+                if (value.startsWith("/")) setPathErrors((current) => ({ ...current, configPath: undefined }));
+              }}
+              value={configPath}
+            />
+            {origin === "paths" ? connectionProblem : null}
+            <div className="more-line">
+              <button
+                className="button"
+                disabled={connecting || (step !== "idle" && step !== "looking")}
+                type="submit"
+              >
+                {connecting && origin === "paths" ? "Starting…" : "Start with this configuration"}
+              </button>
+              {origin === "paths" ? cancel : null}
+            </div>
+          </form>
+        </details>
       </section>
     </main>
+  );
+}
+
+function PathField({ error, id, label, onChange, value }: {
+  error?: string;
+  id: string;
+  label: string;
+  onChange(value: string): void;
+  value: string;
+}) {
+  return (
+    <>
+      <label htmlFor={id}>{label}</label>
+      <input
+        aria-describedby={error ? `${id}-error` : undefined}
+        aria-invalid={error ? true : undefined}
+        autoComplete="off"
+        className="field"
+        id={id}
+        onChange={(event) => onChange(event.target.value)}
+        spellCheck={false}
+        value={value}
+      />
+      {error ? <p className="problem" id={`${id}-error`}>{error}</p> : null}
+    </>
   );
 }
 
@@ -273,27 +342,26 @@ function formatDuration(milliseconds: number): string {
   return `${(milliseconds / 1_000).toFixed(1)} s`;
 }
 
-function guidedSetupGuidance(error: unknown): string {
+function setupGuidance(error: unknown): string {
   const category = error instanceof RuntimeSetupError ? error.category : "unknown";
   switch (category) {
     case "invalid_endpoint":
-      return "Use a local address on this Mac, such as http://127.0.0.1:11434.";
+      return "The model address must be on this Mac, such as http://127.0.0.1:11434.";
     case "provider_unavailable":
     case "provider_spawn_failed":
     case "provider_exited_before_ready":
     case "provider_startup_cancelled":
-      return "No local model host answered at this address. Start it, then try again.";
-    case "provider_startup_timeout":
-      return "The local model host did not become ready in time. Try again once it has started.";
     case "model_discovery_failed":
-      return "No model list came back from this address. Check that a local model host is running there, then try again.";
+      return "I can't find Ollama on this Mac. Install it from ollama.com, or start it, then look again.";
+    case "provider_startup_timeout":
+      return "Ollama is taking too long to start. Give it a moment, then look again.";
     case "benchmark_failed":
-      return "The response time check did not finish. Check that the model host is still running, then try again.";
+      return "The check did not finish. Make sure Ollama is still running, then try again.";
     case "configuration_failed":
-      return "The private runtime configuration could not be saved. Check that app storage is available, then try again.";
+      return "The setup could not be saved on this Mac. Check that the disk is not full, then try again.";
     case "bundled_runtime_missing":
-      return "This app is missing its bundled runtime. Reinstall the app, or use advanced setup.";
+      return "A part of this app is missing. Install the app again, or use your own configuration under More options.";
     default:
-      return "Local setup did not finish. Try again, or use advanced setup.";
+      return "Setup did not finish. Try again, or use your own configuration under More options.";
   }
 }

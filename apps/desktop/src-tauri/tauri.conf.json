@@ -19,8 +19,10 @@
         "title": "Conversation Runtime",
         "width": 1120,
         "height": 760,
-        "minWidth": 900,
-        "minHeight": 680
+        "minWidth": 600,
+        "minHeight": 560,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
       }
     ]
   },

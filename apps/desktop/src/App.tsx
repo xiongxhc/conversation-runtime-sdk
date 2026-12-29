@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type {
   MemoryCursor,
@@ -8,13 +8,14 @@ import type {
   PersonaState,
 } from "conversation-runtime/browser";
 
+import { ConnectingView } from "./components/ConnectingView.js";
 import { SetupView } from "./components/SetupView.js";
 import { Workspace } from "./components/Workspace.js";
 import {
   conversationHistoryStore,
   type ConversationHistoryStore,
 } from "./history/conversation-history.js";
-import { loadPreferences, type StorageLike } from "./preferences/preferences.js";
+import type { StorageLike } from "./preferences/preferences.js";
 import {
   loadSetupPaths,
   saveSetupPaths,
@@ -80,92 +81,135 @@ export function App({
   setupClient = runtimeSetupClient,
   storage = window.localStorage,
 }: AppProps) {
-  const [session, setSession] = useState<DesktopSession>();
-  const [setupError, setSetupError] = useState<string>();
-  const [connecting, setConnecting] = useState(false);
-  const [preferences] = useState(() => loadPreferences(storage));
   const [setupPaths, setSetupPaths] = useState(() => loadSetupPaths(storage));
+  const [connection, setConnection] = useState<{ session: DesktopSession; openChatId?: string; run: number }>();
+  /** What is shown while no assistant is connected. */
+  const [place, setPlace] = useState<"setup" | "launch">(() => hasPaths(setupPaths) ? "launch" : "setup");
+  const [problem, setProblem] = useState<string>();
+  const [connecting, setConnecting] = useState(place === "launch");
   const latestConnectionRequest = useRef(0);
   const connectionAbort = useRef<AbortController | undefined>(undefined);
 
-  const connect = async (paths: RuntimePaths) => {
+  const connect = async (paths: RuntimePaths, options: { openChatId?: string; save?: boolean } = {}) => {
     const requestId = ++latestConnectionRequest.current;
     const abort = new AbortController();
     connectionAbort.current = abort;
     setConnecting(true);
-    setSetupError(undefined);
+    setProblem(undefined);
     try {
-      saveSetupPaths(storage, paths);
-      if (requestId === latestConnectionRequest.current) {
+      if (options.save) {
+        saveSetupPaths(storage, paths);
         setSetupPaths(paths);
       }
-      const connectedSession = await connectSession(paths, abort.signal);
+      const session = await connectSession(paths, abort.signal);
       if (requestId !== latestConnectionRequest.current || abort.signal.aborted) {
-        await connectedSession.close().catch(() => undefined);
+        await session.close().catch(() => undefined);
         return;
       }
-      if (!isVerifiedLocalOnly(connectedSession.state)) {
-        await connectedSession.close().catch(() => undefined);
+      if (!isVerifiedLocalOnly(session.state)) {
+        await session.close().catch(() => undefined);
         throw new Error("The runtime did not verify local-only execution.");
       }
-      setSession(connectedSession);
+      setConnection({ session, openChatId: options.openChatId, run: requestId });
     } catch (error) {
       if (requestId !== latestConnectionRequest.current || abort.signal.aborted) return;
-      setSetupError(setupGuidance(error));
+      setConnection(undefined);
+      setProblem(connectionGuidance(error));
     } finally {
-      if (requestId === latestConnectionRequest.current) {
-        setConnecting(false);
-      }
+      if (requestId === latestConnectionRequest.current) setConnecting(false);
     }
   };
+  useEffect(() => {
+    if (place === "launch") void connect(setupPaths);
+  }, []);
 
-  if (!session) {
+  const cancel = () => {
+    latestConnectionRequest.current += 1;
+    connectionAbort.current?.abort();
+    setConnecting(false);
+  };
+  const leaveFor = (next: "setup" | "launch") => {
+    setConnection(undefined);
+    setProblem(undefined);
+    setPlace(next);
+  };
+
+  if (connection) {
     return (
-      <SetupView
-        connecting={connecting}
-        error={setupError}
-        initialPaths={setupPaths}
-        onCancelConnect={() => connectionAbort.current?.abort()}
-        onConnect={connect}
-        setupClient={setupClient}
+      <Workspace
+        historyStore={historyStore}
+        // Another connection is another conversation: nothing of the last one may stay behind.
+        key={connection.run}
+        onChangeSetup={() => leaveFor("setup")}
+        onDisconnected={() => leaveFor("launch")}
+        onNewChat={() => {
+          setPlace("launch");
+          void connect(setupPaths);
+        }}
+        onRestart={(openChatId) => {
+          leaveFor("launch");
+          void connect(setupPaths, { openChatId });
+        }}
+        openChatId={connection.openChatId}
+        session={connection.session}
+        storage={storage}
       />
     );
   }
 
-  return (
-    <Workspace
-      historyStore={historyStore}
-      initialPreferences={preferences}
-      onClosed={(error) => {
-        setSetupError(error);
-        setSession(undefined);
-      }}
-      session={session}
-      storage={storage}
+  return place === "setup" ? (
+    <SetupView
+      connecting={connecting}
+      error={problem}
+      initialPaths={setupPaths}
+      onCancelConnect={cancel}
+      onConnect={(paths) => connect(paths, { save: true })}
+      setupClient={setupClient}
+    />
+  ) : (
+    <ConnectingView
+      connecting={connecting}
+      onCancel={cancel}
+      onChangeSetup={() => leaveFor("setup")}
+      onStart={() => void connect(setupPaths)}
+      problem={problem}
     />
   );
 }
 
-function setupGuidance(error: unknown): string {
+function hasPaths(paths: RuntimePaths): boolean {
+  return paths.gatewayPath !== "" && paths.configPath !== "";
+}
+
+function connectionGuidance(error: unknown): string {
   if (error instanceof SetupPathsError) {
     switch (error.category) {
       case "path_too_long":
-        return "A setup path is too long. Choose absolute paths no longer than 4096 characters, then try again.";
+        return "A path is too long. Use paths of up to 4096 characters.";
       case "storage":
-        return "Setup paths could not be saved locally. Check that local app storage is available, then try connecting again.";
+        return "The setup could not be saved on this Mac. Check that the disk is not full, then try again.";
       default:
-        return "Both setup paths must be absolute paths beginning with /. Review them, then try again.";
+        return "Both paths must be full paths, beginning with /.";
     }
   }
-  if (error instanceof RuntimeOpenError) return error.message;
+  if (error instanceof RuntimeOpenError) {
+    switch (error.category) {
+      case "startup":
+        return "The runtime program could not start. Check that the file in your setup is there and may be run, and that the configuration file can be read.";
+      case "busy":
+        return "Another assistant is still open. Close it, then try again.";
+      default:
+        return "The assistant could not be opened. Check the runtime program and the configuration file in your setup.";
+    }
+  }
   const message = error instanceof Error ? error.message : "";
   if (/stdout ended|process exited|before ready/i.test(message)) {
-    return "The gateway exited before it was ready. Check the runtime configuration and confirm the local model host is running, then reconnect.";
+    return "The assistant stopped before it was ready. Make sure Ollama is running and your configuration file is correct, then try again.";
   }
   if (message === "The runtime did not verify local-only execution.") {
-    return `${message} Select a local-only configuration before reconnecting.`;
+    return "This setup does not keep everything on this Mac, so I did not connect. Choose one that does.";
   }
-  return "The local runtime could not connect. Verify both absolute paths, executable permission, configuration, and local model host, then try again.";
+  return "The assistant could not start. Make sure Ollama is running, then try again.";
 }
 
 function isVerifiedLocalOnly(state: ConversationSessionState): boolean {

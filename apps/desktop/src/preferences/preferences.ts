@@ -23,13 +23,15 @@ export interface Preferences {
   reducedMotion: "system";
   personaPresets: PersonaPreset[];
   activePresetName: string | null;
+  /** The personality in use, applied again on every connection; the runtime itself forgets it. */
+  persona?: PersonaState;
 }
 
 export const preferencesStorageKey = "conversation-desktop.preferences";
 
 export const defaultPreferences: Preferences = {
   version: 4,
-  focusScene: "soft-aurora",
+  focusScene: "none",
   focusIntensity: 0.55,
   focusEntry: "manual",
   rememberTranscriptVisibility: false,
@@ -82,6 +84,7 @@ export function savePreferences(storage: StorageLike, preferences: Preferences):
         persona: { ...preset.persona },
       })),
       activePresetName: normalized.activePresetName,
+      ...(normalized.persona ? { persona: { ...normalized.persona } } : {}),
     }),
   );
 }
@@ -112,13 +115,17 @@ function validatePreferences(value: unknown): Preferences {
 
   const rememberTranscriptVisibility = value.rememberTranscriptVisibility === true;
   const personaPresets = normalizePersonaPresets(value.personaPresets);
-  return normalizePreferences(
-    value,
-    rememberTranscriptVisibility,
-    rememberTranscriptVisibility && value.transcriptVisible === true,
-    personaPresets,
-    normalizeActivePresetName(value.activePresetName, personaPresets),
-  );
+  const persona = normalizePersonaState(value.persona);
+  return {
+    ...normalizePreferences(
+      value,
+      rememberTranscriptVisibility,
+      rememberTranscriptVisibility && value.transcriptVisible === true,
+      personaPresets,
+      normalizeActivePresetName(value.activePresetName, personaPresets),
+    ),
+    ...(persona ? { persona } : {}),
+  };
 }
 
 function normalizePreferences(

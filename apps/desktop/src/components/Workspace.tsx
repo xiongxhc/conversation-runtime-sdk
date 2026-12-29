@@ -36,6 +36,7 @@ import type {
   ConversationSessionState,
   VoiceSessionState,
 } from "../runtime/conversation-session.js";
+import { AppearancePane } from "./AppearancePane.js";
 import { Banner } from "./Banner.js";
 import { focusLater } from "./focus.js";
 import { Chat } from "./chat/Chat.js";
@@ -70,7 +71,7 @@ export interface WorkspaceProps {
 
 type NextChat = { draft: string; openChatId?: string };
 
-type View = "chat" | "past" | "memory" | "personality";
+type View = "chat" | "past" | "memory" | "personality" | "appearance";
 /** Where the person goes when the session is closed on purpose. */
 type Exit = "new-chat" | "restart" | "setup" | "off";
 type VoiceFault = { message: string; retry: () => Promise<void> };
@@ -867,6 +868,10 @@ export function Workspace({
             : undefined}
           memory={{ ...reasonFor(memoryAvailable ? busyReason : undefined), waiting: remembered.waiting }}
           newChat={reasonFor(busyReason)}
+          onAppearance={() => {
+            setMenuOpen(false);
+            setView("appearance");
+          }}
           onClose={() => setMenuOpen(false)}
           onDeleteChat={deleteHistory}
           onMemory={() => {
@@ -937,6 +942,8 @@ export function Workspace({
               refreshSignal={remembered.signal}
               session={session}
             />
+          ) : view === "appearance" ? (
+            <AppearancePane storage={storage} />
           ) : view === "personality" && !historyReconciliationPending ? (
             <PersonalityPane
               onPersonaApplied={({ fresh }) => {

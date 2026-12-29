@@ -8,7 +8,7 @@ import {
   createSceneResourceTracker,
   loseWebGlContext,
   startVisibilityAwareAnimation,
-  voiceStateColors,
+  voiceStateColor,
 } from "./runtime.js";
 import "./Threads.css";
 
@@ -129,7 +129,7 @@ export default function Threads(props: FocusSceneProps) {
         uniforms: {
           iTime: { value: 0 },
           iResolution: { value: new Color(1, 1, 1) },
-          uColor: { value: new Color(...hexToRgb(voiceStateColors[props.state])) },
+          uColor: { value: new Color(...hexToRgb(voiceStateColor(props.state))) },
           uAmplitude: { value: stateAmplitude(props.state) * (0.45 + intensity * 0.55) },
           uDistance: { value: 0 },
           uMouse: { value: new Float32Array([0.5, 0.5]) },

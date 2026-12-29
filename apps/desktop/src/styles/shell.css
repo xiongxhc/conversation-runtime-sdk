@@ -30,7 +30,7 @@
   width: 100%;
 }
 
-.place .icon { color: var(--jade); }
+.place .icon { color: var(--accent); }
 .place:hover:not([aria-disabled]) { background: var(--hover); }
 .place:active:not([aria-disabled]) { background: var(--pressed); }
 .place[aria-current] { background: var(--pressed); }
@@ -38,9 +38,9 @@
 .place[aria-disabled] .icon { color: inherit; }
 
 .badge {
-  background: var(--jade);
+  background: var(--accent);
   border-radius: 10px;
-  color: var(--on-jade);
+  color: var(--on-accent);
   font-size: 12px;
   line-height: 20px;
   margin-left: auto;

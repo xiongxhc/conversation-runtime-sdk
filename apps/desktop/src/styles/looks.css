@@ -1,0 +1,62 @@
+/* The looks a person can choose. Each names its colours once: --light-* and --dark-* for the page,
+   which tokens.css turns into the variables in use, and --pearl-* for the companion, which
+   pearl.css shades. The attribute sits on the page, and on each choice under Appearance. */
+[data-look="natural"] {
+  --light-porcelain: #f8f8f9; --dark-porcelain: #18191b;
+  --light-glaze: #eeeef0;     --dark-glaze: #222326;
+  --light-surface: #ffffff;   --dark-surface: #2b2d31;
+  --light-ink: #17181a;       --dark-ink: #f1f1f3;
+  --light-quiet: #5f6268;     --dark-quiet: #a9acb3;
+  --light-line: #dedfe3;      --dark-line: #3a3d43;
+  --light-accent: #17181a;    --dark-accent: #f1f1f3;
+  --light-on-accent: #ffffff; --dark-on-accent: #17181a;
+
+  --pearl-light: #fffdfb;
+  --pearl-pale: #f4eeeb;
+  --pearl-mid: #ded5d5;
+  --pearl-deep: #bbb0b6;
+  --pearl-edge: #988e98;
+  --pearl-shade: #4a3f46;
+  --pearl-sheen: #e6c6c8;
+  --pearl-sheen-cool: #c5d2e8;
+}
+
+[data-look="moonstone"] {
+  --light-porcelain: #f7f9fc; --dark-porcelain: #141a25;
+  --light-glaze: #e9eff7;     --dark-glaze: #1d2535;
+  --light-surface: #ffffff;   --dark-surface: #263041;
+  --light-ink: #151d2b;       --dark-ink: #e9eef7;
+  --light-quiet: #566278;     --dark-quiet: #a1aec3;
+  --light-line: #d6deeb;      --dark-line: #334055;
+  --light-accent: #2c5ab4;    --dark-accent: #93b6fb;
+  --light-on-accent: #ffffff; --dark-on-accent: #0d1628;
+
+  --pearl-light: #f7faff;
+  --pearl-pale: #e0e9f8;
+  --pearl-mid: #bccdea;
+  --pearl-deep: #8fa9d4;
+  --pearl-edge: #6883b4;
+  --pearl-shade: #1c2c50;
+  --pearl-sheen: #93b2e4;
+  --pearl-sheen-cool: #d6d0f1;
+}
+
+[data-look="dusk"] {
+  --light-porcelain: #fbf8fa; --dark-porcelain: #1d171c;
+  --light-glaze: #f4edf2;     --dark-glaze: #282027;
+  --light-surface: #ffffff;   --dark-surface: #332932;
+  --light-ink: #241a22;       --dark-ink: #f5edf2;
+  --light-quiet: #6b5d67;     --dark-quiet: #baaab5;
+  --light-line: #e7dce4;      --dark-line: #443743;
+  --light-accent: #8a386a;    --dark-accent: #ecaccf;
+  --light-on-accent: #ffffff; --dark-on-accent: #2a1220;
+
+  --pearl-light: #fff9fb;
+  --pearl-pale: #f6e4ec;
+  --pearl-mid: #e3c5d4;
+  --pearl-deep: #c299b0;
+  --pearl-edge: #9a718a;
+  --pearl-shade: #462036;
+  --pearl-sheen: #dda3bf;
+  --pearl-sheen-cool: #cbc9f1;
+}

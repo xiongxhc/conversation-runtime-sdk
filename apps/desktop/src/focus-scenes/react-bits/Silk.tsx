@@ -18,7 +18,7 @@ import {
   clampIntensity,
   createSceneResourceTracker,
   startVisibilityAwareAnimation,
-  voiceStateColors,
+  voiceStateColor,
 } from "./runtime.js";
 import "./Silk.css";
 
@@ -83,7 +83,7 @@ export default function Silk(props: FocusSceneProps) {
   const rendererRef = useRef<WebGLRenderer | null>(null);
   const [failed, setFailed] = useState(false);
   const intensity = clampIntensity(props.intensity);
-  const color = voiceStateColors[props.state];
+  const color = voiceStateColor(props.state);
   const uniforms = useMemo<SilkUniforms>(
     () => ({
       uSpeed: { value: 2 + intensity * stateSpeed(props.state) },

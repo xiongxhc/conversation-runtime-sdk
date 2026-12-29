@@ -59,6 +59,7 @@ environment that has `numpy` and `pytest`, whenever that sidecar changes:
 | Browser voice calls (tickets, WebSocket, agent stream, browser client, example) | `apps/call-server/src/`, `packages/typescript/src/call.ts`, `examples/browser-call`, `docs/browser-call-server.md` |
 | Live recognition on an upload-a-clip server | `crates/model-adapters/src/clip_speech_recognition.rs`, `speech_level.rs` |
 | Desktop guided setup commands | `apps/desktop/src-tauri/src/runtime_setup.rs` |
+| Colours of the desktop app (three looks) | `apps/desktop/src/styles/looks.css`, `apps/desktop/src/preferences/look.ts` |
 | Public SDK | `packages/typescript/src/` |
 
 ## Proven decisions (do not re-litigate)

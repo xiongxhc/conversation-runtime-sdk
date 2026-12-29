@@ -54,7 +54,8 @@ const INSTRUCTIONS: &str = concat!(
     "says. Take notes from what the person says in <exchange>; <earlier> only helps to understand ",
     "it.\n",
     "Answer with a JSON object. \"told\" is a few words on what the person told about their life, ",
-    "or \"nothing\". \"notes\" holds one note for each lasting fact in it, or [] when there is none.",
+    "or \"nothing\". \"notes\" holds one note for each lasting fact in it, those that matter longest ",
+    "first, or [] when there is none.",
 );
 
 const EXTRACTION_ACTOR: &str = "memory-extraction";

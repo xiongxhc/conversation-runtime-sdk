@@ -42,7 +42,7 @@ follow_up_frequency = 25
 # model. Identity and relationship memories still require explicit approval before they become
 # active.
 # [memory.extraction]
-# max_memories_per_turn = 3
+# max_memories_per_turn = 5
 # episodic_retention_days = 90
 
 # Optional local voice composition. Loading this configuration validates these

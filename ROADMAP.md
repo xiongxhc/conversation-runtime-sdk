@@ -32,10 +32,9 @@ The call server already runs on Linux, because the browser handles the microphon
 **Desktop app**
 
 - Packaging, signing, notarization, installation and upgrades, with no model weights or private settings inside.
-- A screen for model setup and benchmarks. The commands behind it exist.
 - Memory management beyond approving candidates and deleting.
 - A person's check of the interface and of real devices: window sizes, light and dark, keyboard, 200% zoom,
-  sessions, permission, interruption and device changes.
+  past chats, permission, interruption and device changes.
 
 **Voice**
 

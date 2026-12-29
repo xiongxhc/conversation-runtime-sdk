@@ -591,7 +591,9 @@ fn turn_guidance(decision: &QualityDecision, relationship: &str) -> String {
         concat!(
             "Finish this reply within {} seconds of speech: at most {} English words or {} ",
             "Chinese characters, in complete sentences. Use {} pace and {} directness. ",
-            "Follow-up policy is {}. Silence may remain without filler. {}"
+            "Follow-up policy is {}. Silence may remain without filler. {} ",
+            // This text is English and comes last; without the sentence some replies were too.
+            "Unless told otherwise, reply in the language of the person's message."
         ),
         seconds,
         seconds * 2,

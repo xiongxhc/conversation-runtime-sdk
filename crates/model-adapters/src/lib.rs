@@ -69,7 +69,7 @@ pub use generation_language::{
     GenerationLanguageModel, GenerationLanguageRequest, GenerationTextDelta,
 };
 pub use language_model::{
-    local_day, tagged_user_text, LanguageModel, LanguageModelInput, LanguageModelRequest,
+    local_day, tagged_user_text, today, LanguageModel, LanguageModelInput, LanguageModelRequest,
     MAX_LANGUAGE_MODEL_INPUT_BYTES, MAX_RESPONSE_SCHEMA_BYTES, MAX_RUNTIME_GUIDANCE_BYTES,
 };
 pub use macos_afplay::{MacOsAfplayAudioOutput, MacOsAfplayConfig};

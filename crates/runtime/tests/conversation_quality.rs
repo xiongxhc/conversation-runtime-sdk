@@ -715,6 +715,9 @@ fn the_reply_length_is_given_in_seconds_words_and_characters() {
         "Finish this reply within 8 seconds of speech: at most 16 English words or 28 Chinese \
          characters, in complete sentences."
     ));
+    assert!(resolved
+        .turn_guidance()
+        .contains("reply in the language of the person's message."));
 }
 
 #[test]

@@ -45,11 +45,14 @@ only fixes defects.
 - Retrieval ranks a rare shared word above a common one, and keeps room for what someone pinned and who
   the person is.
 - A session that ends normally waits up to 2.5 seconds for what was just said to be noted.
+- One exchange can give up to 5 notes where `max_memories_per_turn` is not set; it was 3. What matters
+  longest is noted first.
 - The example configurations and the desktop's guided setup ask for `num_ctx = 16384` instead of 8192.
   An existing configuration keeps its value.
 - The Ollama adapter sends the guidance for one turn after the history and no longer before it, so a
   local model does not read the conversation again when the length of the reply changes.
-- The length of a reply is also given to the model as a count of words and characters.
+- The length of a reply is also given to the model as a count of words and characters. The model is
+  told the day, and to reply in the person's language unless its instructions say otherwise.
 - A quality event still reports at most 32 history messages, so released clients keep working.
 
 ### Fixed

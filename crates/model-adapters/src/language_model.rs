@@ -389,6 +389,12 @@ pub(crate) fn memory_context_content(items: &[MemoryContextItem]) -> Result<Stri
     Ok(format!("{MEMORY_CONTEXT_LABEL}{today}\n{payload}"))
 }
 
+/// Today on this machine's calendar, as `Tuesday, 2026-12-29`. A model has no calendar of its own
+/// and guesses the season from its training.
+pub fn today() -> String {
+    chrono::Local::now().format("%A, %Y-%m-%d").to_string()
+}
+
 /// The day on this machine's calendar, as `YYYY-MM-DD`: the day people mean by "today".
 pub fn local_day(at: UnixTimestampMillis) -> String {
     chrono::DateTime::from_timestamp_millis(at.get())

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use conversation_memory::MemoryContextProvider;
+use conversation_model_adapters::today;
 use conversation_protocol::{
     ConversationContextExchange, ConversationMode, ExecutionLocation, GenerationId, PersonaProfile,
     RuntimeError, RuntimeErrorKind, RuntimeStage, SessionId, SpeakerTag, TurnId,
@@ -56,6 +57,11 @@ impl PreparedConversationTurn {
 
     pub(crate) fn transcript(&self) -> &str {
         &self.transcript
+    }
+
+    /// The guidance for this turn, with the day it is.
+    pub(crate) fn turn_guidance(&self) -> String {
+        format!("{} Today is {}.", self.resolved.turn_guidance(), today())
     }
 }
 

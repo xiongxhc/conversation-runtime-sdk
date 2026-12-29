@@ -199,11 +199,13 @@ async fn an_identified_turn_is_tagged_guided_and_scoped() {
         request.input().speaker(),
         Some(&SpeakerTag::person(Some("Chris"), true))
     );
-    assert!(request
-        .input()
-        .turn_guidance()
-        .unwrap()
-        .contains("Never read tags aloud."));
+    let guidance = request.input().turn_guidance().unwrap();
+    assert!(guidance.contains("Never read tags aloud."));
+    let today = conversation_model_adapters::today();
+    assert!(
+        guidance.contains(&format!("Today is {today}.")),
+        "{guidance}"
+    );
     assert_eq!(*harness.memory.subjects.lock().unwrap(), vec![Some(chris)]);
 }
 

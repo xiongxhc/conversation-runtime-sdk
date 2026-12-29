@@ -256,7 +256,7 @@ impl StreamingTurnRuntime {
             prepared.resolved().decision().clone(),
             prepared.resolved().standing_guidance(),
         )
-        .and_then(|input| input.with_turn_guidance(prepared.resolved().turn_guidance()))
+        .and_then(|input| input.with_turn_guidance(prepared.turn_guidance()))
         {
             Ok(input) => input,
             Err(error) => {

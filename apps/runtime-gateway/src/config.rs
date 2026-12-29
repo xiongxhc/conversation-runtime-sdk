@@ -2282,7 +2282,7 @@ impl MemoryExtractionConfig {
 }
 
 const fn default_max_memories_per_turn() -> usize {
-    3
+    MAXIMUM_MEMORIES_PER_TURN
 }
 
 const fn default_episodic_retention_days() -> u16 {

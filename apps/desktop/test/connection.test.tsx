@@ -464,6 +464,37 @@ describe("what must not be lost on the way out", () => {
     expect(await screen.findByRole("button", { name: "Open Saved conversation" })).toBeTruthy();
     expect(screen.queryByText("Your past chats could not be read.")).toBeNull();
   });
+
+  it("does not look for a chat that was never saved after going on without it", async () => {
+    const historyStore = new FakeHistoryStore();
+    const session = new FakeSession(localState());
+    const connect = vi.fn().mockResolvedValueOnce(session).mockResolvedValueOnce(new FakeSession(localState()));
+    renderApp({ connectSession: connect, historyStore });
+    await ready();
+    historyStore.failNextSaves(100);
+    act(() => session.emit(chat("Restart")));
+    fireEvent.click(await screen.findByRole("button", { name: "Restart" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Go on without saving" }));
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    await ready();
+    expect(screen.queryByText("That chat no longer exists.")).toBeNull();
+  });
+
+  it("still offers to read the past chats again after a chat was opened", async () => {
+    const historyStore = new FakeHistoryStore([storedConversation()]);
+    const list = historyStore.pauseNextList();
+    const session = new FakeSession(localState());
+    renderApp({ historyStore, session });
+    await act(async () => list.reject(new Error("history unavailable")));
+    await screen.findByText("Your past chats could not be read.");
+    act(() => session.emit(localState({ turns: said })));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Last words" }));
+
+    fireEvent.click(button("Try again"));
+
+    expect(await screen.findByRole("button", { name: "Open Saved conversation" })).toBeTruthy();
+    expect(screen.queryByText("Your past chats could not be read.")).toBeNull();
+  });
 });
 
 describe("on every page", () => {

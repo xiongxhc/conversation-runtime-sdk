@@ -27,7 +27,7 @@ export interface SidebarProps {
   onNewChat(): void;
   onOpenChat(id: string): void;
   onPersonality(): void;
-  /** Reads the chats again; absent when that would not help. */
+  /** Reads the past chats again; set while they could not be read. */
   onRetryChats?: () => void;
 }
 
@@ -194,12 +194,13 @@ export function Sidebar({
           title="New chat (⌘N)"
         />
         <div className="chat-list">
-          {chatsProblem ? (
+          {onRetryChats ? (
             <div className="sidebar-note" role="alert">
-              <p className="problem">{chatsProblem}</p>
-              {onRetryChats ? <button className="button" onClick={onRetryChats} type="button">Try again</button> : null}
+              <p className="problem">Your past chats could not be read.</p>
+              <button className="button" onClick={onRetryChats} type="button">Try again</button>
             </div>
           ) : null}
+          {chatsProblem ? <p className="problem sidebar-note" role="alert">{chatsProblem}</p> : null}
           {groupChats(chats, Date.now()).map((group) => (
             <section aria-label={group.label} key={group.label}>
               <h2>{group.label}</h2>

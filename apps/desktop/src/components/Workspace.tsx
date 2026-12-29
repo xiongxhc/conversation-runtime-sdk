@@ -59,7 +59,7 @@ export interface WorkspaceProps {
   session: DesktopSession;
   storage: StorageLike;
   /** Gives up on the new chat that is on its way. */
-  onCancelNewChat(): void;
+  onCancelNewChat(draft: string): void;
   /** Which past chat is on screen, so that it can stay there when the assistant is a new one. */
   onPastChat(id: string | undefined): void;
   /** Each of these is called once the session has been closed. */
@@ -149,6 +149,10 @@ export function Workspace({
   const lastSaved = useRef<{ id: string; revision: HistoryRevision } | undefined>(undefined);
   /** What the store refused, by chat; the next successful save of a chat takes it out. */
   const unsavedChats = useRef(new Map<string, ActiveConversation>());
+  /** Chats that are gone for good, so that nothing written late brings them back. */
+  const deletedChats = useRef(new Set<string>());
+  /** Counts the ways out taken: only the last one leads anywhere, and none once this is gone. */
+  const exits = useRef(0);
   const sentAt = useRef(0);
   const menuButton = useRef<HTMLButtonElement>(null);
   const content = useRef<HTMLElement>(null);
@@ -256,7 +260,6 @@ export function Workspace({
       } catch {
         if (cancelled) return;
         setHistoryUnread(true);
-        setHistoryError("Your past chats could not be read.");
       } finally {
         if (!cancelled) {
           setHistoryReconciliationCheckpoint({ historyStore, operationId: lastSeedOperationId });
@@ -289,9 +292,14 @@ export function Workspace({
     void leave("new-chat");
   }, [busyReason, heldExit, restartOwed]);
   useEffect(() => composer.current?.focus(), []);
+  useEffect(() => () => {
+    exits.current += 1;
+  }, []);
   useEffect(() => {
     if (voiceOpen || !restoreFocusAfterVoice.current || (voiceEnding.current && voiceRunning)) return;
     restoreFocusAfterVoice.current = voiceEnding.current = false;
+    // Only when it was lost: whoever went on typing would press the pearl with the next space.
+    if (document.activeElement && document.activeElement !== document.body) return;
     // Never the message field: focusing it pauses the microphone.
     (voiceBarButton.current ?? talkButton.current ?? content.current)?.focus();
   }, [voiceOpen, voiceRunning]);
@@ -426,6 +434,7 @@ export function Workspace({
 
   const store = (conversation: ActiveConversation) => {
     historyWrite.current = historyWrite.current.then(async () => {
+      if (deletedChats.current.has(conversation.id)) return;
       const active = currentConversation.current;
       const expectedRevision = active?.id === conversation.id
         ? active.revision
@@ -477,18 +486,20 @@ export function Workspace({
 
   /** Closes the session and goes on from there, unless something said would be lost by it. */
   const leave = async (exit: Exit, { evenUnsaved = false } = {}) => {
+    const run = ++exits.current;
     setLeaving(exit);
     setHeldExit(undefined);
     const hold = () => {
       setLeaving(undefined);
       setHeldExit(exit);
     };
-    if (!await chatsStored() && !evenUnsaved) return hold();
-    // Restart leads back to what was read; a chat begun after a deletion must not vanish either.
-    const interrupted = currentConversation.current?.id;
+    const stored = await chatsStored();
+    if (run !== exits.current) return;
+    if (!stored && !evenUnsaved) return hold();
     try {
       await session.close();
     } catch {
+      if (run !== exits.current) return;
       // Restart and Change setup are the way out of just this.
       if (exit === "new-chat" || exit === "off") {
         setLeaving(undefined);
@@ -498,7 +509,13 @@ export function Workspace({
       }
     }
     // Closing stores the end of the last turn.
-    if (!await chatsStored() && !evenUnsaved) return hold();
+    const storedToTheEnd = await chatsStored();
+    if (run !== exits.current) return;
+    if (!storedToTheEnd && !evenUnsaved) return hold();
+    // Restart leads back to what was read; a chat begun after a deletion must not vanish either.
+    // One that was never stored cannot be opened again.
+    const live = currentConversation.current;
+    const interrupted = live?.revision === undefined ? undefined : live.id;
     switch (exit) {
       case "new-chat":
         return onNewChat({ draft, openChatId: restartOwed ? interrupted : undefined });
@@ -554,6 +571,7 @@ export function Workspace({
         return;
       }
       setSelectedHistory(conversation);
+      setHistory((current) => current.map((item) => item.id === id ? summaryOf(conversation) : item));
       setView("past");
     } catch {
       setHistoryError("That chat could not be opened.");
@@ -565,9 +583,14 @@ export function Workspace({
     setHistoryError(undefined);
     setPastError(undefined);
     try {
-      await historyWrite.current;
+      const deletion = historyWrite.current.then(async () => {
+        const current = currentConversation.current;
+        await historyStore.delete(id, current?.id === id ? current.revision ?? revision : revision);
+        deletedChats.current.add(id);
+      });
+      historyWrite.current = deletion.catch(() => undefined);
+      await deletion;
       const live = currentConversation.current?.id === id;
-      await historyStore.delete(id, live ? currentConversation.current?.revision ?? revision : revision);
       setHistory((current) => current.filter((item) => item.id !== id));
       if (selectedHistory?.id === id) {
         setSelectedHistory(undefined);
@@ -731,7 +754,7 @@ export function Workspace({
         restoreFocusAfterVoice.current = voiceEnding.current = false;
         throw error;
       }
-      closeVoice();
+      setVoiceOpen(false);
     }, "Voice could not stop. Try again.");
   };
 
@@ -854,7 +877,7 @@ export function Workspace({
     />
   ) : slowStart ? (
     <Banner
-      actions={[{ enabled: true, label: "Cancel", onSelect: onCancelNewChat }]}
+      actions={[{ enabled: true, label: "Cancel", onSelect: () => onCancelNewChat(draft) }]}
       message="The new chat is taking longer than usual."
     />
   ) : undefined;
@@ -868,7 +891,7 @@ export function Workspace({
           chatsProblem={historyError}
           onRetryChats={historyUnread
             ? () => {
-              setHistoryError(undefined);
+              setHistoryUnread(false);
               setHistoryReading((current) => current + 1);
             }
             : undefined}

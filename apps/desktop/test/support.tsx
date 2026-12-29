@@ -144,6 +144,7 @@ export class FakeHistoryStore implements ConversationHistoryStore {
   private deleteFailure: Error | undefined;
   private prepareFailure: Error | undefined;
   private failingSaves = 0;
+  private nextDelete: ReturnType<typeof deferred<void>> | undefined;
   private continuationSequence = 0;
 
   constructor(initial: ConversationHistory[] = []) {
@@ -195,6 +196,9 @@ export class FakeHistoryStore implements ConversationHistoryStore {
   }
 
   async delete(id: string, expectedRevision: HistoryRevision) {
+    const pendingDelete = this.nextDelete;
+    this.nextDelete = undefined;
+    await pendingDelete?.promise;
     if (this.deleteFailure) {
       const failure = this.deleteFailure;
       this.deleteFailure = undefined;
@@ -287,6 +291,11 @@ export class FakeHistoryStore implements ConversationHistoryStore {
   pauseNextSave() {
     this.nextSave = deferred<void>();
     return this.nextSave;
+  }
+
+  pauseNextDelete() {
+    this.nextDelete = deferred<void>();
+    return this.nextDelete;
   }
 
   pauseNextList() {

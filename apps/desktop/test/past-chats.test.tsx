@@ -292,6 +292,74 @@ describe("deleting", () => {
     expect(await screen.findByRole("heading", { name: "Something else" })).toBeTruthy();
     expect(connect).toHaveBeenCalledTimes(2);
   });
+
+  it("can delete a chat that was changed elsewhere once it was opened again", async () => {
+    const historyStore = new FakeHistoryStore([storedConversation()]);
+    renderApp({ historyStore });
+    await ready();
+    const remove = async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Delete Saved conversation" }));
+      fireEvent.click(button("Delete"));
+    };
+    await screen.findByRole("button", { name: "Open Saved conversation" });
+    const { revision, ...write } = storedConversation();
+    await historyStore.save(write, revision);
+    await remove();
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(historyStore.deleted).toEqual([]);
+
+    await openChat("Saved conversation");
+    await remove();
+
+    await waitFor(() => expect(historyStore.deleted).toEqual(["saved-conversation"]));
+  });
+
+  it("does not call a chat unsaved whose reply ended while it was being deleted", async () => {
+    const historyStore = new FakeHistoryStore();
+    const session = new FakeSession(localState());
+    const connect = vi.fn().mockResolvedValueOnce(session).mockResolvedValueOnce(new FakeSession(localState()));
+    renderApp({ connectSession: connect, historyStore });
+    await ready();
+    const streaming = conversationTurn(1n, "Secret", "No", "streaming");
+    act(() => session.emit(localState({ phase: "streaming", turns: [streaming], activeTurn: streaming })));
+    await waitFor(() => expect(historyStore.saved).toHaveLength(1));
+    const deletion = historyStore.pauseNextDelete();
+    fireEvent.click(button("Delete Secret"));
+    await act(async () => fireEvent.click(button("Delete")));
+    act(() => session.emit(localState({ turns: [conversationTurn(1n, "Secret", "Noted")] })));
+    await act(async () => deletion.resolve());
+
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/could not (be saved|save)|could not be deleted/)).toBeNull();
+    expect(await historyStore.list()).toEqual([]);
+  });
+
+  it("leaves a past chat on screen when the assistant has to be started anew behind it", async () => {
+    const historyStore = new FakeHistoryStore([storedConversation()]);
+    const session = new FakeSession(configuredVoiceState());
+    const connect = vi.fn().mockResolvedValueOnce(session).mockResolvedValueOnce(new FakeSession(localState()));
+    renderApp({ connectSession: connect, historyStore });
+    await ready();
+    const secret = conversationTurn(1n, "Secret", "Noted");
+    act(() => session.emit(configuredVoiceState({ turns: [secret], voice: activeVoice() })));
+    await waitFor(() => expect(historyStore.saved).toHaveLength(1));
+    fireEvent.click(button("Delete Secret"));
+    fireEvent.click(button("Delete"));
+    await waitFor(() => expect(historyStore.deleted).toHaveLength(1));
+    const turns = [secret, conversationTurn(2n, "Something else", "Sure")];
+    act(() => session.emit(configuredVoiceState({ turns, voice: activeVoice() })));
+    await openPast();
+    act(() => session.emit(configuredVoiceState({ turns })));
+
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(isOff("New chat")).toBe(false));
+    expect(screen.getByRole("heading", { name: "Saved conversation" })).toBeTruthy();
+
+    async function openPast() {
+      fireEvent.click(button("Open Saved conversation"));
+      await screen.findByRole("heading", { name: "Saved conversation" });
+    }
+  });
 });
 
 describe("continuing", () => {

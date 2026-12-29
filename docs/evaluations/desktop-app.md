@@ -15,7 +15,7 @@ looks to choose from.
 
 | Check | Result |
 | --- | --- |
-| Desktop tests | 20 files, 363 passed |
+| Desktop tests | 20 files, 371 passed |
 | Type checks, production build, scene chunks | passed |
 | Native side | `cargo test` and `cargo clippy` for `conversation-desktop` passed |
 | Layout, from screenshots with a scripted runtime in Chromium | All screens, the main ones in light and dark, at 1120x760, 900x680, 600x760, 600x560, and 560x380 (the first size at 200% zoom) |

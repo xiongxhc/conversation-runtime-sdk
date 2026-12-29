@@ -6,16 +6,20 @@ use conversation_memory::{
     MemoryStore, NeverCancelled, PeopleStore, SignatureKey, SignatureModel, SignatureRole,
     SignatureSource, SqliteMemoryStore, VoiceSignatureDraft,
 };
-use conversation_model_adapters::{GenerationLanguageModel, GenerationLanguageRequest};
-use conversation_protocol::{
-    encode_gateway_message_for_version, GatewayMessage, GenerationId, MemoryConfidence,
-    MemoryDraft, MemoryKind, MemoryProvenance, MemoryProvenanceKind, MemoryRetention,
-    MemoryRetrievalRequest, PersonId, SessionId, TurnId, UnixTimestampMillis,
-    DEFAULT_CLIENT_PROTOCOL_VERSION as CLIENT_PROTOCOL_VERSION,
+use conversation_model_adapters::{
+    GenerationLanguageModel, GenerationLanguageRequest, OllamaConfig,
 };
+use conversation_protocol::{
+    encode_gateway_message_for_version, ConversationContextExchange, GatewayMessage, GenerationId,
+    MemoryConfidence, MemoryDraft, MemoryKind, MemoryProvenance, MemoryProvenanceKind,
+    MemoryRetention, MemoryRetrievalRequest, PersonId, SessionId, TurnId, UnixTimestampMillis,
+    DEFAULT_CLIENT_PROTOCOL_VERSION as CLIENT_PROTOCOL_VERSION, MAX_HISTORY_BYTES,
+};
+use conversation_runtime::ConversationTurnSource;
 use conversation_runtime_gateway::{
     GatewayAdapters, GatewayConfig, GatewayDeploymentConfig, LanguageDeployment,
     MemoryExtractionSettings, ProviderEnvironmentPolicy, ProviderHost, ProviderHostOwnership,
+    DEPLOYMENT_NUM_CTX,
 };
 use conversation_speaker_embedding::speaker_model_digest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1153,6 +1157,67 @@ fn provider_labels_enforce_trimmed_utf8_byte_bounds() {
         assert!(GatewayConfig::load(&path).is_err(), "accepted {invalid:?}");
         assert!(!fixture.sidecar_spawned());
     }
+}
+
+/// Ollama cuts a prompt that is larger than its window without saying so, so the history of a
+/// turn is kept below it.
+#[tokio::test]
+async fn the_history_a_turn_carries_fits_the_configured_window() {
+    let seed = (10..26)
+        .map(|index| {
+            ConversationContextExchange::new(
+                format!("{index}{}", "u".repeat(1_022)),
+                "a".repeat(1_024),
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    for (window, exchanges) in [("num_ctx = 8192", 4), ("num_ctx = 16384", 16)] {
+        let fixture = tempfile::tempdir().unwrap();
+        let config = VALID_CONFIG.replacen("num_ctx = 8192", window, 1);
+        let context = GatewayConfig::load(&write_config(fixture.path(), &config))
+            .unwrap()
+            .context;
+
+        context.seed_completed_history("seed", &seed).await.unwrap();
+        let turn = context
+            .begin_turn(ConversationTurnSource::Text, "hello")
+            .await
+            .unwrap();
+
+        let history = turn.resolved().history_messages();
+        assert_eq!(history.len(), exchanges * 2, "{window}");
+        assert!(history[history.len() - 2].text().starts_with("25"));
+    }
+}
+
+#[test]
+fn a_generated_configuration_asks_for_a_window_that_holds_the_longest_history() {
+    let contents = GatewayDeploymentConfig::builder(LanguageDeployment::ollama_compatible(
+        "local-language",
+        "http://127.0.0.1:11434",
+        "private-model-id",
+        "language-host",
+    ))
+    .provider_host(
+        ProviderHost::external(
+            "language-host",
+            "http://127.0.0.1:11434/api/tags",
+            100,
+            ProviderEnvironmentPolicy::Inherit,
+        )
+        .unwrap(),
+    )
+    .to_toml()
+    .unwrap();
+
+    assert!(contents.contains(&format!("num_ctx = {DEPLOYMENT_NUM_CTX}\n")));
+    let budget = OllamaConfig::new("private-model-id")
+        .unwrap()
+        .with_num_ctx(DEPLOYMENT_NUM_CTX)
+        .unwrap()
+        .history_byte_budget();
+    assert_eq!(budget, MAX_HISTORY_BYTES);
 }
 
 #[cfg(unix)]

@@ -392,7 +392,9 @@ impl SessionConfig {
     pub fn runtime_parts(&self) -> Result<(ConversationContext, VoiceSessionAdapters), String> {
         let memory_provider = self.memory_provider()?;
         self.require_local_execution_adapters()?;
-        let language_model = Arc::new(self.language_model()?);
+        let language = self.language_config()?;
+        let history_budget = language.history_byte_budget();
+        let language_model = Arc::new(OllamaLanguageModel::new(language));
         self.validate_speech_mode()?;
         let speech_synthesizer: Arc<dyn StreamingSpeechSynthesizer> = match self.speech.mode {
             SpeechMode::Buffered => {
@@ -412,7 +414,10 @@ impl SessionConfig {
             }
         };
         let voice_io = Arc::new(self.voice_io()?);
-        let mut context = ConversationContext::new(self.quality_controller()?);
+        let mut context = ConversationContext::new(
+            self.quality_controller()?
+                .with_history_budget(history_budget),
+        );
         if let Some(provider) = memory_provider {
             context = context
                 .with_memory_provider(Arc::new(provider), self.language.execution.into())
@@ -495,8 +500,8 @@ impl SessionConfig {
         Ok(Some(provider))
     }
 
-    fn language_model(&self) -> Result<OllamaLanguageModel, String> {
-        let config = OllamaConfig::new(&self.language.model)
+    fn language_config(&self) -> Result<OllamaConfig, String> {
+        OllamaConfig::new(&self.language.model)
             .map_err(adapter_message)?
             .with_endpoint(&self.language.endpoint)
             .map_err(adapter_message)?
@@ -508,8 +513,7 @@ impl SessionConfig {
             .with_num_ctx(self.language.num_ctx)
             .map_err(adapter_message)?
             .with_max_assistant_content_bytes(self.language.max_assistant_content_bytes)
-            .map_err(adapter_message)?;
-        Ok(OllamaLanguageModel::new(config))
+            .map_err(adapter_message)
     }
 
     fn quality_controller(&self) -> Result<ConversationQualityController, String> {

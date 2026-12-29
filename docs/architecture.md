@@ -438,9 +438,17 @@ flowchart LR
 The saved persona contains visible warmth, humor, teasing, initiative,
 directness, intimacy, verbosity, and follow-up-frequency dimensions. The
 controller combines that immutable session configuration with explicit mode,
-response defaults, at most eight completed exchanges, and current signals. It
+response defaults, the bounded history, and current signals. It
 resolves spoken-duration, pace, follow-up, and silence behavior before provider
 translation.
+
+The history holds at most 64 exchanges and 32 KiB, and less when the model's window is smaller.
+When it passes a limit, the oldest exchanges are dropped until three quarters of the limit remain,
+and the newest exchange always stays. Dropping one exchange on every turn would be simpler, but a
+local model reads its prompt again from the first change on, so every later turn would wait for the
+whole history. For the same reason the guidance has two parts. What changes only with the persona
+comes before the history. What changes from turn to turn, such as the length of the reply or who is
+speaking, comes after it. [The evaluation](evaluations/conversation-quality.md) has the measured delays.
 
 Corrections are transient. A shorter request, stop-explaining request, rejected
 question, hesitation, rapid topic change, or interruption can constrain one
@@ -450,9 +458,11 @@ reply they heard, or had been shown in a typed turn, ending in `…`. Silence cr
 turn nor a filler response.
 
 Language adapters receive the same typed envelope: deterministic runtime
-guidance, ordered bounded history, current input, resolved controls, and
-content-free context sources. An adapter translates those values into its
-native message format; it does not own conversation policy. Quality events
+guidance, ordered bounded history, this turn's guidance, current input,
+resolved controls, and content-free context sources. An adapter translates
+those values into its native message format; it does not own conversation
+policy. The OpenAI-compatible adapter sends both parts of the guidance in one
+system message at the start, because some servers refuse a later one. Quality events
 expose the decision but never the transcript, prompt, response, provider
 payload, or model identifier.
 

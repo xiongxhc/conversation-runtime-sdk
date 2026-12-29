@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use conversation_memory::SqliteMemoryStore;
@@ -828,6 +828,7 @@ fn string_after<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
 pub struct FakeOllamaServer {
     endpoint: String,
     requests: Arc<AtomicUsize>,
+    bodies: Arc<Mutex<Vec<serde_json::Value>>>,
     request_notify: Arc<Notify>,
     connection_reaped: Arc<Condition>,
     task: JoinHandle<()>,
@@ -846,9 +847,11 @@ impl FakeOllamaServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(AtomicUsize::new(0));
+        let bodies = Arc::new(Mutex::new(Vec::new()));
         let request_notify = Arc::new(Notify::new());
         let connection_reaped = Arc::new(Condition::default());
         let task_requests = Arc::clone(&requests);
+        let task_bodies = Arc::clone(&bodies);
         let task_request_notify = Arc::clone(&request_notify);
         let task_connection_reaped = Arc::clone(&connection_reaped);
         let task = tokio::spawn(async move {
@@ -856,7 +859,10 @@ impl FakeOllamaServer {
                 ServerMode::Complete { response_count } => {
                     for _ in 0..response_count {
                         let (mut stream, _) = listener.accept().await.unwrap();
-                        read_request(&mut stream).await;
+                        let body = read_request(&mut stream).await;
+                        if let Ok(body) = serde_json::from_slice(&body) {
+                            task_bodies.lock().unwrap().push(body);
+                        }
                         task_requests.fetch_add(1, Ordering::SeqCst);
                         task_request_notify.notify_waiters();
                         write_complete_response(&mut stream).await;
@@ -883,6 +889,7 @@ impl FakeOllamaServer {
         Self {
             endpoint,
             requests,
+            bodies,
             request_notify,
             connection_reaped,
             task,
@@ -891,6 +898,16 @@ impl FakeOllamaServer {
 
     pub fn endpoint(&self) -> &str {
         &self.endpoint
+    }
+
+    /// The `messages` of every completed request, in the order they arrived.
+    pub fn sent_messages(&self) -> Vec<Vec<serde_json::Value>> {
+        self.bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|body| body["messages"].as_array().unwrap().clone())
+            .collect()
     }
 
     pub async fn wait_for_requests(&self, count: usize) {
@@ -992,7 +1009,7 @@ impl Condition {
     }
 }
 
-async fn read_request(stream: &mut TcpStream) {
+async fn read_request(stream: &mut TcpStream) -> Vec<u8> {
     let mut request = Vec::new();
     let header_end = loop {
         if let Some(index) = find_bytes(&request, b"\r\n\r\n") {
@@ -1018,6 +1035,7 @@ async fn read_request(stream: &mut TcpStream) {
         assert!(count > 0, "fake HTTP request ended before its body");
         request.extend_from_slice(&chunk[..count]);
     }
+    request.split_off(header_end)
 }
 
 async fn write_complete_response(stream: &mut TcpStream) {

@@ -50,7 +50,7 @@ environment that has `numpy` and `pytest`, whenever that sidecar changes:
 | Anonymous after-the-fact diarization | `crates/model-adapters/src/diarization.rs`, `speechbrain_diarization.rs`, `openai_diarization.rs`, `platform/diarization-sidecar` |
 | Speaker identity live inputs (sidecar turn audio, media-bridge audio, name claims) | `apps/runtime-gateway/src/speaker_audio.rs`, `speaker_identity.rs`, `crates/runtime/src/speaker_claim_detector.rs`, `docs/voice-sidecar-protocol.md` |
 | Shared typed/spoken conversation context | `crates/runtime/src/conversation_context.rs` |
-| Persona, modes, response limits, corrections | `crates/runtime/src/conversation_quality.rs` |
+| Persona, modes, response limits, corrections, how much history a turn carries | `crates/runtime/src/conversation_quality.rs` |
 | Controlled local memory | `crates/memory/src/`, `docs/evaluations/controlled-memory.md` |
 | Memory candidate extraction | `apps/runtime-gateway/src/memory_extraction.rs` |
 | People command (list, delete, enrol a voice from a recording) | `apps/runtime-gateway/src/people_command.rs`, `crates/runtime/src/speaker_enrolment.rs`, `docs/people-command.md` |

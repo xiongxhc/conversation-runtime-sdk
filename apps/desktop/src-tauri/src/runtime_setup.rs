@@ -11,7 +11,7 @@ use conversation_model_adapters::{LanguageModelRequest, OllamaConfig, OllamaLang
 use conversation_protocol::TurnId;
 use conversation_runtime_gateway::{
     GatewayDeploymentConfig, LanguageDeployment, ProviderEnvironmentPolicy, ProviderHost,
-    ProviderSupervisor,
+    ProviderSupervisor, DEPLOYMENT_NUM_CTX,
 };
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
@@ -291,7 +291,7 @@ pub async fn check_local_model_latency_at(
         .with_seed(42)
         .with_num_predict(16)
         .map_err(|_| RuntimeSetupError("benchmark_failed"))?
-        .with_num_ctx(8192)
+        .with_num_ctx(DEPLOYMENT_NUM_CTX)
         .map_err(|_| RuntimeSetupError("benchmark_failed"))?
         .with_response_start_timeout(REQUEST_TIMEOUT)
         .map_err(|_| RuntimeSetupError("benchmark_failed"))?

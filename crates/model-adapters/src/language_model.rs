@@ -29,6 +29,7 @@ pub struct LanguageModelInput {
     recent_messages: Vec<ConversationMessage>,
     quality_decision: Option<QualityDecision>,
     runtime_guidance: Option<String>,
+    turn_guidance: Option<String>,
     memory_items: Vec<MemoryContextItem>,
     response_schema: Option<String>,
     speaker: Option<SpeakerTag>,
@@ -41,6 +42,7 @@ impl LanguageModelInput {
             recent_messages: Vec::new(),
             quality_decision: None,
             runtime_guidance: None,
+            turn_guidance: None,
             memory_items: Vec::new(),
             response_schema: None,
             speaker: None,
@@ -57,27 +59,32 @@ impl LanguageModelInput {
         self.speaker.as_ref()
     }
 
-    /// Appends speaker identity guidance to the turn's runtime guidance, within the same
-    /// guidance and aggregate limits.
+    /// Adds the guidance for this turn only, within the same guidance and aggregate limits as the
+    /// runtime guidance.
+    ///
+    /// It is kept apart because it changes on almost every turn. A local model reads its prompt
+    /// again from the first change on, so an adapter that can puts this after the history.
+    pub fn with_turn_guidance(mut self, guidance: impl Into<String>) -> Result<Self, AdapterError> {
+        let guidance = guidance.into();
+        if guidance.trim().is_empty() {
+            return Err(AdapterError::new("turn guidance cannot be empty"));
+        }
+        if self.quality_decision.is_none() {
+            return Err(AdapterError::new("turn guidance requires quality input"));
+        }
+        self.turn_guidance = Some(guidance);
+        self.validate_guidance_and_total()?;
+        Ok(self)
+    }
+
+    /// Appends speaker identity guidance to the turn's guidance: who speaks can change from one
+    /// turn to the next.
     pub fn with_identity_guidance(self, guidance: &str) -> Result<Self, AdapterError> {
-        let quality_decision = self
-            .quality_decision
-            .ok_or_else(|| AdapterError::new("identity guidance requires quality input"))?;
-        let runtime_guidance = self
-            .runtime_guidance
-            .ok_or_else(|| AdapterError::new("identity guidance requires runtime guidance"))?;
-        let rebuilt = Self::with_quality_and_memory(
-            self.transcript,
-            self.recent_messages,
-            quality_decision,
-            format!("{runtime_guidance}\n\n{guidance}"),
-            self.memory_items,
-        )?;
-        Ok(Self {
-            response_schema: self.response_schema,
-            speaker: self.speaker,
-            ..rebuilt
-        })
+        let guidance = match self.turn_guidance.as_deref() {
+            Some(turn_guidance) => format!("{turn_guidance}\n\n{guidance}"),
+            None => guidance.to_owned(),
+        };
+        self.with_turn_guidance(guidance)
     }
 
     /// One instructed request with no conversation behind it: `instructions` become the
@@ -108,6 +115,7 @@ impl LanguageModelInput {
             recent_messages: Vec::new(),
             quality_decision: None,
             runtime_guidance: Some(instructions),
+            turn_guidance: None,
             memory_items: Vec::new(),
             response_schema: None,
             speaker: None,
@@ -159,7 +167,7 @@ impl LanguageModelInput {
         let recent_messages = recent_messages.into_iter().collect::<Vec<_>>();
         if recent_messages.len() > MAX_HISTORY_MESSAGE_COUNT {
             return Err(AdapterError::new(
-                "language-model history exceeds sixteen exchanges",
+                "language-model history exceeds sixty-four exchanges",
             ));
         }
         let history_bytes = recent_messages.iter().try_fold(0_usize, |total, message| {
@@ -173,9 +181,6 @@ impl LanguageModelInput {
             return Err(AdapterError::new(
                 "runtime quality guidance cannot be empty",
             ));
-        }
-        if runtime_guidance.len() > MAX_RUNTIME_GUIDANCE_BYTES {
-            return Err(AdapterError::new("runtime quality guidance exceeds 4 KiB"));
         }
         let memory_items = memory_items.into_iter().collect::<Vec<_>>();
         if memory_items.len() > MAX_MEMORY_RETRIEVAL_ITEMS {
@@ -199,28 +204,44 @@ impl LanguageModelInput {
                 ));
             }
         }
-        let aggregate_bytes = transcript
-            .len()
-            .checked_add(history_bytes.expect("validated history byte total"))
-            .and_then(|total| total.checked_add(runtime_guidance.len()))
-            .and_then(|total| {
-                total.checked_add(memory_bytes.expect("validated memory byte total"))
-            });
-        if aggregate_bytes.is_none_or(|bytes| bytes > MAX_LANGUAGE_MODEL_INPUT_BYTES) {
-            return Err(AdapterError::new(
-                "language-model aggregate input exceeds 64 KiB",
-            ));
-        }
-
-        Ok(Self {
+        let input = Self {
             transcript,
             recent_messages,
             quality_decision: Some(quality_decision),
             runtime_guidance: Some(runtime_guidance),
+            turn_guidance: None,
             memory_items,
             response_schema: None,
             speaker: None,
-        })
+        };
+        input.validate_guidance_and_total()?;
+        Ok(input)
+    }
+
+    /// Every part is bounded on its own before this adds them up, so the sums cannot overflow.
+    fn validate_guidance_and_total(&self) -> Result<(), AdapterError> {
+        let guidance_bytes = self.joined_guidance().map_or(0, |guidance| guidance.len());
+        if guidance_bytes > MAX_RUNTIME_GUIDANCE_BYTES {
+            return Err(AdapterError::new("runtime quality guidance exceeds 4 KiB"));
+        }
+        let history_bytes = self
+            .recent_messages
+            .iter()
+            .map(|message| message.text().len())
+            .sum::<usize>();
+        let memory_bytes = self
+            .memory_items
+            .iter()
+            .map(MemoryContextItem::content_bytes)
+            .sum::<usize>();
+        if self.transcript.len() + history_bytes + guidance_bytes + memory_bytes
+            > MAX_LANGUAGE_MODEL_INPUT_BYTES
+        {
+            return Err(AdapterError::new(
+                "language-model aggregate input exceeds 64 KiB",
+            ));
+        }
+        Ok(())
     }
 
     pub fn with_memory_items(
@@ -233,6 +254,7 @@ impl LanguageModelInput {
         let runtime_guidance = self
             .runtime_guidance
             .ok_or_else(|| AdapterError::new("language-model memory requires runtime guidance"))?;
+        let turn_guidance = self.turn_guidance;
         let response_schema = self.response_schema;
         let speaker = self.speaker;
         let rebuilt = Self::with_quality_and_memory(
@@ -242,11 +264,14 @@ impl LanguageModelInput {
             runtime_guidance,
             memory_items,
         )?;
-        Ok(Self {
+        let input = Self {
+            turn_guidance,
             response_schema,
             speaker,
             ..rebuilt
-        })
+        };
+        input.validate_guidance_and_total()?;
+        Ok(input)
     }
 
     pub fn transcript(&self) -> &str {
@@ -261,8 +286,23 @@ impl LanguageModelInput {
         self.quality_decision.as_ref()
     }
 
+    /// The guidance that stays the same from turn to turn, or the instructions of a batch call.
     pub fn runtime_guidance(&self) -> Option<&str> {
         self.runtime_guidance.as_deref()
+    }
+
+    /// The guidance for this turn only.
+    pub fn turn_guidance(&self) -> Option<&str> {
+        self.turn_guidance.as_deref()
+    }
+
+    /// Both kinds of guidance as one text, for a server that takes a single system message.
+    pub fn joined_guidance(&self) -> Option<Cow<'_, str>> {
+        match (self.runtime_guidance(), self.turn_guidance()) {
+            (Some(runtime), Some(turn)) => Some(Cow::Owned(format!("{runtime} {turn}"))),
+            (Some(guidance), None) | (None, Some(guidance)) => Some(Cow::Borrowed(guidance)),
+            (None, None) => None,
+        }
     }
 
     pub fn memory_items(&self) -> &[MemoryContextItem] {

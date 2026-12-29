@@ -254,8 +254,10 @@ impl StreamingTurnRuntime {
             prepared.transcript(),
             prepared.resolved().history_messages().iter().cloned(),
             prepared.resolved().decision().clone(),
-            prepared.resolved().system_guidance(),
-        ) {
+            prepared.resolved().standing_guidance(),
+        )
+        .and_then(|input| input.with_turn_guidance(prepared.resolved().turn_guidance()))
+        {
             Ok(input) => input,
             Err(error) => {
                 let _ = self.context.discard_turn(identity).await;

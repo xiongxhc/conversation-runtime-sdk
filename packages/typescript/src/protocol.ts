@@ -11,6 +11,7 @@ export const CLIENT_PROTOCOL_VERSION = FINALIZED_RECORDING_PROTOCOL_VERSION;
 export const DEFAULT_CLIENT_PROTOCOL_VERSION = RUNTIME_PROFILE_PROTOCOL_VERSION;
 export type ClientProtocolVersion = 1 | 2 | 3 | 4;
 export const MAX_CONVERSATION_MESSAGE_BYTES = 16 * 1024;
+/** The highest history count a quality event reports. A longer history is reported as this many. */
 export const MAX_HISTORY_MESSAGE_COUNT = 32;
 export const MAX_CONVERSATION_CONTEXT_EXCHANGES = 16;
 export const MAX_CONVERSATION_CONTEXT_BYTES = 32 * 1024;

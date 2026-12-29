@@ -201,7 +201,7 @@ async fn an_identified_turn_is_tagged_guided_and_scoped() {
     );
     assert!(request
         .input()
-        .runtime_guidance()
+        .turn_guidance()
         .unwrap()
         .contains("Never read tags aloud."));
     assert_eq!(*harness.memory.subjects.lock().unwrap(), vec![Some(chris)]);

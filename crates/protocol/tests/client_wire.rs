@@ -2256,6 +2256,28 @@ fn outgoing_events_reject_zero_turn_identifiers_in_every_wire_position() {
     }
 }
 
+/// Released clients refuse a quality event that reports more than 32 history messages.
+#[test]
+fn a_longer_history_is_reported_at_the_released_limit() {
+    let reported = |history_message_count| {
+        let decision = QualityDecision::new(
+            TurnId::new(1),
+            ConversationMode::DirectAnswer,
+            ResponseControls::default(),
+            [],
+            history_message_count,
+            [ContextSource::RecentHistory],
+        )
+        .unwrap();
+        ClientQualityDecision::from(&decision).history_message_count
+    };
+
+    assert_eq!(reported(30), 30);
+    assert_eq!(reported(32), 32);
+    assert_eq!(reported(34), 32);
+    assert_eq!(reported(128), 32);
+}
+
 fn parse_event_fixture(payload: &str) -> Result<(), String> {
     let value: serde_json::Value =
         serde_json::from_str(payload).map_err(|error| error.to_string())?;

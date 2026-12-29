@@ -473,16 +473,19 @@ impl<'a> ChatCompletionRequest<'a> {
     ) -> Result<Self, AdapterError> {
         let input = request.input();
         let mut messages = Vec::with_capacity(input.recent_messages().len() + 3);
-        match (config.system_prompt.as_deref(), input.runtime_guidance()) {
+        // One system message, at the start: some compatible servers refuse a later one.
+        match (config.system_prompt.as_deref(), input.joined_guidance()) {
             (Some(system_prompt), Some(guidance)) => {
                 messages.push(ChatMessage::owned(
                     "system",
                     format!("{system_prompt}\n\n{guidance}"),
                 ));
             }
-            (Some(text), None) | (None, Some(text)) => {
-                messages.push(ChatMessage::borrowed("system", text));
-            }
+            (Some(text), None) => messages.push(ChatMessage::borrowed("system", text)),
+            (None, Some(guidance)) => messages.push(ChatMessage {
+                role: "system",
+                content: guidance,
+            }),
             (None, None) => {}
         }
         for message in input.recent_messages() {

@@ -96,6 +96,51 @@ async fn persistent_session_reports_local_status_and_preserves_completed_history
     ]);
 }
 
+/// A long conversation in one compiled gateway: the first exchange is still sent to the model on
+/// turn 20, the count stays what released clients accept, and what every request adds comes after
+/// everything the request before it had already sent.
+#[tokio::test]
+async fn a_long_conversation_keeps_its_start_and_only_appends_to_the_prompt() {
+    const TURNS: usize = 20;
+    let server = FakeOllamaServer::completing(TURNS).await;
+    let mut gateway = GatewayProcess::start(server.endpoint()).await;
+    assert_eq!(gateway.read_message().await.message_type(), "ready");
+
+    let mut reported = Vec::new();
+    for turn in 1..=TURNS {
+        // Short and long questions get different reply lengths, and a hesitation another pace.
+        let transcript = match turn % 3 {
+            0 => format!("um, and {turn}?"),
+            1 => format!("short {turn}"),
+            _ => format!("question {turn} that is long enough to be given the whole reply length"),
+        };
+        gateway
+            .write_message(&start_turn(&format!("start-{turn}"), &transcript))
+            .await;
+        assert_accepted(&gateway.read_message().await, &format!("start-{turn}"));
+        reported.push(history_count(&gateway.read_turn(&turn.to_string()).await));
+    }
+    assert!(gateway.close().await.status.success());
+
+    assert_eq!(reported[..3], [0, 2, 4]);
+    assert_eq!(reported[16..], [32, 32, 32, 32]);
+    let requests = server.sent_messages();
+    // The standing guidance, 19 exchanges, this turn's guidance and the question.
+    assert_eq!(requests[TURNS - 1].len(), 1 + 38 + 2);
+    assert_eq!(requests[TURNS - 1][1]["content"], "short 1");
+    // The first turn's request differs: it has no history to refer to.
+    for pair in requests.windows(2) {
+        let shared = pair[0].len() - 2;
+        assert_eq!(pair[0][..shared], pair[1][..shared]);
+    }
+    let lengths = |index: usize| {
+        let messages = &requests[index];
+        messages[messages.len() - 2]["content"].clone()
+    };
+    assert_ne!(lengths(3), lengths(4));
+    assert_ne!(lengths(4), lengths(5));
+}
+
 #[tokio::test]
 async fn status_reports_exact_model_and_enabled_local_memory() {
     let server = FakeOllamaServer::completing(0).await;

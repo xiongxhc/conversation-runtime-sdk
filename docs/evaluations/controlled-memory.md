@@ -110,7 +110,11 @@ local model (`qwen4-35b`, Q4_K_M, temperature 0), judged by the number of notes:
 The first two answered plain facts ("I live in ...", "remember I'm allergic to ...")
 with an empty list. The one miss of the third wrote two correct notes where one was
 expected. The 19 exchanges were also used to choose the wording, so they are not an
-independent test of it. A call takes 0.6 to 2.6 seconds on that machine.
+independent test of it. On 15 further exchanges, in Chinese, English and Arabic, written
+after the wording was fixed, 14 came out as wanted; the other gave three notes for one
+fact. One of the English facts was noted in Chinese. With a closing reminder about the
+language, 10 of 11 notes from 11 mixed-language exchanges used the person's language. A
+call takes 0.6 to 6 seconds on that machine.
 
 ## Deletion Boundary
 

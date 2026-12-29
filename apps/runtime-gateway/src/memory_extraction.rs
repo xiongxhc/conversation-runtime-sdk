@@ -479,6 +479,10 @@ fn exchange_prompt(batch: &Batch, known: Vec<MemoryRecord>) -> String {
     section("known", known);
     section("earlier", batch.earlier.iter().map(as_lines).collect());
     section("exchange", batch.exchanges.iter().map(as_lines).collect());
+    // Said again at the end: with only the instruction above, a fact told in one language was
+    // sometimes noted in the language of the examples or of the known facts, and then no later
+    // question shares a word with it.
+    prompt.push_str("Write each note in the language the person used for it above.");
     prompt
 }
 

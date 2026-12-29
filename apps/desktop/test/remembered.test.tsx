@@ -81,12 +81,33 @@ describe("remembered lines", () => {
     expect(session.deleteMemory).toHaveBeenCalledWith(7n, 3n);
   });
 
-  it("does not keep something other than what was shown", async () => {
+  it.each([
+    ["a later change", { updatedAtMs: 1n }],
+    ["other words with the same date", { contentPreview: "Has a sister and a brother" }],
+  ])("does not keep something other than what was shown: %s", async (_, changes) => {
     const session = await remember([sister]);
-    session.inspectMemory.mockResolvedValue(inspectionOf({ ...sister, updatedAtMs: 1n }));
+    session.inspectMemory.mockResolvedValue(inspectionOf({ ...sister, ...changes }));
     fireEvent.click(button("Keep"));
-    expect((await screen.findByRole("alert")).textContent).toBe("That did not work. Try again.");
+    expect((await screen.findByRole("alert")).textContent).toBe("It changed in the meantime. Read it again before you answer.");
     expect(session.approveMemory).not.toHaveBeenCalled();
+  });
+
+  it("asks with the whole text, and not with the start of it", async () => {
+    const whole = "Has a sister who lives in Oslo, works nights and is allergic to peanuts";
+    const session = new FakeSession(memoryState({ turns: said }));
+    renderApp({ session });
+    await ready();
+    await waitFor(() => expect(session.listMemories).toHaveBeenCalled());
+    const cut = { ...sister, contentPreview: "Has a sister who lives in…" };
+    session.listMemories.mockResolvedValue({ records: [cut, coffee], nextCursor: null });
+    session.inspectMemory.mockResolvedValue(inspectionOf({ ...sister, contentPreview: whole }));
+    session.approveMemory.mockResolvedValue(inspectionOf({ ...sister, state: "active" }, 4n));
+    await act(async () => session.emitMemoryExtracted({ created: 2, activated: 1, pendingApproval: 1 }));
+
+    expect(line(whole).textContent).toContain("Should I remember this?");
+    expect(line("Likes pour-over coffee")).toBeTruthy();
+    fireEvent.click(button("Keep"));
+    await waitFor(() => expect(session.approveMemory).toHaveBeenCalledWith(8n, 3n));
   });
 
   it("waits for the reply to finish before reading back what is new", async () => {

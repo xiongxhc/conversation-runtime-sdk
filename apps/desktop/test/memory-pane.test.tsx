@@ -24,7 +24,7 @@ function summary(id: bigint, contentPreview: string, changes: Partial<MemorySumm
 function inspection(record: MemorySummary, changes: Partial<MemoryInspection["record"]> = {}): MemoryInspection {
   return {
     record: {
-      id: record.id, kind: record.kind, content: `${record.contentPreview}, in full`, state: record.state,
+      id: record.id, kind: record.kind, content: record.contentPreview, state: record.state,
       confidence: 840n, createdAtMs: 1_740_000_000_000n, updatedAtMs: record.updatedAtMs, pinned: record.pinned,
       revision: 3n, retention: { kind: "until_deleted" }, lastUsedAtMs: null, lastRetrievalReason: "exact_phrase",
       ...changes,
@@ -178,12 +178,44 @@ describe("answers", () => {
     expect(onChanged).not.toHaveBeenCalled();
   });
 
-  it("never keeps what is no longer what was shown", async () => {
+  it.each([
+    ["a later change", { updatedAtMs: at + 1n }],
+    ["other words with the same date", { content: "Has a sister called Xiaoyu and a brother" }],
+  ])("never keeps what is no longer what was shown: %s", async (_, changes) => {
     const { session } = show([sister]);
-    session.inspectMemory.mockResolvedValue(inspection({ ...sister, updatedAtMs: at + 1n }));
+    session.inspectMemory.mockResolvedValue(inspection(sister, changes));
     fireEvent.click(await screen.findByRole("button", { name: "Keep" }));
     expect(await screen.findByText(/changed in the meantime/)).toBeTruthy();
     expect(session.approveMemory).not.toHaveBeenCalled();
+  });
+
+  it("shows all of what waits for an answer, and keeps it with one press", async () => {
+    const whole = "Has a sister called Xiaoyu who lives in Oslo,\nworks nights and is allergic to peanuts";
+    const cut = { ...sister, contentPreview: "Has a sister called Xiaoyu who lives…" };
+    const long = { ...coffee, contentPreview: "Likes pour-over coffee from…" };
+    const { session } = show([cut, long]);
+    session.inspectMemory.mockImplementation(async () => inspection(cut, { content: whole }));
+    session.approveMemory.mockResolvedValueOnce(inspection({ ...cut, state: "active" }, { content: whole, revision: 4n }));
+    expect(await screen.findByText(/works nights and is allergic to peanuts/)).toBeTruthy();
+    // Only what waits is read in full.
+    expect(session.inspectMemory.mock.calls).toEqual([[8n]]);
+    fireEvent.click(button("Keep"));
+    expect(await screen.findByText("I'll remember that.")).toBeTruthy();
+    expect(session.approveMemory).toHaveBeenCalledWith(8n, 3n);
+  });
+
+  it("does not keep a text that could only be shown in part, and then shows it all", async () => {
+    const cut = { ...sister, contentPreview: "Has a sister called Xiaoyu who lives…" };
+    const { session } = show([cut]);
+    session.listMemories.mockResolvedValue({ records: [cut], nextCursor: null });
+    session.inspectMemory
+      .mockRejectedValueOnce(refusal("memory_unavailable"))
+      .mockResolvedValue(inspection(cut, { content: "Has a sister called Xiaoyu who lives in Oslo" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Keep" }));
+    expect(await screen.findByText("Has a sister called Xiaoyu who lives in Oslo")).toBeTruthy();
+    expect(session.approveMemory).not.toHaveBeenCalled();
+    fireEvent.click(button("Keep"));
+    await waitFor(() => expect(session.approveMemory).toHaveBeenCalledWith(8n, 3n));
   });
 
   it("only shows memories when the runtime does not allow changes", async () => {
@@ -195,7 +227,8 @@ describe("answers", () => {
 
 describe("details", () => {
   it("opens in place in plain words, with the technical part closed but complete", async () => {
-    show([coffee]);
+    const { session } = show([coffee]);
+    session.inspectMemory.mockResolvedValue(inspection(coffee, { content: "Likes pour-over coffee, in full" }));
     const open = await screen.findByRole("button", { name: /Likes pour-over coffee/ });
     fireEvent.click(open);
     const details = await screen.findByRole("group", { name: "Details" });
@@ -240,11 +273,13 @@ describe("details", () => {
   it("ignores details that arrive after another row was opened", async () => {
     const slow = deferred<MemoryInspection>();
     const { session } = show([coffee, trip]);
-    session.inspectMemory.mockReturnValueOnce(slow.promise);
+    session.inspectMemory
+      .mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce(inspection(trip, { content: "Goes to Melbourne in January, in full" }));
     fireEvent.click(await screen.findByRole("button", { name: /coffee/ }));
     fireEvent.click(screen.getByRole("button", { name: /Melbourne/ }));
     expect(await screen.findByText("Goes to Melbourne in January, in full")).toBeTruthy();
-    await act(async () => slow.resolve(inspection(coffee)));
+    await act(async () => slow.resolve(inspection(coffee, { content: "Likes pour-over coffee, in full" })));
     expect(screen.queryByText("Likes pour-over coffee, in full")).toBeNull();
   });
 

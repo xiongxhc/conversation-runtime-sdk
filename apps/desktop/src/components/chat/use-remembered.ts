@@ -3,14 +3,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { MemorySummary } from "conversation-runtime/browser";
 
 import type { DesktopSession } from "../../App.js";
-import { answerMemory, isWaiting, readToEnd } from "../memory-actions.js";
+import { answerMemory, isWaiting, readPage, readToEnd } from "../memory-actions.js";
 
 export type RememberedLine = {
   id: bigint;
   text: string;
   /** It is not used until the person says yes. */
   question: boolean;
-  status: "open" | "working" | "failed" | "gone";
+  status: "open" | "working" | "failed" | "changed" | "gone";
   updatedAtMs: bigint;
   /** The turn it appeared under; undefined when nothing had been said yet. */
   afterTurnId: string | undefined;
@@ -72,7 +72,7 @@ export function useRemembered({
     const run = ++generation.current;
     const { afterTurnId, count } = held.current;
     try {
-      const page = await session.listMemories();
+      const page = await readPage(session);
       if (run !== generation.current) return;
       if (count > 0) {
         held.current = { count: 0, afterTurnId: undefined };
@@ -119,7 +119,7 @@ export function useRemembered({
     const update = (changes: Partial<RememberedLine>) => setLines((current) =>
       current.map((candidate) => candidate.id === id ? { ...candidate, ...changes } : candidate));
     update({ status: "working" });
-    const outcome = await answerMemory(session, line, choice);
+    const outcome = await answerMemory(session, { ...line, contentPreview: line.text }, choice);
     if (outcome.kind === "done") {
       update(choice === "forget"
         ? { status: "gone" }
@@ -129,7 +129,7 @@ export function useRemembered({
           updatedAtMs: outcome.inspection?.record.updatedAtMs ?? line.updatedAtMs,
         });
     } else {
-      update({ status: outcome.kind === "gone" ? "gone" : "failed" });
+      update({ status: outcome.kind === "gone" || outcome.kind === "changed" ? outcome.kind : "failed" });
     }
     refresh();
   };

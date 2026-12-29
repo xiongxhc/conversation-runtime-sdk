@@ -10,7 +10,7 @@ import type {
 
 import type { DesktopSession } from "../App.js";
 import { focusLater } from "./focus.js";
-import { answerMemory, isWaiting, memoryFailure, type MemoryAnswer } from "./memory-actions.js";
+import { answerMemory, isWaiting, memoryFailure, readPage, type MemoryAnswer } from "./memory-actions.js";
 
 export interface MemoryPaneProps {
   /** Off when this setup keeps no memory; then the page says how to turn it on. */
@@ -63,7 +63,7 @@ export function MemoryPane({
     let first = replace;
     try {
       do {
-        const page: MemoryPage = await session.listMemories(cursor);
+        const page: MemoryPage = await readPage(session, cursor);
         if (run !== listRun.current) return;
         const known = first ? [] : undefined;
         setRecords((current) => merge(known ?? current, page.records));
@@ -172,7 +172,7 @@ export function MemoryPane({
 
   const row = (record: MemorySummary) => {
     const open = openId === record.id;
-    const full = open ? details?.record.content : undefined;
+    const text = (open ? details?.record.content : undefined) ?? record.contentPreview;
     return (
       <li className="memory" key={record.id.toString()}>
         <div className="memory-main">
@@ -183,14 +183,19 @@ export function MemoryPane({
             ref={(button) => keep(rows.current, record.id, button)}
             type="button"
           >
-            <span className="memory-text">{full ?? record.contentPreview}</span>
+            <span className="memory-text">{text}</span>
             <span className="memory-date">
               {formatDay(record.updatedAtMs)}
             </span>
           </button>
           {isWaiting(record) && canChange ? (
             <span className="ask memory-answers">
-              <button className="button" disabled={busyId !== undefined} onClick={() => void answer(record, "keep")} type="button">
+              <button
+                className="button"
+                disabled={busyId !== undefined}
+                onClick={() => void answer({ ...record, contentPreview: text }, "keep")}
+                type="button"
+              >
                 Keep
               </button>
               <button

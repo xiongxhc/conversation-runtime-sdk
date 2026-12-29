@@ -61,8 +61,12 @@ export function MemoryLines({ canAnswer, lines, next, onForget, onKeep }: Memory
                   {line.question ? "Don't keep" : "Forget"}
                 </button>
               </span>
-              {line.status === "failed" ? (
-                <p className="problem" role="alert">That did not work. Try again.</p>
+              {line.status === "failed" || line.status === "changed" ? (
+                <p className="problem" role="alert">
+                  {line.status === "failed"
+                    ? "That did not work. Try again."
+                    : "It changed in the meantime. Read it again before you answer."}
+                </p>
               ) : null}
             </>
           )}

@@ -489,10 +489,7 @@ impl Gateway {
         let jack = mature_person(&store, &key, "Jack", &JACK_VOICE);
 
         let language: Arc<dyn GenerationLanguageModel> = Arc::new(AnsweringLanguage);
-        let runtime = TextTurnRuntime::new(
-            adapters.context.with_speaker_identity(),
-            Arc::clone(&language),
-        );
+        let runtime = TextTurnRuntime::new(adapters.context, Arc::clone(&language));
         let session = GatewaySession::new(runtime, adapters.status)
             .with_v4_control()
             .with_voice(voice, Arc::clone(&language));

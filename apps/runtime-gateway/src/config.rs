@@ -837,9 +837,6 @@ impl GatewayConfig {
                 .with_memory_provider(Arc::new(provider), self.language.execution.into())
                 .map_err(runtime_error)?;
         }
-        if speaker_identity.is_some() {
-            context = context.with_speaker_identity();
-        }
 
         let voice = self
             .voice

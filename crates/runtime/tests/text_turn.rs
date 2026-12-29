@@ -836,9 +836,7 @@ impl MemoryContextProvider for SubjectRecordingProvider {
     }
 }
 
-fn subject_recording_runtime(
-    identity: bool,
-) -> (
+fn subject_recording_runtime() -> (
     tempfile::TempDir,
     Arc<SubjectRecordingProvider>,
     TextTurnRuntime,
@@ -852,12 +850,9 @@ fn subject_recording_runtime(
         ),
         subjects: StdMutex::new(Vec::new()),
     });
-    let mut context = context()
+    let context = context()
         .with_memory_provider(provider.clone(), ExecutionLocation::Local)
         .unwrap();
-    if identity {
-        context = context.with_speaker_identity();
-    }
     let runtime = TextTurnRuntime::new(
         context,
         Arc::new(MockGenerationLanguageModel::new(["answer"])),
@@ -867,13 +862,11 @@ fn subject_recording_runtime(
 
 #[tokio::test]
 async fn text_turns_retrieve_only_the_owners_memories() {
-    for identity in [true, false] {
-        let (_temporary, provider, runtime) = subject_recording_runtime(identity);
-        let mut events = start_turn(&runtime, "question").await;
-        drain_with_timeout(&mut events).await;
-        assert_eq!(
-            *provider.subjects.lock().unwrap(),
-            [conversation_protocol::PersonId::OWNER]
-        );
-    }
+    let (_temporary, provider, runtime) = subject_recording_runtime();
+    let mut events = start_turn(&runtime, "question").await;
+    drain_with_timeout(&mut events).await;
+    assert_eq!(
+        *provider.subjects.lock().unwrap(),
+        [conversation_protocol::PersonId::OWNER]
+    );
 }

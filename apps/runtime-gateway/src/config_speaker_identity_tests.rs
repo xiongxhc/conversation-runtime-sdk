@@ -329,7 +329,6 @@ fn a_configured_section_builds_the_identity_adapters() {
         identity.embedder.model(),
         &SignatureModel::new("ecapa", "1").unwrap()
     );
-    assert!(adapters.context.speaker_identity_enabled());
     assert!(
         adapters
             .voice
@@ -359,7 +358,6 @@ fn without_the_section_nothing_is_built() {
         GatewayConfig::load_with_test_voice_embedder(&path, stand_in_embedder()).unwrap(),
     ] {
         assert!(adapters.speaker_identity.is_none());
-        assert!(!adapters.context.speaker_identity_enabled());
         assert!(adapters
             .voice
             .as_ref()

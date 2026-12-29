@@ -111,8 +111,7 @@ fn harness_under(
         ConversationMode::DirectAnswer,
     ))
     .with_memory_provider(memory.clone(), ExecutionLocation::Local)
-    .unwrap()
-    .with_speaker_identity();
+    .unwrap();
     let language = Arc::new(MockGenerationLanguageModel::new(["answer"]));
     let runtime = StreamingTurnRuntime::new(
         context,

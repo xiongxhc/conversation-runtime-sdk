@@ -2855,7 +2855,7 @@ fn identity_runtime(
     let factory = Arc::new(TestVoiceIoFactory::new(input_receiver, output));
     let stage = Arc::new(fixture.stage(Duration::from_secs(2)));
     let runtime = VoiceSessionRuntime::new(
-        conversation_context().with_speaker_identity(),
+        conversation_context(),
         VoiceSessionAdapters::new(factory.clone(), language, Arc::new(PerTurnSpeech))
             .with_speaker_identity(stage),
     );
@@ -3087,7 +3087,7 @@ async fn an_identity_store_failure_refuses_the_session() {
     let output = Arc::new(MockContinuousAudioOutput::new());
     let factory = Arc::new(TestVoiceIoFactory::new(input_receiver, output));
     let runtime = VoiceSessionRuntime::new(
-        conversation_context().with_speaker_identity(),
+        conversation_context(),
         VoiceSessionAdapters::new(
             factory,
             Arc::new(MultiTurnLanguage::new([])),

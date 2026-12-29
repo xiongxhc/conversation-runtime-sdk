@@ -99,6 +99,21 @@ to it as well as before. Median reply for the 8-second limit, whose cap is 32 to
 The rows used four, four and five questions in Chinese and English. These are small samples of one
 model: they compare layouts and do not promise a length.
 
+The measurements above sent the guidance as a system message of its own, right before the person's.
+A review rendered that through the templates of Ollama 0.40.21: some drop a system message that is
+not the first (`qwen3-coder`, `olmo-3` and `cogito-2.1` among them), many move it to the front. It
+now stands inside the person's message, marked as not said by them:
+
+| Check | Its own system message | In the person's message |
+|---|---|---|
+| Turn read by a model whose template moves system messages (`qwen2.5` layout, 60 exchanges, length changed) | 329 ms | 26 ms |
+| `qwen4-35b`, 8-second limit, replies well over it | 4 of 16 | 1 of 16 |
+| The same replies in the wrong language, or repeating the guidance | 0 of 16 | 0 of 16 |
+| An unsure voice taken for the known person when it asks "do you know who I am?" | 9 of 24 | 7 of 24 |
+
+The guidance is English, and one Chinese first message in 18 was answered in English. With the
+sentence that asks for the person's language it was none in 18.
+
 ## Privacy Boundary
 
 Quality events and CLI metrics expose only content-free state such as selected

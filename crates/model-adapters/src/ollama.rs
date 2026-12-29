@@ -617,14 +617,19 @@ impl<'a> ChatRequest<'a> {
         if !input.memory_items().is_empty() {
             messages.push(ChatMessage::memory(input.memory_items())?);
         }
-        // Behind the history: it changes on almost every turn, and the model reads again
-        // everything that follows the first change.
-        if let Some(turn_guidance) = input.turn_guidance() {
-            messages.push(ChatMessage::system(turn_guidance));
-        }
+        // The guidance for this turn goes behind the history, because it changes on almost every
+        // turn and the model reads again everything that follows the first change. It goes into the
+        // person's message, because some of Ollama's templates drop a system message that is not
+        // the first and others move it to the front.
+        let said = tagged_user_text(input.transcript(), input.speaker());
         messages.push(ChatMessage {
             role: "user",
-            content: tagged_user_text(input.transcript(), input.speaker()),
+            content: match input.turn_guidance() {
+                Some(guidance) => Cow::Owned(format!(
+                    "(For this reply, not said by the person: {guidance})\n\n{said}"
+                )),
+                None => said,
+            },
         });
 
         let format = match input.response_schema() {

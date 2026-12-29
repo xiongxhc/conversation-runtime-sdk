@@ -428,11 +428,15 @@ async fn consecutive_requests_differ_only_after_the_history_they_share() {
         first[0]["content"],
         "Deployment policy.\n\nStanding guidance."
     );
-    assert_eq!(second.len(), 7);
-    assert_eq!(second[5]["role"], "system");
-    assert_eq!(second[5]["content"], "Finish within 8 seconds.");
-    assert_eq!(second[6]["role"], "user");
-    assert_eq!(second[6]["content"], "short");
+    // One system message, the first: some templates drop or move a later one.
+    assert!(second[1..]
+        .iter()
+        .all(|message| message["role"] != "system"));
+    assert_eq!(second.len(), 6);
+    assert_eq!(
+        second[5]["content"],
+        "(For this reply, not said by the person: Finish within 8 seconds.)\n\nshort"
+    );
 }
 
 /// The messages of one request behind `exchanges` finished exchanges.
@@ -610,7 +614,7 @@ async fn serializes_memory_as_separate_untrusted_data_before_current_input() {
     assert!(output.recv().await.is_none());
     let request = server.request_json().await;
     let messages = request["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 5);
+    assert_eq!(messages.len(), 4);
     assert_eq!(messages[0]["role"], "system");
     assert_eq!(messages[0]["content"], "Runtime quality guidance.");
     assert_eq!(messages[1]["role"], "user");
@@ -631,10 +635,11 @@ async fn serializes_memory_as_separate_untrusted_data_before_current_input() {
             local_day(UnixTimestampMillis::new(1_699_963_200_000).unwrap())
         )] })
     );
-    assert_eq!(messages[3]["role"], "system");
-    assert_eq!(messages[3]["content"], "Turn guidance.");
-    assert_eq!(messages[4]["role"], "user");
-    assert_eq!(messages[4]["content"], "current request");
+    assert_eq!(messages[3]["role"], "user");
+    assert_eq!(
+        messages[3]["content"],
+        "(For this reply, not said by the person: Turn guidance.)\n\ncurrent request"
+    );
 }
 
 #[tokio::test]

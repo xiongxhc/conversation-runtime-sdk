@@ -130,6 +130,9 @@ history, so the model server never cuts the prompt by itself:
 | 8192 | about 12 KiB |
 | 16384 or more | up to 32 KiB, the longest |
 
+The history never goes below 4 KiB, so a window under about 5,500 tokens can still overflow, and
+memories come on top. Use at least 8192, and never more than the model supports.
+
 The example files use 16384. A larger window costs memory, more on some models than on others. Changing
 it makes Ollama load the model again, so give every program that shares the model the same value.
 The `openai-compatible` backend ignores `num_ctx` and always keeps up to 32 KiB.

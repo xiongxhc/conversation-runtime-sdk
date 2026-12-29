@@ -448,7 +448,9 @@ and the newest exchange always stays. Dropping one exchange on every turn would 
 local model reads its prompt again from the first change on, so every later turn would wait for the
 whole history. For the same reason the guidance has two parts. What changes only with the persona
 comes before the history. What changes from turn to turn, such as the length of the reply or who is
-speaking, comes after it. [The evaluation](evaluations/conversation-quality.md) has the measured delays.
+speaking, comes after it. The Ollama adapter writes it into the person's message, marked as not said
+by them: some of Ollama's templates drop a system message that is not the first, and others move it to
+the front, where it would change the text before the history. [The evaluation](evaluations/conversation-quality.md) has the measured delays.
 
 Corrections are transient. A shorter request, stop-explaining request, rejected
 question, hesitation, rapid topic change, or interruption can constrain one

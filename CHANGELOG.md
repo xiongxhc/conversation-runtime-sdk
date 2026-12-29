@@ -35,7 +35,7 @@ only fixes defects.
   are dropped a quarter at a time.
 - The history stays within the model's window: `num_ctx` decides how much fits. 16384 holds the longest
   history. 8192 holds about 12 KiB of it, which is less than the 32 KiB earlier versions sent whether
-  it fitted or not, so raise `num_ctx` in an existing configuration.
+  it fitted or not, so raise `num_ctx` in an existing configuration if the model supports more.
 
 ### Changed
 
@@ -49,8 +49,9 @@ only fixes defects.
   longest is noted first.
 - The example configurations and the desktop's guided setup ask for `num_ctx = 16384` instead of 8192.
   An existing configuration keeps its value.
-- The Ollama adapter sends the guidance for one turn after the history and no longer before it, so a
-  local model does not read the conversation again when the length of the reply changes.
+- The Ollama adapter sends the guidance for one turn after the history, in the person's message and
+  marked as not said by them. It stood before the history, so a local model read the whole conversation
+  again when the length of the reply changed.
 - The length of a reply is also given to the model as a count of words and characters. The model is
   told the day, and to reply in the person's language unless its instructions say otherwise.
 - A quality event still reports at most 32 history messages, so released clients keep working.

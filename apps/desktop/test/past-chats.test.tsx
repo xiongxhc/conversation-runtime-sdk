@@ -90,6 +90,14 @@ describe("the list", () => {
     fireEvent.click(button("New chat"));
     await waitFor(() => expect(document.activeElement).toBe(message()));
   });
+
+  it("does not show the engine's own words for a reply that failed", async () => {
+    const failed = storedConversationWith("failed", "Failed", 5, [storedTurn("1", "Failed", "", "failed")]);
+    renderApp({ historyStore: new FakeHistoryStore([failed]) });
+    await openChat("Failed");
+    expect(screen.getByText("I could not finish this reply.")).toBeTruthy();
+    expect(screen.queryByText(/Saved failure/)).toBeNull();
+  });
 });
 
 describe("deleting", () => {
@@ -297,7 +305,7 @@ describe("continuing", () => {
     const session = new FakeSession(continuationReadyState());
     renderApp({ historyStore, session });
     await openChat("Source chat");
-    expect(screen.getByText("It will remember the last part of this chat.")).toBeTruthy();
+    expect(screen.getByText("I'll remember the last part of this chat.")).toBeTruthy();
     fireEvent.click(button("Continue this chat"));
 
     await waitFor(() => expect(document.activeElement).toBe(message()));
@@ -335,7 +343,7 @@ describe("continuing", () => {
     ["a reply is coming", continuationReadyState({ phase: "streaming" }), "Wait for the reply in the other chat to finish."],
     ["voice is on", continuationReadyState({ voice: activeVoice() }), "End voice before you continue this chat."],
     ["voice failed but its session lives", continuationReadyState({ voice: { ...activeVoice(), session: "error", capture: "stopped" } }), "End voice before you continue this chat."],
-    ["the assistant failed", continuationReadyState({ phase: "failed" }), "Restart the assistant before you continue this chat."],
+    ["the assistant failed", continuationReadyState({ phase: "failed" }), "Restart me before you continue this chat."],
   ])("is off when %s, and says so", async (_name, state, reason) => {
     const historyStore = new FakeHistoryStore([storedConversation()]);
     const session = new FakeSession(continuationReadyState());
@@ -415,7 +423,7 @@ describe("continuing", () => {
     expect(button("More").disabled).toBe(true);
     expect(isOff("New chat")).toBe(true);
     fireEvent.click(button("Private"));
-    expect(button("Disconnect").disabled).toBe(true);
+    expect(button("Turn off").disabled).toBe(true);
     await act(async () => pending.resolve());
     expect(await screen.findByLabelText("Message")).toBeTruthy();
     expect(spy).toHaveBeenCalledTimes(1);

@@ -259,6 +259,10 @@ function PlaceButton({
 }) {
   const reasonId = `${label.toLowerCase().replaceAll(" ", "-")}-reason`;
   const reason = availability.enabled ? undefined : availability.reason;
+  const [asked, setAsked] = useState(false);
+  useEffect(() => {
+    if (availability.enabled) setAsked(false);
+  }, [availability.enabled]);
   return (
     <>
       {/* Stays reachable by keyboard while it is off, so its reason can be read. */}
@@ -269,6 +273,7 @@ function PlaceButton({
         className="place"
         onClick={() => {
           if (availability.enabled) onSelect();
+          else setAsked(true);
         }}
         ref={buttonRef}
         title={reason ?? title}
@@ -283,7 +288,8 @@ function PlaceButton({
           </span>
         ) : null}
       </button>
-      {reason ? <span className="visually-hidden" id={reasonId}>{reason}</span> : null}
+      {reason && !asked ? <span className="visually-hidden" id={reasonId}>{reason}</span> : null}
+      <p className="place-reason" id={asked ? reasonId : undefined} role="status">{asked ? reason : null}</p>
     </>
   );
 }

@@ -47,6 +47,8 @@ export function VoiceFocus({
   const captionsShown = captionsVisible(preferences);
   const muted = voice.capture === "paused";
   const running = voice.session === "active";
+  const live = running && voice.capture === "listening";
+  const label = voiceStateLabel(voice);
 
   // Before the next key press can arrive, so it never meets the previous state.
   useLayoutEffect(() => {
@@ -87,10 +89,12 @@ export function VoiceFocus({
         {scene.integratesVoicePresence ? <div className="voice-scene-space" /> : (
           <Pearl moving size="var(--voice-pearl)" state={pearlState(voice)} />
         )}
-        <p aria-live="polite" className="voice-state">{voiceStateLabel(voice)}</p>
-        {voice.session === "starting" ? (
-          <p className="voice-hint voice-hint-late">If macOS asks, let me use the microphone.</p>
-        ) : null}
+        <p aria-live="polite" className="voice-state">{label}</p>
+        <p className="voice-hint" data-late={voice.session === "starting" || undefined}>
+          {voice.session === "starting"
+            ? "If macOS asks, let me use the microphone."
+            : live && voice.visual === "speaking" ? "Start talking to interrupt" : null}
+        </p>
         {problem ? (
           <div className="voice-problem">
             <p role="alert">{problem}</p>
@@ -114,11 +118,13 @@ export function VoiceFocus({
             disabled={!running || (voice.capture !== "listening" && !muted)}
             icon={muted ? "micOff" : "mic"}
             label={muted ? "Unmute" : "Mute"}
+            on={live}
             onPress={() => onMute(!muted)}
           />
           <VoiceControl
             icon="captions"
             label="Captions"
+            on={captionsShown}
             onPress={() => onPreferencesChange({
               ...preferences,
               rememberTranscriptVisibility: true,
@@ -159,6 +165,7 @@ function VoiceControl({
   disabled = false,
   icon,
   label,
+  on = false,
   onPress,
   pressed,
 }: {
@@ -166,6 +173,8 @@ function VoiceControl({
   disabled?: boolean;
   icon: IconName;
   label: string;
+  /** Tinted while what it controls is on. */
+  on?: boolean;
   onPress(): void;
   pressed?: boolean;
 }) {
@@ -174,6 +183,7 @@ function VoiceControl({
       aria-pressed={pressed}
       className="voice-control"
       data-danger={danger || undefined}
+      data-on={on || undefined}
       disabled={disabled}
       onClick={onPress}
       type="button"
@@ -193,13 +203,14 @@ export function voiceStateLabel(voice: VoiceSessionState): string {
   if (voice.session === "stopping") return "Ending";
   if (voice.session === "error" && voice.sessionId === undefined) return "Voice is off";
   if (voice.session === "idle" || voice.session === "starting") return "Starting";
-  if (voice.capture === "paused" || voice.capture === "pausing") return "Paused";
+  if (voice.visual === "speaking") return "Speaking";
+  if (voice.capture === "paused" || voice.capture === "pausing") return "Muted";
   const labels: Record<VoiceVisualState, string> = {
     error: "Listening",
     idle: "Listening",
     interrupted: "Listening",
     listening: "Listening",
-    paused: "Paused",
+    paused: "Muted",
     requesting_permission: "Starting",
     speaking: "Speaking",
     thinking: "Thinking",
@@ -210,9 +221,9 @@ export function voiceStateLabel(voice: VoiceSessionState): string {
 export function pearlState(voice: VoiceSessionState): PearlState {
   if (voice.visual === "error") return "error";
   if (voice.session !== "active") return "idle";
+  if (voice.visual === "speaking") return "speaking";
   if (voice.capture === "paused" || voice.capture === "pausing") return "paused";
   switch (voice.visual) {
-    case "speaking":
     case "thinking":
     case "paused":
       return voice.visual;

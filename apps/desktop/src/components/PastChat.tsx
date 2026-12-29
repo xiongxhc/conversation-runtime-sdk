@@ -130,7 +130,7 @@ export function PastChat({ chat, continuing, continueChat, problem, onDelete }: 
           ) : null}
           {chat.continuationState === "unconfirmed" ? (
             <p className="past-note" role="status">
-              The assistant stopped while this chat was being continued. Nothing is lost. Continue it to go on.
+              I stopped while this chat was being continued. Nothing is lost. Continue it to go on.
             </p>
           ) : chat.continuationState === "preparing" ? (
             <p className="past-note" role="status">This chat is still being made ready to continue.</p>
@@ -156,7 +156,6 @@ export function PastChat({ chat, continuing, continueChat, problem, onDelete }: 
                   reply: turn.response,
                   // Saved in the middle of a reply that was never finished.
                   state: turn.state === "streaming" ? "cancelled" : turn.state,
-                  problem: turn.failureMessage ?? undefined,
                 }}
               />
             ))}
@@ -177,7 +176,7 @@ export function PastChat({ chat, continuing, continueChat, problem, onDelete }: 
           </button>
           <p className="quiet" id="past-continue-hint">
             {continueChat.enabled || continuing
-              ? "It will remember the last part of this chat."
+              ? "I'll remember the last part of this chat."
               : continueChat.reason}
           </p>
         </div>

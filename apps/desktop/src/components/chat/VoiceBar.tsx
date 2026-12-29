@@ -29,7 +29,7 @@ export function VoiceBar({ label, openRef, problem, retry, state, stopping, onDi
         <button className="button" onClick={onDismiss} type="button">Dismiss</button>
       ) : (
         <>
-          <button className="button" onClick={onOpen} ref={openRef} type="button">Open</button>
+          <button className="button" onClick={onOpen} ref={openRef} type="button">Back to voice</button>
           <button className="button button-danger" disabled={stopping} onClick={onEnd} type="button">End</button>
         </>
       )}

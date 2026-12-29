@@ -18,12 +18,6 @@ use crate::runtime_setup::RuntimeSetupState;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct HistoryStorageInfo {
-    database_path: String,
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
 struct HistorySaveResult {
     revision: HistoryRevision,
 }
@@ -64,12 +58,13 @@ where
     .map_err(|_| "conversation history task could not complete".to_owned())?
 }
 
+/// Shows the chats in Finder. It takes no path, so the page cannot have anything else shown.
 #[tauri::command]
-async fn history_storage_info(app: AppHandle) -> Result<HistoryStorageInfo, String> {
+async fn reveal_conversation_history(app: AppHandle) -> Result<(), String> {
     with_history_store(app, |store| {
-        Ok(HistoryStorageInfo {
-            database_path: store.database_path().to_string_lossy().into_owned(),
-        })
+        store
+            .reveal()
+            .map_err(|_| "conversation history could not be shown".to_owned())
     })
     .await
 }
@@ -195,7 +190,7 @@ pub fn run() {
             open_runtime,
             send_runtime,
             close_runtime,
-            history_storage_info,
+            reveal_conversation_history,
             list_conversation_history,
             get_conversation_history,
             save_conversation_history,

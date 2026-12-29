@@ -1,6 +1,8 @@
 use std::fmt;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -290,8 +292,25 @@ impl ConversationHistoryStore {
         })
     }
 
-    pub fn database_path(&self) -> &Path {
-        &self.database
+    /// What shows the database in Finder, and nothing else.
+    pub fn reveal_command(&self) -> Command {
+        let mut command = Command::new("/usr/bin/open");
+        command.arg("-R").arg(&self.database);
+        command
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn reveal(&self) -> io::Result<()> {
+        let status = self.reveal_command().status()?;
+        status
+            .success()
+            .then_some(())
+            .ok_or_else(|| io::Error::other("Finder did not open"))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn reveal(&self) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 
     pub fn list(&self) -> Result<Vec<ConversationSummary>, HistoryStoreError> {

@@ -26,8 +26,6 @@
 .memory-text { display: block; overflow-wrap: anywhere; }
 .memory-date { color: var(--quiet); display: flex; font-size: 13px; gap: var(--space-3); line-height: 1.45; }
 .memory-answers { flex: none; }
-.memory-forget { opacity: 0; }
-.memory:hover .memory-forget, .memory:focus-within .memory-forget { opacity: 1; }
 .memory-ask { padding: 0 6px 6px 12px; }
 .memory-details { color: var(--quiet); font-size: 14px; padding: 2px 12px 12px; }
 .memory-details dl { display: grid; gap: 4px; }
@@ -60,7 +58,9 @@
 .level-low, .level-high { color: var(--quiet); }
 .level input { width: 100%; }
 
-.save-line { align-items: center; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); margin-top: var(--space-5); }
+.save-foot:not(:has(button, .problem, [role="status"]:not(:empty))) { padding: 0; }
+.save-foot:has(button) { border-top: 1px solid var(--line); }
+.save-line { align-items: center; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
 .presets { margin: var(--space-1) 0 var(--space-3); }
 .presets li { align-items: center; display: flex; gap: var(--space-1); min-height: 42px; }
 .preset-name { flex: 1; font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
@@ -112,14 +112,13 @@ input[type="range"]::-webkit-slider-thumb {
   input[type="range"]::-webkit-slider-thumb { background: var(--ink); border-color: transparent; }
 }
 
-.switch { background: var(--line); border-radius: 13px; flex: none; height: 26px; position: relative; transition: background 0.18s ease; width: 44px; }
-.switch::after { background: #fff; border-radius: 50%; box-shadow: 0 1px 3px rgb(0 0 0 / 0.25); content: ""; height: 22px; left: 2px; position: absolute; top: 2px; transition: transform 0.18s ease; width: 22px; }
+.switch { background: var(--quiet); border-radius: 13px; flex: none; height: 26px; position: relative; transition: background 0.18s ease; width: 44px; }
+.switch::after { background: var(--porcelain); border-radius: 50%; box-shadow: 0 1px 3px rgb(0 0 0 / 0.25); content: ""; height: 22px; left: 2px; position: absolute; top: 2px; transition: transform 0.18s ease; width: 22px; }
 .switch[aria-checked="true"] { background: var(--accent); }
-.switch[aria-checked="true"]::after { transform: translateX(18px); }
+.switch[aria-checked="true"]::after { background: var(--on-accent); transform: translateX(18px); }
 .switch:disabled { opacity: 0.6; }
 
 @media (max-width: 760px) {
   .level { gap: var(--space-2); grid-template-columns: 84px minmax(0, 1fr) 84px; }
   .level-low, .level-high { font-size: 13px; line-height: 1.3; }
-  .memory-forget { opacity: 1; }
 }

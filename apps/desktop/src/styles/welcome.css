@@ -35,3 +35,11 @@
 .more-part .more-line .button { margin-left: -12px; }
 .more-part .more-line .field + .button { margin-left: 0; }
 .more-part label + .field { margin-bottom: var(--space-1); }
+
+.welcome-need { margin-top: var(--space-2); }
+/* One click takes the whole address, ready to be copied. */
+.address { font-weight: 500; user-select: all; -webkit-user-select: all; }
+
+/* A plain button has room around its words; without this they would not line up with the text above. */
+.welcome-actions > .button:first-child:not(.button-main) { margin-left: -12px; }
+.welcome-saved > .button-main { margin-left: 12px; }

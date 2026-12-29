@@ -10,20 +10,22 @@ screens, and native-acceptance boundary
 The app was rebuilt as a companion instead of a control panel. It connects by
 itself, keeps past chats in a sidebar, starts voice with one press of the pearl,
 shows in the chat what it just remembered, and keeps runtime details in one menu.
+A second round fixed what two reviews of the first one found, and added three
+looks to choose from.
 
 | Check | Result |
 | --- | --- |
-| Desktop tests | 19 files, 299 passed |
+| Desktop tests | 20 files, 363 passed |
 | Type checks, production build, scene chunks | passed |
-| Window settings and permissions | `cargo check --locked -p conversation-desktop` passed |
+| Native side | `cargo test` and `cargo clippy` for `conversation-desktop` passed |
 | Layout, from screenshots with a scripted runtime in Chromium | All screens, the main ones in light and dark, at 1120x760, 900x680, 600x760, 600x560, and 560x380 (the first size at 200% zoom) |
 | Layout in WebKit, the engine the app uses | Chat, voice room, and Personality |
-| Text contrast | At least 4.8:1 for quiet, accent, and error text on every background, in both themes |
+| Text contrast | At least 5.2:1 for quiet, accent, and error text on every background, in both themes of all three looks |
 
-The screenshots were judged by the developing agent. Nobody has yet seen the new
-screens in the native window, used them with a real microphone, or tried them
-with VoiceOver. The sections below describe the runtime work underneath, which
-the redesign did not change.
+The screenshots were judged by the developing agent. No native checklist has
+been recorded for the new screens, neither with a real microphone nor with
+VoiceOver. The sections below describe the runtime work underneath, which the
+redesign did not change.
 
 ## Result
 

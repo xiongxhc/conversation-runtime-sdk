@@ -186,7 +186,6 @@ export function MemoryPane({
             <span className="memory-text">{full ?? record.contentPreview}</span>
             <span className="memory-date">
               {formatDay(record.updatedAtMs)}
-              {record.pinned ? <span className="memory-pinned">Pinned</span> : null}
             </span>
           </button>
           {isWaiting(record) && canChange ? (
@@ -206,7 +205,7 @@ export function MemoryPane({
             </span>
           ) : canChange && askingId !== record.id ? (
             <button
-              className="button button-quiet memory-forget"
+              className="button button-quiet"
               disabled={busyId !== undefined}
               onClick={() => setAskingId(record.id)}
               ref={(button) => keep(forgetButtons.current, record.id, button)}

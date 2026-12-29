@@ -41,7 +41,8 @@ export type PreparedContinuation = {
 };
 
 export interface ConversationHistoryStore {
-  storagePath(): Promise<string>;
+  /** Shows where the chats are kept, in Finder. */
+  reveal(): Promise<void>;
   list(): Promise<ConversationSummary[]>;
   get(id: string): Promise<ConversationHistory | undefined>;
   save(
@@ -60,9 +61,6 @@ export interface ConversationHistoryStore {
   ): Promise<HistorySaveResult>;
 }
 
-type HistoryStorageInfo = {
-  databasePath: string;
-};
 
 export type NativeInvoke = <T>(
   command: string,
@@ -81,9 +79,8 @@ export class TauriConversationHistoryStore implements ConversationHistoryStore {
     private readonly now: Clock = () => Date.now(),
   ) {}
 
-  async storagePath(): Promise<string> {
-    const info = await this.nativeInvoke<HistoryStorageInfo>("history_storage_info");
-    return info.databasePath;
+  async reveal(): Promise<void> {
+    await this.nativeInvoke<void>("reveal_conversation_history");
   }
 
   async list(): Promise<ConversationSummary[]> {

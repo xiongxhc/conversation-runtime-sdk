@@ -84,7 +84,7 @@ describe("talking", () => {
     renderApp({ session });
     await ready();
     expect(screen.queryByRole("button", { name: "Talk" })).toBeNull();
-    fireEvent.click(button("Tap to talk"));
+    fireEvent.click(button("Click to talk"));
     expect(session.startVoice).toHaveBeenCalledOnce();
   });
 
@@ -118,9 +118,9 @@ describe("talking", () => {
     const bar = screen.getByRole("region", { name: "Voice" });
     expect(within(bar).getByText("Listening")).toBeTruthy();
     // Not the message field, which would pause the microphone.
-    expect(document.activeElement).toBe(within(bar).getByRole("button", { name: "Open" }));
+    expect(document.activeElement).toBe(within(bar).getByRole("button", { name: "Back to voice" }));
     expect(session.pauseVoiceCapture).not.toHaveBeenCalled();
-    fireEvent.click(within(bar).getByRole("button", { name: "Open" }));
+    fireEvent.click(within(bar).getByRole("button", { name: "Back to voice" }));
     expect(room()).toBeTruthy();
     expect(session.startVoice).toHaveBeenCalledOnce();
   });
@@ -129,11 +129,11 @@ describe("talking", () => {
     const session = new FakeSession(speaking());
     renderApp({ session });
     await ready();
-    fireEvent.click(button("Open"));
+    fireEvent.click(button("Back to voice"));
     fireEvent.click(button("Mute"));
     expect(session.pauseVoiceCapture).toHaveBeenCalledOnce();
     act(() => session.emit(speaking({ capture: "paused", visual: "paused" })));
-    expect(within(room()).getByText("Paused")).toBeTruthy();
+    expect(within(room()).getByText("Muted")).toBeTruthy();
     fireEvent.click(button("Unmute"));
     expect(session.resumeVoiceCapture).toHaveBeenCalledOnce();
   });
@@ -142,7 +142,7 @@ describe("talking", () => {
     const session = new FakeSession(speaking());
     renderApp({ session });
     await ready();
-    fireEvent.click(button("Open"));
+    fireEvent.click(button("Back to voice"));
     button("Captions").focus();
     act(() => session.emit(speaking({ visual: "thinking" })));
     expect(document.activeElement).toBe(button("Captions"));
@@ -155,7 +155,7 @@ describe("talking", () => {
     await ready();
     const behind = message().closest(".shell")!;
     expect(behind.hasAttribute("inert")).toBe(false);
-    fireEvent.click(button("Open"));
+    fireEvent.click(button("Back to voice"));
     expect(behind.hasAttribute("inert")).toBe(true);
     fireEvent.click(button("Back to chat"));
     expect(behind.hasAttribute("inert")).toBe(false);
@@ -169,6 +169,22 @@ describe("talking", () => {
     await act(async () => fireEvent.click(button("End")));
     expect(document.activeElement).toBe(button("Talk"));
   });
+
+  it("shows at the button whether the microphone is on, and how to interrupt only when that works", async () => {
+    const session = new FakeSession(speaking());
+    renderApp({ session });
+    await ready();
+    fireEvent.click(button("Back to voice"));
+    const tinted = (name: string) => button(name).hasAttribute("data-on");
+    expect(tinted("Mute")).toBe(true);
+    expect(screen.queryByText("Start talking to interrupt")).toBeNull();
+    act(() => session.emit(speaking({ visual: "speaking" })));
+    expect(screen.getByText("Start talking to interrupt")).toBeTruthy();
+    act(() => session.emit(speaking({ capture: "paused", visual: "speaking" })));
+    expect(within(room()).getByText("Speaking")).toBeTruthy();
+    expect(tinted("Unmute")).toBe(false);
+    expect(screen.queryByText("Start talking to interrupt")).toBeNull();
+  });
 });
 
 describe("captions and background", () => {
@@ -177,7 +193,7 @@ describe("captions and background", () => {
     const session = new FakeSession(speaking({ partialTranscript: "What is the" }));
     renderApp({ session, storage });
     await ready();
-    fireEvent.click(button("Open"));
+    fireEvent.click(button("Back to voice"));
     expect(within(room()).getByText("What is the")).toBeTruthy();
     const turn = conversationTurn(2n, "What is the tide doing?", "Going out", "streaming");
     act(() => session.emit(speaking({ visual: "speaking" }, { phase: "streaming", turns: [...said, turn], activeTurn: turn })));
@@ -206,7 +222,7 @@ describe("captions and background", () => {
     const session = new FakeSession(speaking());
     renderApp({ session, storage });
     await ready();
-    fireEvent.click(button("Open"));
+    fireEvent.click(button("Back to voice"));
     const background = screen.getByLabelText<HTMLSelectElement>("Background");
     expect(background.value).toBe("none");
     expect([...background.options].map((option) => option.text)).toEqual(focusScenes.map((scene) => scene.label));
@@ -218,7 +234,22 @@ describe("captions and background", () => {
     act(() => session.emit(localState({ phase: "failed", error: new Error("gateway exited") })));
     expect(drawn).toEqual([]);
     noRoom();
-    expect(screen.getByRole("alert").textContent).toContain("The assistant stopped working.");
+    expect(screen.getByRole("alert").textContent).toContain("I stopped working.");
+  });
+
+  it("keeps what was said last until the person speaks again, and nothing from before voice", async () => {
+    const session = new FakeSession(speaking());
+    renderApp({ session });
+    await ready();
+    fireEvent.click(button("Back to voice"));
+    expect(within(room()).queryByText("Hi")).toBeNull();
+    const turns = [...said, conversationTurn(2n, "What is the tide?", "It is going out.")];
+    act(() => session.emit(speaking({ visual: "listening" }, { turns })));
+    expect(within(room()).getByText("What is the tide?")).toBeTruthy();
+    expect(within(room()).getByText("It is going out.")).toBeTruthy();
+    act(() => session.emit(speaking({ partialTranscript: "And tomorrow" }, { turns })));
+    expect(within(room()).getByText("And tomorrow")).toBeTruthy();
+    expect(within(room()).queryByText("It is going out.")).toBeNull();
   });
 });
 
@@ -244,9 +275,9 @@ describe("trouble", () => {
     }));
     renderApp({ session });
     await ready();
-    expect(screen.getByRole("alert").textContent).toMatch(/I'm still listening.*recognizer needs attention/);
+    expect(screen.getByRole("alert").textContent).toBe("Something went wrong, but I'm still listening. Say it again.");
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    fireEvent.click(button("Open"));
+    fireEvent.click(button("Back to voice"));
     expect(within(room()).getByText("background narration")).toBeTruthy();
     expect(within(room()).queryByRole("button", { name: "Try again" })).toBeNull();
     expect(session.stopVoice).not.toHaveBeenCalled();
@@ -256,13 +287,13 @@ describe("trouble", () => {
     const session = new FakeSession(speaking());
     renderApp({ session });
     await ready();
-    fireEvent.click(button("Open"));
+    fireEvent.click(button("Back to voice"));
     act(() => session.emit(speaking({
       session: "error", capture: "stopped", visual: "error", sessionId: undefined,
       error: { code: "adapter_failure", kind: "adapter", stage: "audio_capture", message: "microphone disconnected" },
     })));
     expect(within(room()).getByText("Voice is off")).toBeTruthy();
-    expect(within(room()).getByRole("alert").textContent).toContain("microphone disconnected");
+    expect(within(room()).getByRole("alert").textContent).toBe("Voice stopped working. Check the microphone, then try again.");
     fireEvent.click(button("Try again"));
     expect(session.startVoice).toHaveBeenCalledOnce();
     fireEvent.click(button("End"));
@@ -281,7 +312,7 @@ describe("trouble", () => {
     await ready();
     act(() => session.emit(speaking(lost)));
     const bar = screen.getByRole("region", { name: "Voice" });
-    expect(within(bar).getByRole("alert").textContent).toContain("microphone disconnected");
+    expect(within(bar).getByRole("alert").textContent).toBe("Voice stopped working. Check the microphone, then try again.");
     expect(within(bar).queryByRole("button", { name: "End" })).toBeNull();
     fireEvent.click(button("Dismiss"));
     expect(screen.queryByRole("region", { name: "Voice" })).toBeNull();
@@ -298,7 +329,7 @@ describe("trouble", () => {
     session.stopVoice.mockRejectedValueOnce(new Error("stop failed"));
     renderApp({ session });
     await ready();
-    fireEvent.click(button("Open"));
+    fireEvent.click(button("Back to voice"));
     await act(async () => fireEvent.click(button("End")));
     expect(within(room()).getByRole("alert").textContent).toBe("Voice could not stop. Try again.");
     await act(async () => fireEvent.click(button("Try again")));
@@ -324,7 +355,7 @@ describe("trouble", () => {
     const session = new FakeSession(speaking());
     renderApp({ session });
     await ready();
-    fireEvent.click(button("Open"));
+    fireEvent.click(button("Back to voice"));
     const error = { code: "adapter_failure", kind: "adapter", stage: "speech_recognizer", message: "decoder" } as const;
     act(() => session.emit(speaking({ capture: "paused", visual: "error", error })));
     const said = within(room()).getByRole("alert").textContent!;
@@ -405,7 +436,9 @@ describe("the state in one word", () => {
     [voice({ visual: "interrupted" }), "Listening", "listening"],
     [voice({ visual: "thinking" }), "Thinking", "thinking"],
     [voice({ visual: "speaking" }), "Speaking", "speaking"],
-    [voice({ capture: "paused", visual: "paused" }), "Paused", "paused"],
+    [voice({ capture: "paused", visual: "paused" }), "Muted", "paused"],
+    [voice({ capture: "paused", visual: "speaking" }), "Speaking", "speaking"],
+    [voice({ capture: "paused", visual: "listening" }), "Muted", "paused"],
     [voice({ session: "stopping" }), "Ending", "idle"],
     [voice({ session: "error", sessionId: undefined, visual: "error" }), "Voice is off", "error"],
   ])("is right for every state %#", (state, label, pearl) => {

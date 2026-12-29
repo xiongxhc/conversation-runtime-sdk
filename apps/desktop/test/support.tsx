@@ -152,9 +152,7 @@ export class FakeHistoryStore implements ConversationHistoryStore {
     }
   }
 
-  async storagePath() {
-    return "/Users/tester/Library/Application Support/conversation-runtime/conversations.sqlite3";
-  }
+  readonly reveal = vi.fn(async () => undefined);
 
   async list(): Promise<ConversationSummary[]> {
     const pendingList = this.nextList;

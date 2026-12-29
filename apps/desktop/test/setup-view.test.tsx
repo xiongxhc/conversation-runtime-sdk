@@ -14,6 +14,8 @@ import {
   fakeSetupClient,
   localState,
   memoryStorage,
+  ready,
+  renderApp,
   savedPaths,
 } from "./support.js";
 
@@ -62,8 +64,6 @@ describe("the first run", () => {
 
   it.each([
     ["invalid_endpoint", "The model address must be on this Mac"],
-    ["provider_unavailable", "I can't find Ollama on this Mac."],
-    ["model_discovery_failed", "I can't find Ollama on this Mac."],
     ["provider_startup_timeout", "Ollama is taking too long to start."],
     ["unknown", "Setup did not finish."],
   ] as const)("explains %s without private detail", async (category, text) => {
@@ -114,6 +114,38 @@ describe("the first run", () => {
     fireEvent.click(button("Check response time"));
     expect(await screen.findByText(/First words after 420 ms, full reply after 1\.3 s\./)).toBeTruthy();
     expect(setupClient.checkLatency).toHaveBeenLastCalledWith(address, "first-local");
+  });
+
+  it.each(["provider_unavailable", "model_discovery_failed"] as const)("says what it needs and where to get it, not that something is wrong: %s", async (category) => {
+    const setupClient = fakeSetupClient();
+    setupClient.discoverModels.mockRejectedValueOnce(new RuntimeSetupError(category));
+    firstRun(setupClient);
+    const address = await screen.findByText("ollama.com");
+    expect(address.closest("p")!.textContent).toBe(
+      "I need Ollama, the app that runs the model on this Mac. Get it from ollama.com or open it, then look again.",
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(button("Look again"));
+    expect(await screen.findByRole("radio", { name: /First Local/ })).toBeTruthy();
+    expect(screen.queryByText("ollama.com")).toBeNull();
+  });
+
+  it("keeps the current setup by default when it is only being changed", async () => {
+    const setupClient = fakeSetupClient();
+    const { connect } = renderApp({ setupClient });
+    await ready();
+    fireEvent.click(button("Private"));
+    fireEvent.click(button("Change setup"));
+    const replace = await screen.findByRole("button", { name: "Use this model instead" });
+    expect(button("Keep my current setup").className).toContain("button-main");
+    expect(replace.className).not.toContain("button-main");
+    expect(screen.getByText("This replaces your current setup.")).toBeTruthy();
+
+    fireEvent.click(button("Keep my current setup"));
+
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(connect).toHaveBeenLastCalledWith(savedPaths, expect.any(AbortSignal));
+    expect(setupClient.prepareConnection).not.toHaveBeenCalled();
   });
 });
 

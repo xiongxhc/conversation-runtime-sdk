@@ -1,3 +1,5 @@
+use std::ffi::OsStr;
+
 use conversation_desktop::history_store::{
     ContinuationState, ConversationContextExchange, ConversationHistory, ConversationHistoryStore,
     ConversationHistoryTurn, ConversationOrigin, HistoryRevision, HistoryStoreErrorKind, TurnState,
@@ -50,6 +52,21 @@ fn creates_fresh_databases_at_schema_two() {
     assert_eq!(user_version(&database), 2);
     assert_eq!(saved, revision(1));
     assert_eq!(store.get("fresh").unwrap().unwrap().revision, revision(1));
+}
+
+#[test]
+fn shows_only_its_own_database_in_finder() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let database = directory.path().join("conversations.sqlite3");
+    let store = ConversationHistoryStore::open(&database).expect("open history");
+
+    let command = store.reveal_command();
+
+    assert_eq!(command.get_program(), "/usr/bin/open");
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        [OsStr::new("-R"), database.as_os_str()]
+    );
 }
 
 #[test]

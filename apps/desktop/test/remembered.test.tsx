@@ -115,7 +115,7 @@ describe("remembered lines", () => {
     const session = new FakeSession(memoryState({ status: voiceState, turns: said, voice: activeVoice() }));
     renderApp({ session });
     await ready();
-    fireEvent.click(button("Open"));
+    fireEvent.click(button("Back to voice"));
     act(() => session.emitMemoryExtracted({ created: 1, activated: 1, pendingApproval: 0 }));
     expect(within(screen.getByRole("dialog", { name: "Voice" })).getByText("Remembered something new")).toBeTruthy();
     expect(session.listMemories).not.toHaveBeenCalled();

@@ -107,6 +107,8 @@
 .chat-row-ask .button { margin-left: -4px; padding: 6px 8px; }
 
 .sidebar-places { flex: none; padding-top: var(--space-2); }
+.place-reason { color: var(--quiet); font-size: 13px; line-height: 1.4; }
+.place-reason:not(:empty) { padding: 0 10px 6px 38px; }
 
 .content { display: flex; flex-direction: column; min-height: 0; min-width: 0; position: relative; }
 
@@ -154,7 +156,7 @@
 .status-panel dl > div { display: grid; gap: 0 var(--space-3); grid-template-columns: 92px minmax(0, 1fr); }
 .status-panel dt { color: var(--quiet); }
 .status-panel dd { overflow-wrap: anywhere; }
-.status-detail { color: var(--quiet); display: block; font-size: 12.5px; line-height: 1.45; }
+.status-action { display: block; font-size: 13px; margin: 2px 0 0 -12px; }
 .status-panel .ask .button:first-child { margin-left: -12px; }
 .status-reason { font-size: 13px; line-height: 1.45; padding-bottom: 6px; }
 

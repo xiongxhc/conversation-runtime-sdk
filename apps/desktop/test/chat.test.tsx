@@ -113,9 +113,9 @@ describe("writing and reading", () => {
   });
 
   it.each([
-    [{ code: "adapter_failure", kind: "adapter", stage: "language_model", message: "The model gave up." } as const, "The model gave up."],
-    [undefined, "This reply could not be finished."],
-  ])("puts a failed message back into the field without sending it", async (failure, text) => {
+    [{ code: "adapter_failure", kind: "adapter", stage: "language_model", message: "Ollama request failed" } as const, "The model did not answer. Check that Ollama is open, then try again."],
+    [undefined, "I could not finish this reply."],
+  ])("says in plain words that no reply came, and sends the message again when asked", async (failure, text) => {
     const session = new FakeSession(localState({
       turns: [{ ...conversationTurn(1n, "Please try once more", ""), state: "failed", failure }],
     }));
@@ -123,11 +123,12 @@ describe("writing and reading", () => {
     await ready();
 
     expect(screen.getByRole("alert").textContent).toBe(text);
+    type("Something else meanwhile");
     fireEvent.click(button("Try again"));
 
-    expect(message().value).toBe("Please try once more");
+    expect(session.send).toHaveBeenCalledExactlyOnceWith("Please try once more");
+    expect(message().value).toBe("Something else meanwhile");
     expect(document.activeElement).toBe(message());
-    expect(session.send).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -155,7 +156,7 @@ describe("writing and reading", () => {
     await ready();
     fireEvent.click(button("Stop"));
 
-    expect((await screen.findByRole("alert")).textContent).toContain("The reply could not be stopped.");
+    expect((await screen.findByRole("alert")).textContent).toContain("I could not stop the reply.");
     expect(button("Restart").disabled).toBe(false);
   });
 
@@ -305,7 +306,7 @@ describe("a new chat", () => {
     act(() => vi.advanceTimersByTime(3_000));
     fireEvent.click(button("Cancel"));
 
-    expect(screen.getByRole("heading", { name: "Not connected" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "I'm off" })).toBeTruthy();
     expect(signals[0]!.aborted).toBe(true);
   });
 
@@ -364,7 +365,7 @@ describe("what can be opened", () => {
     expect(session.listMemories).not.toHaveBeenCalled();
     expect(session.getPersona).not.toHaveBeenCalled();
     fireEvent.click(button("Change setup"));
-    expect(await screen.findByRole("heading", { name: "Let's get you talking" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Let's get started" })).toBeTruthy();
   });
 
   it("states only what the runtime reports in the Private menu", async () => {
@@ -376,11 +377,11 @@ describe("what can be opened", () => {
     fireEvent.click(button("Private"));
     const menu = screen.getByRole("group", { name: "Private" });
     const text = menu.textContent ?? "";
-    for (const part of ["Everything stays on this Mac", "Local Model", "local-model", "Desk microphone", "陈的 AirPods", "conversations.sqlite3"]) {
+    for (const part of ["Everything stays on this Mac", "Local Model", "Desk microphone", "陈的 AirPods", "On this Mac"]) {
       expect(text).toContain(part);
     }
     expect(within(menu).getByText("Memory").nextSibling?.textContent).toBe("Off");
-    expect(text).not.toMatch(/\b(STT|LLM|TTS)\b/);
+    expect(text).not.toMatch(/\b(STT|LLM|TTS)\b|local-model/);
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("group", { name: "Private" })).toBeNull();
@@ -421,6 +422,33 @@ describe("what can be opened", () => {
     expect(drawer.hasAttribute("data-open")).toBe(false);
     expect(document.activeElement).toBe(opener);
     expect(screen.getByRole("heading", { name: "Memory" })).toBeTruthy();
+  });
+
+  it("says under an entry that is off why it is, once it is pressed", async () => {
+    const session = new FakeSession(replying());
+    renderApp({ session });
+    await ready();
+    const shown = () => screen.getAllByRole("status").filter((status) => status.textContent === "Wait for the reply to finish, or stop it.");
+    expect(shown()).toHaveLength(0);
+    fireEvent.click(button("Personality"));
+    expect(shown()).toHaveLength(1);
+    expect(shown()[0]!.className).not.toContain("visually-hidden");
+    act(() => session.emit(localState()));
+    expect(shown()).toHaveLength(0);
+  });
+
+  it("says that the microphone is off, and shows where the chats are", async () => {
+    const historyStore = new FakeHistoryStore();
+    renderApp({ historyStore, session: new FakeSession(configuredVoiceState()) });
+    await ready();
+    fireEvent.click(button("Private"));
+    const menu = screen.getByRole("group", { name: "Private" });
+    expect(within(menu).getByText("Microphone").nextSibling?.textContent).toBe("Off");
+    fireEvent.click(button("Show in Finder"));
+    expect(historyStore.reveal).toHaveBeenCalledOnce();
+    historyStore.reveal.mockRejectedValueOnce(new Error("open failed"));
+    fireEvent.click(button("Show in Finder"));
+    expect(await screen.findByText("Finder could not be opened.")).toBeTruthy();
   });
 });
 

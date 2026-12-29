@@ -726,7 +726,7 @@ fn an_empty_extraction_table_applies_the_documented_defaults() {
         adapters
             .memory_extraction
             .map(|extraction| extraction.settings),
-        Some(MemoryExtractionSettings::new(3, 90))
+        Some(MemoryExtractionSettings::new(5, 90))
     );
 }
 

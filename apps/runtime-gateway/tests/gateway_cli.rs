@@ -125,17 +125,17 @@ async fn a_long_conversation_keeps_its_start_and_only_appends_to_the_prompt() {
     assert_eq!(reported[..3], [0, 2, 4]);
     assert_eq!(reported[16..], [32, 32, 32, 32]);
     let requests = server.sent_messages();
-    // The standing guidance, 19 exchanges, this turn's guidance and the question.
-    assert_eq!(requests[TURNS - 1].len(), 1 + 38 + 2);
+    // The standing guidance, 19 exchanges, and the question with this turn's guidance.
+    assert_eq!(requests[TURNS - 1].len(), 1 + 38 + 1);
     assert_eq!(requests[TURNS - 1][1]["content"], "short 1");
     // The first turn's request differs: it has no history to refer to.
     for pair in requests.windows(2) {
-        let shared = pair[0].len() - 2;
+        let shared = pair[0].len() - 1;
         assert_eq!(pair[0][..shared], pair[1][..shared]);
     }
     let lengths = |index: usize| {
-        let messages = &requests[index];
-        messages[messages.len() - 2]["content"].clone()
+        let asked = requests[index].last().unwrap()["content"].as_str().unwrap();
+        asked.split_once("\n\n").unwrap().0
     };
     assert_ne!(lengths(3), lengths(4));
     assert_ne!(lengths(4), lengths(5));

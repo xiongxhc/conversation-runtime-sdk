@@ -528,13 +528,9 @@ fn once_mode_runs_one_private_voice_turn_and_cleans_every_process() {
         .as_str()
         .unwrap()
         .contains("direct_answer mode"));
-    assert_eq!(language_payload["messages"][1]["role"], "system");
-    assert!(language_payload["messages"][1]["content"]
-        .as_str()
-        .unwrap()
-        .contains("within 8 seconds"));
-    assert_eq!(language_payload["messages"][2]["role"], "user");
-    assert_eq!(language_payload["messages"][2]["content"], "hello");
+    assert_eq!(language_payload["messages"][1]["role"], "user");
+    let asked = language_payload["messages"][1]["content"].as_str().unwrap();
+    assert!(asked.contains("within 8 seconds") && asked.ends_with("\n\nhello"));
     assert_eq!(language_payload["stream"], true);
     assert_eq!(language_payload["think"], false);
     assert_eq!(language_payload["options"]["temperature"], 0.0);

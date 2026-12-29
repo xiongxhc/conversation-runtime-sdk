@@ -177,6 +177,19 @@ fn records_and_patches_keep_inspection_metadata_typed() {
         provenance(MemoryProvenanceKind::UserEdited, "memory-probe"),
     )
     .is_err());
+    // Only the person changes words. Saying the same again may be the source of the rest.
+    let from_a_turn = |content: Option<&str>| {
+        MemoryPatch::new(
+            2,
+            content.map(str::to_owned),
+            Some(MemoryConfidence::new(900).unwrap()),
+            None,
+            timestamp(2_000),
+            provenance(MemoryProvenanceKind::CompletedExchange, "turn:9"),
+        )
+    };
+    assert!(from_a_turn(None).is_ok());
+    assert!(from_a_turn(Some("The project requires remote providers")).is_err());
 
     let approval =
         MemoryApproval::new("confirmation:42", "local-user", timestamp(2_100), 2).unwrap();

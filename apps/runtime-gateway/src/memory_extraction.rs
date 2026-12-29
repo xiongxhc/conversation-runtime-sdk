@@ -17,7 +17,7 @@ use conversation_model_adapters::{
     GenerationTextDelta, LanguageModelInput,
 };
 use conversation_protocol::{
-    GenerationId, MemoryConfidence, MemoryDraft, MemoryKind, MemoryProvenance,
+    GenerationId, MemoryConfidence, MemoryDraft, MemoryKind, MemoryPatch, MemoryProvenance,
     MemoryProvenanceKind, MemoryRecord, MemoryRetention, MemoryState, PersonId, TurnId,
     UnixTimestampMillis, MAX_MEMORY_CONTENT_BYTES,
 };
@@ -609,26 +609,27 @@ impl Write {
     /// Writes the notes, skipping any the subject's memories already hold, and stopping once
     /// there are as many records as retrieval scans: past that every turn would fail. Candidates
     /// count, since approving one makes it retrievable. `None` when the store cannot be read.
-    fn notes(&self, mut notes: Vec<Note>, known: &[MemoryRecord]) -> Option<MemoryExtractedCounts> {
-        // The same words with a new date go first: they are no news to the person, and a client
-        // shows the newest records as what was just noted.
-        notes.sort_by_key(|note| {
-            !same_words(known, note).any(|old| old.state() == MemoryState::Active)
-        });
+    fn notes(&self, notes: Vec<Note>, known: &[MemoryRecord]) -> Option<MemoryExtractedCounts> {
         let held = self
             .store
             .unexpired_count(Some(self.subject), self.now)
             .ok()?;
         let room = MAX_MEMORY_SCAN_RECORDS.saturating_sub(held);
         let mut counts = MemoryExtractedCounts::default();
-        let mut written = HashSet::new();
+        let mut seen = HashSet::new();
         for note in notes {
-            if written.len() == self.maximum {
+            if counts.created as usize == self.maximum {
                 break;
             }
-            let content = comparable(&note.content);
+            if !seen.insert(comparable(&note.content)) {
+                continue;
+            }
             let same = same_words(known, &note).collect::<Vec<_>>();
-            if written.contains(&content) || !same.iter().all(|old| self.replaces(old, &note)) {
+            if let Some(old) = same.iter().find(|old| old.state() == MemoryState::Active) {
+                self.say_again(old, &note);
+                continue;
+            }
+            if !same.iter().all(|old| self.settles(old, &note)) {
                 continue;
             }
             if same.is_empty() && counts.created as usize >= room {
@@ -642,13 +643,9 @@ impl Write {
                 eprintln!("memory extraction skipped a record: the store rejected it");
                 continue;
             };
-            written.insert(content);
             for old in &same {
                 // A record the person changed meanwhile keeps its place beside the new one.
                 let _ = self.store.delete(old.id(), old.revision());
-            }
-            if same.iter().any(|old| old.state() == MemoryState::Active) {
-                continue;
             }
             counts.created = counts.created.saturating_add(1);
             if record.state() == MemoryState::Candidate {
@@ -660,38 +657,65 @@ impl Write {
         Some(counts)
     }
 
-    /// Whether `note` takes the place of a record with the same words: one that waits because an
-    /// unsure voice said it, or one from an earlier day, since the later of two notes that
-    /// disagree is the one the model trusts. What someone pinned or approved stays as it is.
-    fn replaces(&self, old: &MemoryRecord, note: &Note) -> bool {
+    /// Gives a fact its new day, since of two notes that disagree the model trusts the later. The
+    /// record stays, and with it what someone approved or pinned. It is no news to the person.
+    fn say_again(&self, old: &MemoryRecord, note: &Note) {
+        if !self.certain || local_day(old.provenance().source_timestamp()) == local_day(self.now) {
+            return;
+        }
+        let expires = old.kind() == MemoryKind::Episodic && old.retention().expires_at().is_some();
+        let retention = expires.then(|| self.event_retention()).flatten();
+        let patch = self.provenance(note).and_then(|provenance| {
+            MemoryPatch::new(
+                old.revision(),
+                None,
+                Some(note.confidence),
+                retention,
+                self.now,
+                provenance,
+            )
+            .ok()
+        });
+        // A record the person changed meanwhile keeps the day they changed it.
+        if let Some(patch) = patch {
+            let _ = self.store.edit(old.id(), patch);
+        }
+    }
+
+    /// Whether `note` takes the place of a waiting record with the same words: a sure voice
+    /// settles what an unsure one said. What someone pinned stays as it is.
+    fn settles(&self, old: &MemoryRecord, note: &Note) -> bool {
         self.certain
             && !note.kind.requires_approval()
             && !old.pinned()
-            && old.approval().is_none()
-            && (waits_for_a_sure_voice(old)
-                || (old.state() == MemoryState::Active
-                    && local_day(old.provenance().source_timestamp()) != local_day(self.now)))
+            && waits_for_a_sure_voice(old)
     }
 
-    fn draft(&self, note: Note) -> Option<MemoryDraft> {
-        let provenance_kind = if note.explicit {
+    /// Where a note comes from. "The person said so" is for a voice that surely is theirs.
+    fn provenance(&self, note: &Note) -> Option<MemoryProvenance> {
+        let kind = if note.explicit && self.certain {
             MemoryProvenanceKind::UserProvided
         } else {
             MemoryProvenanceKind::CompletedExchange
         };
-        let provenance = MemoryProvenance::new(
-            provenance_kind,
-            format!("turn:{}", self.turn_id),
-            self.now,
-            EXTRACTION_ACTOR,
-            None,
-        )
-        .ok()?;
+        let source = format!("turn:{}", self.turn_id);
+        MemoryProvenance::new(kind, source, self.now, EXTRACTION_ACTOR, None).ok()
+    }
+
+    /// How long an event that is noted now is kept.
+    fn event_retention(&self) -> Option<MemoryRetention> {
+        let expires_at = i64::from(self.episodic_retention_days)
+            .checked_mul(MILLIS_PER_DAY)
+            .and_then(|span| self.now.get().checked_add(span))?;
+        Some(MemoryRetention::until(
+            UnixTimestampMillis::new(expires_at).ok()?,
+        ))
+    }
+
+    fn draft(&self, note: Note) -> Option<MemoryDraft> {
+        let provenance = self.provenance(&note)?;
         let retention = if note.kind == MemoryKind::Episodic {
-            let expires_at = i64::from(self.episodic_retention_days)
-                .checked_mul(MILLIS_PER_DAY)
-                .and_then(|span| self.now.get().checked_add(span))?;
-            MemoryRetention::until(UnixTimestampMillis::new(expires_at).ok()?)
+            self.event_retention()?
         } else {
             MemoryRetention::UntilDeleted
         };
@@ -797,9 +821,7 @@ mod tests {
 
     use conversation_memory::{MemoryStoreResult, NeverCancelled, SqliteMemoryStore};
     use conversation_model_adapters::MockGenerationLanguageModel;
-    use conversation_protocol::{
-        MemoryApproval, MemoryPatch, MemoryRecord, MemoryRetrievalRequest,
-    };
+    use conversation_protocol::{MemoryApproval, MemoryRecord, MemoryRetrievalRequest};
     use tempfile::TempDir;
 
     use super::*;
@@ -1085,9 +1107,12 @@ mod tests {
 
         let counts = next_counts(&mut counts).await;
         assert_eq!((counts.activated, counts.pending_approval), (0, 1));
+        let record = store.list(timestamp(NOW)).unwrap().remove(0);
+        assert_eq!(record.state(), MemoryState::Candidate);
+        // A client shows `UserProvided` as "You told me", which nobody can say here.
         assert_eq!(
-            store.list(timestamp(NOW)).unwrap()[0].state(),
-            MemoryState::Candidate
+            record.provenance().kind(),
+            MemoryProvenanceKind::CompletedExchange
         );
     }
 
@@ -1180,12 +1205,14 @@ mod tests {
             same[0].provenance().source_timestamp()
         };
         assert_eq!(day("lives in Oslo"), timestamp(NOW));
-        assert_eq!(day("likes rain"), timestamp(1_000), "pinned, so untouched");
+        assert_eq!(day("likes rain"), timestamp(NOW));
+        let rain = store.inspect(pinned.id(), timestamp(NOW)).unwrap();
+        assert!(rain.pinned());
     }
 
-    /// A copy would be active without the approval, or lose the pin.
+    /// The model trusts the later of two notes, so moving back must count for an approved one too.
     #[tokio::test]
-    async fn what_someone_approved_or_pinned_is_not_replaced_when_it_is_said_again() {
+    async fn a_fact_said_again_keeps_its_approval_and_an_event_its_time() {
         let (_temporary, store) = initialized_store();
         let approved = |content: &str| {
             let model_note = MemoryDraft::new(
@@ -1203,30 +1230,57 @@ mod tests {
             store.approve(waiting.id(), approval.unwrap()).unwrap()
         };
         let home = approved("lives in Oslo");
-        let drink = approved("likes tea");
-        let drink = store
-            .set_pinned(drink.id(), drink.revision(), true, timestamp(3_000))
-            .unwrap();
-        let reworded = MemoryPatch::new(
-            drink.revision(),
-            Some("likes green tea".to_owned()),
-            None,
-            None,
-            timestamp(4_000),
-            provenance(MemoryProvenanceKind::UserEdited, 4_000),
+        let reworded = {
+            let drink = approved("likes tea");
+            let drink = store
+                .set_pinned(drink.id(), drink.revision(), true, timestamp(3_000))
+                .unwrap();
+            let patch = MemoryPatch::new(
+                drink.revision(),
+                Some("likes green tea".to_owned()),
+                None,
+                None,
+                timestamp(4_000),
+                provenance(MemoryProvenanceKind::UserEdited, 4_000),
+            );
+            store.edit(drink.id(), patch.unwrap()).unwrap()
+        };
+        assert_eq!(reworded.state(), MemoryState::Candidate);
+        let event = MemoryDraft::new(
+            MemoryKind::Episodic,
+            "ran a marathon",
+            provenance(MemoryProvenanceKind::UserProvided, 1_000),
+            MemoryConfidence::new(900).unwrap(),
+            timestamp(1_000),
+            MemoryRetention::until(timestamp(NOW + 1)),
         );
-        let drink = store.edit(drink.id(), reworded.unwrap()).unwrap();
-        assert_eq!(drink.state(), MemoryState::Candidate);
+        let event = store.create(event.unwrap()).unwrap();
         let model = MockGenerationLanguageModel::new([concat!(
             r#"[{"kind":"semantic","content":"lives in Oslo","explicit":true,"confidence":900},"#,
-            r#"{"kind":"semantic","content":"likes green tea","explicit":true,"confidence":900}]"#
+            r#"{"kind":"semantic","content":"likes green tea","explicit":true,"confidence":900},"#,
+            r#"{"kind":"episodic","content":"ran a marathon","explicit":true,"confidence":900}]"#
         )]);
-        let (extractor, _counts) = extractor_for(&store, Arc::new(model), settings(3, 90));
+        let (extractor, mut counts) = extractor_for(&store, Arc::new(model), settings(3, 90));
 
-        extractor.observe_exchange(said(1, PersonId::OWNER, "Oslo, and green tea", "ok"));
+        extractor.observe_exchange(said(1, PersonId::OWNER, "Oslo again, with green tea", "ok"));
         wait_for_idle(&extractor).await;
 
-        assert_eq!(store.list(timestamp(NOW)).unwrap(), [home, drink]);
+        assert!(counts.try_recv().is_err(), "none of it is news");
+        let now = timestamp(NOW);
+        assert_eq!(store.list(now).unwrap().len(), 3);
+        let again = store.inspect(home.id(), now).unwrap();
+        assert_eq!(again.state(), MemoryState::Active);
+        assert_eq!(again.approval(), home.approval());
+        assert_eq!(again.provenance().source_timestamp(), now);
+        assert_eq!(
+            again.provenance().kind(),
+            MemoryProvenanceKind::UserProvided
+        );
+        let ninety_days = timestamp(NOW + 90 * MILLIS_PER_DAY);
+        let event = store.inspect(event.id(), now).unwrap();
+        assert_eq!(event.retention().expires_at(), Some(ninety_days));
+        // Words the person changed wait for them, and a pin is theirs to take away.
+        assert_eq!(store.inspect(reworded.id(), now).unwrap(), reworded);
     }
 
     #[tokio::test]

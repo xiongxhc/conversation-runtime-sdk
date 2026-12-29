@@ -496,8 +496,10 @@ impl MemoryPatch {
             return Err(memory_error("memory patch must change at least one field"));
         }
         let content = content.map(validate_content).transpose()?;
-        if provenance.kind() != MemoryProvenanceKind::UserEdited {
-            return Err(memory_error("memory patch provenance must be user edited"));
+        if content.is_some() && provenance.kind() != MemoryProvenanceKind::UserEdited {
+            return Err(memory_error(
+                "a memory patch with new content must be user edited",
+            ));
         }
         Ok(Self {
             expected_revision,

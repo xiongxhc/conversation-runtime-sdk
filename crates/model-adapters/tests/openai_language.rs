@@ -449,6 +449,61 @@ async fn tagged_history_and_turn_render_with_prefixes() {
     );
 }
 
+/// Some servers refuse a system message anywhere but at the start.
+#[tokio::test]
+async fn all_guidance_travels_in_one_system_message_at_the_start() {
+    use conversation_model_adapters::LanguageModelInput;
+    use conversation_protocol::{
+        ContextSource, ConversationMessage, ConversationMode, ConversationRole, QualityDecision,
+        ResponseControls,
+    };
+    set_credential();
+    let server = LanguageServer::start([Reply::sse([content("ok"), done()])]).await;
+    let input = LanguageModelInput::with_quality(
+        "question",
+        [
+            ConversationMessage::new(ConversationRole::User, "hello").unwrap(),
+            ConversationMessage::new(ConversationRole::Assistant, "hi").unwrap(),
+        ],
+        QualityDecision::new(
+            TURN,
+            ConversationMode::DirectAnswer,
+            ResponseControls::default(),
+            [],
+            2,
+            [ContextSource::RecentHistory],
+        )
+        .unwrap(),
+        "Standing guidance.",
+    )
+    .unwrap()
+    .with_turn_guidance("Turn guidance.")
+    .unwrap()
+    .with_identity_guidance("Identity guidance.")
+    .unwrap();
+    let request = GenerationLanguageRequest::from_input(TURN, GENERATION, input).unwrap();
+    let model = OpenAiLanguageModel::new(
+        base_config(server.endpoint(), CREDENTIAL_ENV)
+            .with_system_prompt("Deployment policy.")
+            .unwrap(),
+    );
+
+    collect(model.stream(request, CancellationToken::new())).await;
+
+    let payload = server.request(0).await.payload;
+    let roles: Vec<&str> = payload["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["system", "user", "assistant", "user"]);
+    assert_eq!(
+        payload["messages"][0]["content"],
+        "Deployment policy.\n\nStanding guidance. Turn guidance.\n\nIdentity guidance."
+    );
+}
+
 #[tokio::test]
 async fn the_credential_travels_only_in_the_authorization_header() {
     set_credential();

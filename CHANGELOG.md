@@ -19,6 +19,22 @@ only fixes defects.
 
 ## Unreleased
 
+### Added
+
+- A conversation remembers its last 48 to 64 exchanges, up to 32 KiB. It was the last 16. Old exchanges
+  are dropped a quarter at a time.
+- The history stays within the model's window: `num_ctx` decides how much fits. 16384 holds the longest
+  history; 8192 holds about 12 KiB of it.
+
+### Changed
+
+- The example configurations and the desktop's guided setup ask for `num_ctx = 16384` instead of 8192.
+  An existing configuration keeps its value.
+- The Ollama adapter sends the guidance for one turn after the history and no longer before it, so a
+  local model does not read the conversation again when the length of the reply changes.
+- The length of a reply is also given to the model as a count of words and characters.
+- A quality event still reports at most 32 history messages, so released clients keep working.
+
 ## 0.3.0 — 2026-12-28
 
 ### Added

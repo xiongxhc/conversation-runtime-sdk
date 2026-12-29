@@ -1,6 +1,6 @@
 use crate::{RuntimeError, RuntimeErrorKind, RuntimeStage, TurnId};
 
-pub const MAX_HISTORY_MESSAGE_COUNT: usize = 32;
+pub const MAX_HISTORY_MESSAGE_COUNT: usize = 128;
 pub const MAX_HISTORY_BYTES: usize = 32 * 1024;
 pub const MAX_CONVERSATION_MESSAGE_BYTES: usize = 16 * 1024;
 
@@ -472,7 +472,9 @@ impl QualityDecision {
         context_sources: impl IntoIterator<Item = ContextSource>,
     ) -> Result<Self, RuntimeError> {
         if history_message_count > MAX_HISTORY_MESSAGE_COUNT {
-            return Err(quality_error("quality history exceeds sixteen exchanges"));
+            return Err(quality_error(
+                "quality history exceeds sixty-four exchanges",
+            ));
         }
         Ok(Self {
             turn_id,

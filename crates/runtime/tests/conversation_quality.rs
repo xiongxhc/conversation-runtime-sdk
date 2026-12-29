@@ -255,7 +255,7 @@ fn rejected_question_is_not_inferred_without_a_completed_question() {
         FollowUpPolicy::Never
     );
     assert!(rejected
-        .system_guidance()
+        .turn_guidance()
         .contains("Do not repeat or rephrase the rejected question"));
 
     let mut fresh = controller();
@@ -361,24 +361,97 @@ fn only_completed_turns_enter_bounded_history() {
     assert_eq!(history[0].text(), "completed user text");
     assert_eq!(history[1].role(), ConversationRole::Assistant);
     assert_eq!(history[1].text(), "completed assistant text");
+}
 
-    for turn in 3..=18 {
-        controller
-            .resolve_turn(TurnId::new(turn), format!("user {turn}"), None)
-            .unwrap()
-            .unwrap();
-        controller
-            .complete_turn(TurnId::new(turn), format!("assistant {turn}"))
-            .unwrap();
+#[test]
+fn passing_the_exchange_limit_drops_the_oldest_quarter_at_once() {
+    let mut controller = controller();
+    for turn in 1..=64 {
+        complete_exchange(&mut controller, turn, "user", "assistant");
     }
     let history = controller.history_messages();
-    assert_eq!(history.len(), 32);
-    assert!(!history
-        .iter()
-        .any(|message| message.text() == "completed user text"));
-    assert_eq!(history[0].text(), "user 3");
-    assert_eq!(history[1].text(), "assistant 3");
-    assert!(controller.history_bytes() <= 32 * 1024);
+    assert_eq!(history.len(), 128);
+    assert_eq!(history[0].text(), "user 1");
+
+    complete_exchange(&mut controller, 65, "user", "assistant");
+    let history = controller.history_messages();
+    assert_eq!(history.len(), 96);
+    assert_eq!(history[0].text(), "user 18");
+    assert_eq!(history[95].text(), "assistant 65");
+
+    // The start of the prompt then stays the same, so the model does not read it again.
+    for turn in 66..=81 {
+        complete_exchange(&mut controller, turn, "user", "assistant");
+        assert_eq!(controller.history_messages()[0].text(), "user 18");
+    }
+    assert_eq!(controller.history_messages().len(), 128);
+}
+
+#[test]
+fn passing_the_byte_budget_drops_to_three_quarters_of_it() {
+    let mut controller = controller().with_history_budget(8 * 1024);
+    for turn in 11..=18 {
+        complete_exchange(&mut controller, turn, &"u".repeat(509), &"a".repeat(509));
+    }
+    assert_eq!(controller.history_bytes(), 8 * 1024);
+
+    complete_exchange(&mut controller, 19, &"u".repeat(509), &"a".repeat(509));
+
+    assert_eq!(controller.history_bytes(), 6 * 1024);
+    let history = controller.history_messages();
+    assert!(history[0].text().ends_with(" 14"));
+    assert!(history[11].text().ends_with(" 19"));
+}
+
+#[test]
+fn the_newest_exchange_stays_even_when_it_is_larger_than_the_budget() {
+    let mut controller = controller().with_history_budget(8 * 1024);
+    complete_exchange(&mut controller, 1, "earlier", "reply");
+    complete_exchange(&mut controller, 2, &"u".repeat(5_000), &"a".repeat(5_000));
+
+    let history = controller.history_messages();
+    assert_eq!(history.len(), 2);
+    assert!(history[1].text().ends_with(" 2"));
+
+    complete_exchange(&mut controller, 3, "next", "reply");
+    let history = controller.history_messages();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].text(), "next 3");
+}
+
+#[test]
+fn a_seed_larger_than_the_budget_is_accepted_and_trimmed() {
+    let mut controller = controller().with_history_budget(8 * 1024);
+    let seed = (10..26)
+        .map(|index| {
+            ConversationContextExchange::new(
+                format!("{} {index}", "u".repeat(509)),
+                format!("{} {index}", "a".repeat(509)),
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+
+    controller.replace_completed_history(&seed).unwrap();
+
+    assert_eq!(controller.history_bytes(), 6 * 1024);
+    let history = controller.history_messages();
+    assert!(history[0].text().ends_with(" 20"));
+    assert!(history[11].text().ends_with(" 25"));
+}
+
+#[test]
+fn a_history_budget_never_exceeds_the_history_limit() {
+    let mut controller = controller().with_history_budget(usize::MAX);
+    for turn in 1..=5 {
+        complete_exchange(
+            &mut controller,
+            turn,
+            &"u".repeat(5_000),
+            &"a".repeat(5_000),
+        );
+    }
+    assert!(controller.history_bytes() <= MAX_HISTORY_BYTES);
 }
 
 #[test]
@@ -479,7 +552,7 @@ fn completed_history_replacement_validates_every_exchange_before_mutating() {
     controller.replace_completed_history(&original).unwrap();
     let expected = controller.history_messages();
 
-    let too_many = (0..17)
+    let too_many = (0..65)
         .map(|index| {
             ConversationContextExchange::new(format!("user {index}"), "assistant").unwrap()
         })
@@ -555,7 +628,7 @@ fn relationship_guidance_uses_context_without_scripts_unlocks_or_quotas() {
 }
 
 #[test]
-fn system_guidance_exposes_all_persona_levels_without_intimacy_authorizing_affection() {
+fn standing_guidance_exposes_all_persona_levels_without_intimacy_authorizing_affection() {
     let persona = PersonaProfile::new(
         level(91),
         level(62),
@@ -576,7 +649,7 @@ fn system_guidance_exposes_all_persona_levels_without_intimacy_authorizing_affec
         .resolve_turn(TurnId::new(1), "Hello", None)
         .unwrap()
         .unwrap();
-    let guidance = resolved.system_guidance().to_lowercase();
+    let guidance = resolved.standing_guidance().to_lowercase();
 
     for expected in [
         "warmth=91",
@@ -600,6 +673,48 @@ fn system_guidance_exposes_all_persona_levels_without_intimacy_authorizing_affec
     ] {
         assert!(!guidance.contains(forbidden));
     }
+}
+
+/// The model reads again everything after the first byte that changed, so what differs from turn
+/// to turn must stay out of the part that comes before the history.
+#[test]
+fn only_the_turn_guidance_changes_from_turn_to_turn() {
+    let mut controller = controller();
+    let long = controller
+        .resolve_turn(
+            TurnId::new(1),
+            "Tell me about the history of this old house and the people in it",
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    controller.complete_turn(TurnId::new(1), "answer").unwrap();
+    let short = controller
+        .resolve_turn(TurnId::new(2), "um, shorter please", None)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(long.standing_guidance(), short.standing_guidance());
+    assert!(long.turn_guidance().contains("within 20 seconds"));
+    assert!(short.turn_guidance().contains("within 8 seconds"));
+    assert!(short.turn_guidance().contains("measured pace"));
+    assert!(short
+        .turn_guidance()
+        .contains("Leave the user room to continue"));
+}
+
+#[test]
+fn the_reply_length_is_given_in_seconds_words_and_characters() {
+    let mut controller = controller();
+    let resolved = controller
+        .resolve_turn(TurnId::new(1), "Hello", None)
+        .unwrap()
+        .unwrap();
+
+    assert!(resolved.turn_guidance().starts_with(
+        "Finish this reply within 8 seconds of speech: at most 16 English words or 28 Chinese \
+         characters, in complete sentences."
+    ));
 }
 
 #[test]
@@ -674,7 +789,7 @@ fn set_persona_takes_effect_in_the_next_resolved_turn() {
         resolved.decision().controls().maximum_spoken_seconds(),
         expansive_persona.maximum_spoken_seconds()
     );
-    assert!(resolved.system_guidance().contains("verbosity=85"));
+    assert!(resolved.standing_guidance().contains("verbosity=85"));
 }
 
 #[test]
@@ -716,6 +831,22 @@ fn silence_creates_no_pending_turn_or_quality_decision() {
         .is_none());
     assert!(controller.last_decision().is_none());
     assert!(controller.history_messages().is_empty());
+}
+
+/// Completes one exchange whose two messages end with the turn number.
+fn complete_exchange(
+    controller: &mut ConversationQualityController,
+    turn: u64,
+    user: &str,
+    assistant: &str,
+) {
+    controller
+        .resolve_turn(TurnId::new(turn), format!("{user} {turn}"), None)
+        .unwrap()
+        .unwrap();
+    controller
+        .complete_turn(TurnId::new(turn), format!("{assistant} {turn}"))
+        .unwrap();
 }
 
 fn controller() -> ConversationQualityController {

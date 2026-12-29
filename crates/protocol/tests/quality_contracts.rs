@@ -105,7 +105,7 @@ fn all_modes_signals_and_context_messages_have_typed_representations() {
 
 #[test]
 fn history_envelope_constants_distinguish_message_and_history_limits() {
-    assert_eq!(MAX_HISTORY_MESSAGE_COUNT, 32);
+    assert_eq!(MAX_HISTORY_MESSAGE_COUNT, 128);
     assert_eq!(MAX_HISTORY_BYTES, 32 * 1024);
     assert_eq!(MAX_CONVERSATION_MESSAGE_BYTES, 16 * 1024);
 }

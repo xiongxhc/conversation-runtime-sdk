@@ -19,6 +19,7 @@ pub use config::{
     GatewayAdapters, GatewayConfig, GatewayConfigError, GatewayDeploymentConfig,
     GatewayMemoryExtraction, LanguageDeployment, PeopleAccess, ProviderEnvironmentPolicy,
     ProviderHost, ProviderHostOwnership, SpeakerIdentitySettings, VoiceModelSettings,
+    DEPLOYMENT_NUM_CTX,
 };
 pub use framing::{FrameError, FrameReader, FrameWriter};
 pub use input_relay::{input_relay, InputRelay};

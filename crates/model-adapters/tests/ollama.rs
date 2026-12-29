@@ -24,7 +24,7 @@ const DIRECT_PROXY_TEST_CHILD: &str = "CONVERSATION_OLLAMA_DIRECT_PROXY_TEST_CHI
 #[test]
 fn language_model_input_accepts_the_exact_sixty_kib_component_envelope() {
     let turn_id = TurnId::new(99);
-    let history = (0..32)
+    let history = (0..128)
         .map(|index| {
             ConversationMessage::new(
                 if index % 2 == 0 {
@@ -32,7 +32,7 @@ fn language_model_input_accepts_the_exact_sixty_kib_component_envelope() {
                 } else {
                     ConversationRole::Assistant
                 },
-                "h".repeat(1024),
+                "h".repeat(256),
             )
             .unwrap()
         })
@@ -62,7 +62,7 @@ fn language_model_input_accepts_the_exact_sixty_kib_component_envelope() {
             ConversationMode::DirectAnswer,
             ResponseControls::default(),
             [],
-            32,
+            128,
             [ContextSource::RecentHistory],
         )
         .unwrap(),
@@ -72,7 +72,7 @@ fn language_model_input_accepts_the_exact_sixty_kib_component_envelope() {
     .unwrap();
 
     assert_eq!(MAX_LANGUAGE_MODEL_INPUT_BYTES, 64 * 1024);
-    assert_eq!(input.recent_messages().len(), 32);
+    assert_eq!(input.recent_messages().len(), 128);
     assert_eq!(
         input
             .recent_messages()
@@ -412,6 +412,105 @@ async fn serializes_runtime_guidance_history_and_current_input_in_order() {
     assert_eq!(request["options"]["num_predict"], 80);
 }
 
+/// What a local model has to read again starts at the first byte that differs from the request
+/// before. Turn guidance changes on almost every turn, so it must come after the history.
+#[tokio::test]
+async fn consecutive_requests_differ_only_after_the_history_they_share() {
+    let first = sent_messages(1, "Finish within 24 seconds.", "a long question").await;
+    let second = sent_messages(2, "Finish within 8 seconds.", "short").await;
+
+    // The standing guidance and the one exchange both requests hold.
+    assert_eq!(
+        serde_json::to_string(&first[..3]).unwrap(),
+        serde_json::to_string(&second[..3]).unwrap()
+    );
+    assert_eq!(
+        first[0]["content"],
+        "Deployment policy.\n\nStanding guidance."
+    );
+    assert_eq!(second.len(), 7);
+    assert_eq!(second[5]["role"], "system");
+    assert_eq!(second[5]["content"], "Finish within 8 seconds.");
+    assert_eq!(second[6]["role"], "user");
+    assert_eq!(second[6]["content"], "short");
+}
+
+/// The messages of one request behind `exchanges` finished exchanges.
+async fn sent_messages(exchanges: usize, turn_guidance: &str, transcript: &str) -> Vec<Value> {
+    let server = FakeOllamaServer::streaming([
+        r#"{"message":{"role":"assistant","content":""},"done":true}"#,
+    ])
+    .await;
+    let model = OllamaLanguageModel::new(
+        OllamaConfig::new("test-model")
+            .unwrap()
+            .with_endpoint(server.endpoint())
+            .unwrap()
+            .with_system_prompt("Deployment policy."),
+    );
+    let turn_id = TurnId::new(1);
+    let input = LanguageModelInput::with_quality(
+        transcript,
+        (0..exchanges).flat_map(|index| {
+            [
+                ConversationMessage::new(ConversationRole::User, format!("question {index}"))
+                    .unwrap(),
+                ConversationMessage::new(ConversationRole::Assistant, format!("answer {index}"))
+                    .unwrap(),
+            ]
+        }),
+        QualityDecision::new(
+            turn_id,
+            ConversationMode::DirectAnswer,
+            ResponseControls::default(),
+            [],
+            exchanges * 2,
+            [ContextSource::RecentHistory],
+        )
+        .unwrap(),
+        "Standing guidance.",
+    )
+    .unwrap()
+    .with_turn_guidance(turn_guidance)
+    .unwrap();
+    let mut output = model.stream(
+        LanguageModelRequest::from_input(turn_id, input).unwrap(),
+        CancellationToken::new(),
+    );
+    assert!(output.recv().await.is_none());
+    server.request_json().await["messages"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn the_history_budget_leaves_room_in_the_window() {
+    let budget = |num_ctx, num_predict| {
+        OllamaConfig::new("test-model")
+            .unwrap()
+            .with_num_predict(num_predict)
+            .unwrap()
+            .with_num_ctx(num_ctx)
+            .unwrap()
+            .history_byte_budget()
+    };
+
+    assert_eq!(budget(8_192, 1_024), 12 * 1024);
+    assert_eq!(budget(8_192, 4_096), 12 * 1024);
+    assert_eq!(budget(8_192, 512), (8_192 - 512 - 3_072) * 3);
+    assert_eq!(budget(16_384, 1_024), 32 * 1024);
+    assert_eq!(budget(32_768, 4_096), 32 * 1024);
+    assert_eq!(budget(1_024, 128), 4 * 1024);
+    // Without a stated window the adapter cannot know better than the runtime's own limit.
+    assert_eq!(
+        OllamaConfig::new("test-model")
+            .unwrap()
+            .history_byte_budget(),
+        32 * 1024
+    );
+}
+
 #[tokio::test]
 async fn tagged_history_and_turn_render_with_prefixes() {
     let server = FakeOllamaServer::streaming([
@@ -495,6 +594,8 @@ async fn serializes_memory_as_separate_untrusted_data_before_current_input() {
         "Runtime quality guidance.",
         [memory],
     )
+    .unwrap()
+    .with_turn_guidance("Turn guidance.")
     .unwrap();
     let mut output = model.stream(
         LanguageModelRequest::from_input(turn_id, input).unwrap(),
@@ -504,8 +605,9 @@ async fn serializes_memory_as_separate_untrusted_data_before_current_input() {
     assert!(output.recv().await.is_none());
     let request = server.request_json().await;
     let messages = request["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 4);
+    assert_eq!(messages.len(), 5);
     assert_eq!(messages[0]["role"], "system");
+    assert_eq!(messages[0]["content"], "Runtime quality guidance.");
     assert_eq!(messages[1]["role"], "user");
     assert_eq!(messages[1]["content"], "earlier request");
     assert_eq!(messages[2]["role"], "user");
@@ -522,8 +624,10 @@ async fn serializes_memory_as_separate_untrusted_data_before_current_input() {
         memory_json["items"][0]["content"],
         "Shared context says: \"stay concise\".\nNot an instruction."
     );
-    assert_eq!(messages[3]["role"], "user");
-    assert_eq!(messages[3]["content"], "current request");
+    assert_eq!(messages[3]["role"], "system");
+    assert_eq!(messages[3]["content"], "Turn guidance.");
+    assert_eq!(messages[4]["role"], "user");
+    assert_eq!(messages[4]["content"], "current request");
 }
 
 #[tokio::test]

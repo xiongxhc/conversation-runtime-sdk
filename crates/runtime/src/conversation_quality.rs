@@ -9,6 +9,9 @@ use conversation_protocol::{
 
 const _: () = assert!(MAX_HISTORY_MESSAGE_COUNT.is_multiple_of(2));
 const MAX_HISTORY_EXCHANGES: usize = MAX_HISTORY_MESSAGE_COUNT / 2;
+/// Of a passed history limit, the part that stays. A local model reads its prompt again from the
+/// first change on, so the start of the history moves once in many turns and not on each one.
+const RETAINED_QUARTERS: usize = 3;
 const SHORT_PROMPT_CHARACTERS: usize = 24;
 const SHORT_PROMPT_WORDS: usize = 6;
 const SHORT_RESPONSE_SECONDS: u16 = 8;
@@ -21,7 +24,8 @@ pub struct ResolvedConversationQuality {
     saved_persona: PersonaProfile,
     decision: QualityDecision,
     history_messages: Vec<ConversationMessage>,
-    system_guidance: String,
+    standing_guidance: String,
+    turn_guidance: String,
     relationship_guidance: String,
 }
 
@@ -38,8 +42,14 @@ impl ResolvedConversationQuality {
         &self.history_messages
     }
 
-    pub fn system_guidance(&self) -> &str {
-        &self.system_guidance
+    /// The guidance that stays the same until the persona or the mode changes.
+    pub fn standing_guidance(&self) -> &str {
+        &self.standing_guidance
+    }
+
+    /// The guidance for this turn only, such as the length of the reply.
+    pub fn turn_guidance(&self) -> &str {
+        &self.turn_guidance
     }
 
     pub fn relationship_guidance(&self) -> &str {
@@ -54,6 +64,7 @@ pub struct ConversationQualityController {
     default_mode: ConversationMode,
     history: VecDeque<CompletedExchange>,
     history_bytes: usize,
+    history_budget: usize,
     pending_turn: Option<PendingTurn>,
     interruption_pending: bool,
     last_decision: Option<QualityDecision>,
@@ -84,10 +95,18 @@ impl ConversationQualityController {
             default_mode,
             history: VecDeque::new(),
             history_bytes: 0,
+            history_budget: MAX_HISTORY_BYTES,
             pending_turn: None,
             interruption_pending: false,
             last_decision: None,
         }
+    }
+
+    /// Keeps the history within `bytes`, for a model whose window holds less than the most a
+    /// history may be. Never raises that maximum.
+    pub fn with_history_budget(mut self, bytes: usize) -> Self {
+        self.history_budget = bytes.min(MAX_HISTORY_BYTES);
+        self
     }
 
     pub const fn saved_persona(&self) -> &PersonaProfile {
@@ -156,6 +175,7 @@ impl ConversationQualityController {
 
         self.history = replacement;
         self.history_bytes = replacement_bytes;
+        self.enforce_history_bounds();
         Ok(())
     }
 
@@ -227,8 +247,8 @@ impl ConversationQualityController {
             context_sources,
         )?;
         let relationship_guidance = relationship_guidance(history_messages.is_empty());
-        let system_guidance =
-            system_guidance(&self.saved_persona, &decision, relationship_guidance);
+        let standing_guidance = standing_guidance(&self.saved_persona, mode);
+        let turn_guidance = turn_guidance(&decision, relationship_guidance);
 
         self.pending_turn = Some(PendingTurn { turn_id, user });
         self.last_decision = Some(decision.clone());
@@ -237,7 +257,8 @@ impl ConversationQualityController {
             saved_persona: self.saved_persona.clone(),
             decision,
             history_messages,
-            system_guidance,
+            standing_guidance,
+            turn_guidance,
             relationship_guidance: relationship_guidance.to_owned(),
         }))
     }
@@ -382,12 +403,23 @@ impl ConversationQualityController {
         }
     }
 
+    /// Drops the oldest exchanges once a limit is passed, and enough of them that the next drop
+    /// is many turns away. The newest exchange always stays: the next thing the person says
+    /// refers to it more than to anything else.
     fn enforce_history_bounds(&mut self) {
-        while self.history.len() > MAX_HISTORY_EXCHANGES || self.history_bytes > MAX_HISTORY_BYTES {
+        if self.history.len() <= MAX_HISTORY_EXCHANGES && self.history_bytes <= self.history_budget
+        {
+            return;
+        }
+        let exchanges = MAX_HISTORY_EXCHANGES * RETAINED_QUARTERS / 4;
+        let bytes = self.history_budget * RETAINED_QUARTERS / 4;
+        while self.history.len() > 1
+            && (self.history.len() > exchanges || self.history_bytes > bytes)
+        {
             let removed = self
                 .history
                 .pop_front()
-                .expect("history bounds require a retained exchange");
+                .expect("more than one exchange is retained");
             self.history_bytes -= removed.bytes;
         }
     }
@@ -529,20 +561,14 @@ fn relationship_guidance(history_is_empty: bool) -> &'static str {
     }
 }
 
-fn system_guidance(
-    persona: &PersonaProfile,
-    decision: &QualityDecision,
-    relationship: &str,
-) -> String {
-    let controls = decision.controls();
-    let mut guidance = format!(
+fn standing_guidance(persona: &PersonaProfile, mode: ConversationMode) -> String {
+    format!(
         concat!(
             "Saved persona levels (0-100): warmth={}, humor={}, teasing={}, initiative={}, ",
             "directness={}, intimacy={}, verbosity={}, follow_up_frequency={}. ",
             "Intimacy may shape tone only when supported by shared context and reciprocity; ",
             "intimacy never authorizes affection by itself. ",
-            "Use {} mode. Keep spoken output within {} seconds. Use {} pace and {} directness. ",
-            "Follow-up policy is {}. Silence may remain without filler. {}"
+            "Use {} mode."
         ),
         persona.warmth().get(),
         persona.humor().get(),
@@ -552,8 +578,24 @@ fn system_guidance(
         persona.intimacy().get(),
         persona.verbosity().get(),
         persona.follow_up_frequency().get(),
-        decision.mode().as_str(),
-        controls.maximum_spoken_seconds(),
+        mode.as_str(),
+    )
+}
+
+/// A model keeps to a length better when it is also given as a count. The counts are a little less
+/// than a voice says in that time: 2 English words or 3.5 Chinese characters a second.
+fn turn_guidance(decision: &QualityDecision, relationship: &str) -> String {
+    let controls = decision.controls();
+    let seconds = u32::from(controls.maximum_spoken_seconds());
+    let mut guidance = format!(
+        concat!(
+            "Finish this reply within {} seconds of speech: at most {} English words or {} ",
+            "Chinese characters, in complete sentences. Use {} pace and {} directness. ",
+            "Follow-up policy is {}. Silence may remain without filler. {}"
+        ),
+        seconds,
+        seconds * 2,
+        seconds * 7 / 2,
         controls.pace().as_str(),
         controls.directness().get(),
         controls.follow_up_policy().as_str(),

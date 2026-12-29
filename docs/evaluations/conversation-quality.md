@@ -39,9 +39,14 @@ The runtime suite must cover:
 The Ollama-compatible reference test must observe this request order:
 
 1. optional deployment-owned system guidance;
-2. runtime-generated bounded quality guidance;
-3. ordered bounded user and assistant history; and
-4. the current transcript as the final user message.
+2. runtime-generated quality guidance that stays the same from turn to turn;
+3. ordered bounded user and assistant history;
+4. retrieved memory, as untrusted data;
+5. the quality guidance for this turn; and
+6. the current transcript as the final user message.
+
+Two requests in a row must be identical up to the end of the history they share. That is what keeps
+a long conversation fast, see [History and delay](#history-and-delay).
 
 The adapter test proves translation only. It does not promote one provider or
 model into an SDK default.
@@ -52,11 +57,54 @@ The complete runtime suite must retain exactly-one terminal publication,
 cancellation cleanup, backpressure, stale-generation exclusion, and local-only
 privacy behavior after quality decisions are inserted before generation.
 
+## History and delay
+
+A local model keeps what it has read and reads again only from the first change on. Before, the
+guidance for each turn stood in front of the history, so a short question after a long one made the
+model read the whole conversation again.
+
+Measured on 2026-12-29 with `qwen4-35b` (Q4_K_M) in Ollama 0.40.21 on an Apple Silicon Mac with
+64 GB, with the reference prompt layout and Chinese exchanges of about 230 bytes. Time to read the
+prompt of the next turn, one run each:
+
+| History | Same guidance | Guidance changed, before the history | Guidance changed, after the history |
+|---|---|---|---|
+| 16 exchanges | 0.67 s | 1.59 s | not measured |
+| 64 exchanges | 0.74 s | 3.95 s | 0.74 to 0.77 s |
+
+Dropping old exchanges also changes the start of the history, so the runtime drops a quarter at once
+instead of one on every turn.
+
+One real conversation through the gateway on the same day, with short and long questions in turn:
+
+| Version | Exchanges behind the turn | Time to read the prompt |
+|---|---|---|
+| Before | 16, one dropped on every turn | 0.86 to 1.14 s |
+| Now | 17 to 64 | 0.79 to 1.09 s, 1.32 s on the first turn |
+| Now, the turn after a quarter was dropped | 48 | 3.26 s, then 0.90 s |
+
+Asked about something said in the first exchange, the version before had lost it 24 exchanges in.
+The version now still answered correctly 56 exchanges in.
+
+The length of the reply is given in seconds and as a count of words and characters. After the
+history, a model kept to a bare number of seconds less well than before it. With the count it kept
+to it as well as before. Median reply for the 8-second limit, whose cap is 32 tokens:
+
+| Guidance | Median tokens | Runs over the cap |
+|---|---|---|
+| Seconds only, before the history | 44 | 4 of 4 |
+| Seconds only, after the history | 57 | 3 of 4 |
+| Seconds and counts, after the history | 26 | 2 of 5 |
+
+The rows used four, four and five questions in Chinese and English. These are small samples of one
+model: they compare layouts and do not promise a length.
+
 ## Privacy Boundary
 
 Quality events and CLI metrics expose only content-free state such as selected
 mode, response limits, signal kinds, history-message count, and context-source
-kinds. Recent transcript content stays in process and is sent only to the
+kinds. The event a client receives reports at most 32 history messages, because released clients
+refuse a higher count. Recent transcript content stays in process and is sent only to the
 explicitly selected language adapter. It is never added to telemetry by this
 milestone.
 

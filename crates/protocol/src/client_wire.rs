@@ -50,6 +50,9 @@ pub const MAX_MEDIA_CREDENTIAL_BYTES: usize = 128;
 pub const MAX_MEDIA_LEASE_LIFETIME_MS: u64 = 5 * 60 * 1_000;
 pub const MAX_MEDIA_RECONNECT_WINDOW_MS: u64 = 60 * 1_000;
 const MAX_CONVERSATION_CONTEXT_EXCHANGES: usize = 16;
+/// The highest history count a quality event reports. Released clients refuse a higher one, so a
+/// longer history is reported as this many messages.
+const MAX_REPORTED_HISTORY_MESSAGES: usize = 32;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConversationContextExchange {
@@ -698,7 +701,9 @@ impl From<&QualityDecision> for ClientQualityDecision {
                 .iter()
                 .map(|signal| signal.as_str().to_owned())
                 .collect(),
-            history_message_count: decision.history_message_count(),
+            history_message_count: decision
+                .history_message_count()
+                .min(MAX_REPORTED_HISTORY_MESSAGES),
             context_sources: decision
                 .context_sources()
                 .iter()

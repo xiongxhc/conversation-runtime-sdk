@@ -119,6 +119,21 @@ are content-free by contract. Temporary corrections never overwrite the saved
 persona, and failed exchanges never enter the bounded in-session
 history. An interrupted one enters with only the part of the reply that was heard or shown.
 
+## Conversation history and the model's window
+
+A session keeps its last 64 exchanges, up to 32 KiB of text. At the limit the oldest quarter is
+dropped at once. For the `ollama-compatible` backend, `num_ctx` in `[language]` also limits the
+history, so the model server never cuts the prompt by itself:
+
+| `num_ctx` | History kept |
+|---|---|
+| 8192 | about 12 KiB |
+| 16384 or more | up to 32 KiB, the longest |
+
+The example files use 16384. A larger window costs memory, more on some models than on others. Changing
+it makes Ollama load the model again, so give every program that shares the model the same value.
+The `openai-compatible` backend ignores `num_ctx` and always keeps up to 32 KiB.
+
 ## Memory
 
 Memory is opt-in. The runtime never creates the database during startup and

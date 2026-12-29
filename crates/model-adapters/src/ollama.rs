@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
+use conversation_protocol::MAX_HISTORY_BYTES;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -19,6 +20,14 @@ const DEFAULT_MAX_ASSISTANT_CONTENT_BYTES: usize = 64 * 1024;
 const DEFAULT_RESPONSE_START_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_RESPONSE_CHUNK_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_GENERATION_TOKENS_PER_SPOKEN_SECOND: usize = 4;
+/// Window kept for the reply. A turn's reply is capped by its spoken length long before this.
+const MAX_REPLY_RESERVE_TOKENS: usize = 1_024;
+/// Window kept for everything else that is not history: the system prompt, the guidance, the
+/// memories and what the person just said.
+const PROMPT_RESERVE_TOKENS: usize = 3_072;
+/// Low on purpose: Chinese measured 4.4 bytes a token on a local model, and other scripts are denser.
+const MIN_HISTORY_BYTES_PER_TOKEN: usize = 3;
+const MIN_HISTORY_BUDGET_BYTES: usize = 4 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -144,6 +153,23 @@ impl OllamaConfig {
 
         self.num_ctx = Some(num_ctx);
         Ok(self)
+    }
+
+    /// How many bytes of history fit the window beside the rest of the prompt and the reply.
+    ///
+    /// Ollama cuts the oldest messages of a prompt that is too long without saying so, and then
+    /// reads the whole prompt again on every turn, so the history has to stay below that point.
+    pub fn history_byte_budget(&self) -> usize {
+        let Some(num_ctx) = self.num_ctx else {
+            return MAX_HISTORY_BYTES;
+        };
+        let reply = self.num_predict.map_or(MAX_REPLY_RESERVE_TOKENS, |limit| {
+            limit.min(MAX_REPLY_RESERVE_TOKENS)
+        });
+        num_ctx
+            .saturating_sub(reply + PROMPT_RESERVE_TOKENS)
+            .saturating_mul(MIN_HISTORY_BYTES_PER_TOKEN)
+            .clamp(MIN_HISTORY_BUDGET_BYTES, MAX_HISTORY_BYTES)
     }
 
     pub fn with_max_assistant_content_bytes(
@@ -561,7 +587,7 @@ impl<'a> ChatRequest<'a> {
         config: &'a OllamaConfig,
         input: &'a crate::LanguageModelInput,
     ) -> Result<Self, AdapterError> {
-        let mut messages = Vec::with_capacity(input.recent_messages().len() + 3);
+        let mut messages = Vec::with_capacity(input.recent_messages().len() + 4);
         match (config.system_prompt.as_deref(), input.runtime_guidance()) {
             (Some(system_prompt), Some(runtime_guidance)) => messages.push(
                 ChatMessage::owned_system(format!("{system_prompt}\n\n{runtime_guidance}")),
@@ -590,6 +616,11 @@ impl<'a> ChatRequest<'a> {
         }
         if !input.memory_items().is_empty() {
             messages.push(ChatMessage::memory(input.memory_items())?);
+        }
+        // Behind the history: it changes on almost every turn, and the model reads again
+        // everything that follows the first change.
+        if let Some(turn_guidance) = input.turn_guidance() {
+            messages.push(ChatMessage::system(turn_guidance));
         }
         messages.push(ChatMessage {
             role: "user",

@@ -49,6 +49,10 @@ use crate::voice_adapters::{GatewayVoiceAdapters, VoicePolicyTemplate};
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 const MAX_MODEL_ID_BYTES: usize = 256;
 const MAX_SYSTEM_PROMPT_BYTES: usize = 4 * 1024;
+/// The window a generated configuration asks for: the longest history fits it with the rest of
+/// the prompt and the reply. Ollama loads a model again when the window changes, so whatever runs
+/// the model before the gateway does asks for the same one.
+pub const DEPLOYMENT_NUM_CTX: usize = 16_384;
 const MAX_PROVIDER_HOST_ID_BYTES: usize = 128;
 /// Maximum UTF-8 byte length accepted for a provider readiness URL.
 const MAX_PROVIDER_READINESS_URL_BYTES: usize = 2_048;
@@ -452,7 +456,7 @@ impl GatewayDeploymentConfig {
                 temperature: 0.7,
                 seed: 42,
                 num_predict: 1024,
-                num_ctx: 8192,
+                num_ctx: DEPLOYMENT_NUM_CTX,
                 max_assistant_content_bytes: 65_536,
             },
             persona: default_persona_config(),
@@ -761,7 +765,7 @@ impl GatewayConfig {
             provider_hosts,
             components,
             memory,
-            quality,
+            mut quality,
             media,
             speaker_identity,
             status,
@@ -769,7 +773,9 @@ impl GatewayConfig {
         self.require_memory_stays_local()?;
         let language: Arc<dyn GenerationLanguageModel> = match self.language.backend {
             LanguageBackend::OllamaCompatible => {
-                Arc::new(OllamaLanguageModel::new_direct(self.language_config()?))
+                let config = self.language_config()?;
+                quality = quality.with_history_budget(config.history_byte_budget());
+                Arc::new(OllamaLanguageModel::new_direct(config))
             }
             LanguageBackend::OpenaiCompatible => {
                 let credential = self.language.credential_env.as_deref().ok_or_else(|| {

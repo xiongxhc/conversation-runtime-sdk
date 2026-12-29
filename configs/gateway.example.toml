@@ -15,7 +15,8 @@ thinking = false
 temperature = 0.7
 seed = 42
 num_predict = 1024
-num_ctx = 8192
+# Room for the longest conversation history. A smaller window keeps a shorter history.
+num_ctx = 16384
 max_assistant_content_bytes = 65536
 
 [persona]

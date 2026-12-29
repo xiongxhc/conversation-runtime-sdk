@@ -23,14 +23,25 @@ fn input(guidance: &str) -> LanguageModelInput {
     .unwrap()
 }
 
+/// The speaker can change from turn to turn, so the guidance about them does not touch the part
+/// that stays the same.
 #[test]
-fn identity_guidance_is_appended_after_a_blank_line() {
-    let input = input("Persona guidance.")
+fn identity_guidance_joins_the_turn_guidance_after_a_blank_line() {
+    let alone = input("Persona guidance.")
         .with_identity_guidance("Identity guidance.")
         .unwrap();
+    assert_eq!(alone.runtime_guidance(), Some("Persona guidance."));
+    assert_eq!(alone.turn_guidance(), Some("Identity guidance."));
+
+    let joined = input("Persona guidance.")
+        .with_turn_guidance("Turn guidance.")
+        .unwrap()
+        .with_identity_guidance("Identity guidance.")
+        .unwrap();
+    assert_eq!(joined.runtime_guidance(), Some("Persona guidance."));
     assert_eq!(
-        input.runtime_guidance(),
-        Some("Persona guidance.\n\nIdentity guidance.")
+        joined.turn_guidance(),
+        Some("Turn guidance.\n\nIdentity guidance.")
     );
 }
 
@@ -40,6 +51,10 @@ fn identity_guidance_cannot_push_guidance_past_its_limit() {
     assert!(input(&persona)
         .with_identity_guidance("twenty bytes of text")
         .is_err());
+    assert!(input(&persona)
+        .with_turn_guidance("twenty bytes of text")
+        .is_err());
+    assert!(input("Persona guidance.").with_turn_guidance(" ").is_err());
 }
 
 #[test]
@@ -52,10 +67,8 @@ fn the_speaker_and_guidance_survive_adding_memory() {
         .with_memory_items([])
         .unwrap();
     assert_eq!(input.speaker(), Some(&tag));
-    assert_eq!(
-        input.runtime_guidance(),
-        Some("Persona guidance.\n\nIdentity guidance.")
-    );
+    assert_eq!(input.runtime_guidance(), Some("Persona guidance."));
+    assert_eq!(input.turn_guidance(), Some("Identity guidance."));
 }
 
 #[test]

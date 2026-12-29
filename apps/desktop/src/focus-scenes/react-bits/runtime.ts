@@ -21,16 +21,30 @@ export interface SceneResourceTracker {
   release(): void;
 }
 
-export const voiceStateColors: Record<VoiceVisualState, string> = {
-  idle: "#7fb7a4",
-  requesting_permission: "#7fb7a4",
-  listening: "#7fcdb6",
-  thinking: "#9cc4cf",
-  speaking: "#f3b271",
-  interrupted: "#eaf2ee",
-  paused: "#74827c",
-  error: "#74827c",
-};
+/** The colour a scene glows in: the look's own while it waits and listens, warm while it speaks. */
+export function voiceStateColor(state: VoiceVisualState): string {
+  switch (state) {
+    case "speaking":
+      return "#f3b271";
+    case "interrupted":
+      return "#f1f1f3";
+    case "paused":
+    case "error":
+      return "#7b7d82";
+    case "thinking":
+      return lookColor("--pearl-sheen-cool", "#c5d2e8");
+    case "listening":
+      return lookColor("--pearl-mid", "#ded5d5");
+    default:
+      return lookColor("--pearl-deep", "#bbb0b6");
+  }
+}
+
+/** One of the look's colours from `styles/looks.css`, as the hexadecimal text a shader is given. */
+export function lookColor(name: `--pearl-${string}`, otherwise: string): string {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return /^#[0-9a-f]{6}$/i.test(value) ? value : otherwise;
+}
 
 export function clampIntensity(intensity: number): number {
   return Number.isFinite(intensity) ? Math.min(1, Math.max(0, intensity)) : 0.55;

@@ -23,6 +23,7 @@ only fixes defects.
 
 - The desktop app is laid out as a companion and no longer as an instrument panel. It finds the local
   models, connects by itself, keeps past chats by day in a sidebar, and starts voice with one press.
+  **Appearance** offers three looks: Natural, Moonstone and Dusk rose.
   See [the desktop guide](apps/desktop/README.md).
 - Long-term memory in the desktop app's guided setup: a switch that creates a local store and turns
   notes on. The chat shows what was remembered and asks about what it is unsure of.

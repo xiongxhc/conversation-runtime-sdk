@@ -43,7 +43,7 @@
 .turn-waiting { line-height: 0; min-height: 26px; }
 .turn-note { color: var(--quiet); font-size: 13px; }
 .turn-problem { align-items: baseline; color: var(--danger); display: flex; flex-wrap: wrap; gap: 0 var(--space-2); }
-.turn-problem .button { color: var(--jade); }
+.turn-problem .button { color: var(--accent); }
 
 .memory-lines { display: grid; gap: 2px; }
 .memory-lines li { align-items: baseline; color: var(--quiet); display: flex; flex-wrap: wrap; font-size: 14px; gap: 0 6px; }
@@ -91,13 +91,13 @@
   align-items: flex-end;
   border: 1px solid var(--line);
   border-radius: var(--radius-field);
-  box-shadow: 0 1px 2px rgb(21 34 29 / 0.04), 0 6px 20px rgb(21 34 29 / 0.06);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 6px 20px rgb(0 0 0 / 0.06);
   display: flex;
   gap: 6px;
   padding: 5px;
 }
 
-.composer:focus-within { border-color: color-mix(in srgb, var(--jade) 55%, var(--line)); }
+.composer:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 
 .composer textarea {
   background: none;
@@ -113,7 +113,7 @@
 .composer textarea::placeholder { color: var(--quiet); opacity: 1; }
 
 .round { align-items: center; border-radius: 50%; display: inline-flex; flex: none; height: 36px; justify-content: center; width: 36px; }
-.round-send { background: var(--jade); color: var(--on-jade); }
+.round-send { background: var(--accent); color: var(--on-accent); }
 .round-send:disabled { background: var(--glaze); color: var(--quiet); }
 .round-stop { background: var(--glaze); color: var(--ink); }
 .round-stop:hover { background: var(--line); }

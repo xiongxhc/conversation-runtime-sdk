@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ConversationSummary, HistoryRevision } from "../../history/conversation-history.js";
 import { Icon, type IconName } from "../Icon.js";
 
-export type SidebarPlace = "chat" | "past" | "memory" | "personality";
+export type SidebarPlace = "chat" | "past" | "memory" | "personality" | "appearance";
 
 /** A control that is on, or off for a reason the person can read. */
 export type Availability = { enabled: boolean; reason?: string };
@@ -19,6 +19,7 @@ export interface SidebarProps {
   open: boolean;
   personality: Availability;
   place: SidebarPlace;
+  onAppearance(): void;
   onClose(): void;
   onDeleteChat(id: string, revision: HistoryRevision): Promise<void>;
   onMemory(): void;
@@ -36,6 +37,7 @@ export function Sidebar({
   open,
   personality,
   place,
+  onAppearance,
   onClose,
   onDeleteChat,
   onMemory,
@@ -195,6 +197,13 @@ export function Sidebar({
             icon="personality"
             label="Personality"
             onSelect={onPersonality}
+          />
+          <PlaceButton
+            availability={{ enabled: true }}
+            current={place === "appearance"}
+            icon="appearance"
+            label="Appearance"
+            onSelect={onAppearance}
           />
         </div>
       </nav>

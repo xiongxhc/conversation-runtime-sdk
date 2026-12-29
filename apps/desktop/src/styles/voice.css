@@ -11,17 +11,17 @@
 
 /* The scenes are made of light, so they need a dark room in both themes. */
 .voice:not([data-scene="none"]) {
-  --porcelain: #17211e;
-  --glaze: #1f2b27;
-  --surface: #243330;
-  --ink: #eaf2ee;
-  --quiet: #a3b5ae;
-  --line: #33443f;
-  --jade: #7fcdb6;
-  --on-jade: #0f1e19;
+  --porcelain: var(--dark-porcelain);
+  --glaze: var(--dark-glaze);
+  --surface: var(--dark-surface);
+  --ink: var(--dark-ink);
+  --quiet: var(--dark-quiet);
+  --line: var(--dark-line);
+  --accent: var(--dark-accent);
+  --on-accent: var(--dark-on-accent);
   --danger: #ffa79e;
-  --hover: rgb(234 242 238 / 0.08);
-  --pressed: rgb(234 242 238 / 0.13);
+  --hover: color-mix(in srgb, var(--ink) 8%, transparent);
+  --pressed: color-mix(in srgb, var(--ink) 13%, transparent);
   color: var(--ink);
   color-scheme: dark;
 }
@@ -76,12 +76,12 @@
 .voice-control-face { align-items: center; background: var(--glaze); border-radius: 50%; display: flex; height: 54px; justify-content: center; transition: background 0.15s ease; width: 54px; }
 .voice-control-face .icon { height: 24px; width: 24px; }
 .voice-control:hover:not(:disabled) .voice-control-face { background: var(--line); }
-.voice-control[aria-pressed="true"] .voice-control-face { background: color-mix(in srgb, var(--jade) 17%, var(--glaze)); color: var(--jade); }
+.voice-control[aria-pressed="true"] .voice-control-face { background: color-mix(in srgb, var(--accent) 17%, var(--glaze)); color: var(--accent); }
 .voice-control[data-danger] .voice-control-face { background: #b3423a; color: #fff; }
 .voice-control[data-danger]:hover:not(:disabled) .voice-control-face { background: #9c362f; }
 .voice-control:disabled { opacity: 0.5; }
 .voice-control:focus-visible { outline: none; }
-.voice-control:focus-visible .voice-control-face { outline: 2px solid var(--jade); outline-offset: 3px; }
+.voice-control:focus-visible .voice-control-face { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 .voice-background { align-items: center; color: var(--quiet); display: flex; font-size: 13px; gap: 6px; justify-self: end; margin-bottom: -3px; }
 .voice-background select { appearance: none; background: none; border: 0; border-radius: 6px; color: var(--ink); cursor: pointer; field-sizing: content; padding: 3px 20px 3px 6px; }

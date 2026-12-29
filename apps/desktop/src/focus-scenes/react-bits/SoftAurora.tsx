@@ -8,7 +8,8 @@ import {
   createSceneResourceTracker,
   loseWebGlContext,
   startVisibilityAwareAnimation,
-  voiceStateColors,
+  voiceStateColor,
+  lookColor,
 } from "./runtime.js";
 import "./SoftAurora.css";
 
@@ -161,8 +162,8 @@ export default function SoftAurora(props: FocusSceneProps) {
           uSpeed: { value: stateSpeed(props.state) * (0.35 + intensity * 0.45) },
           uScale: { value: 1.5 },
           uBrightness: { value: 0.45 + intensity * 0.9 },
-          uColor1: { value: hexToVec3(voiceStateColors[props.state]) },
-          uColor2: { value: hexToVec3("#3f8c76") },
+          uColor1: { value: hexToVec3(voiceStateColor(props.state)) },
+          uColor2: { value: hexToVec3(lookColor("--pearl-edge", "#988e98")) },
           uNoiseFreq: { value: 2.5 },
           uNoiseAmp: { value: 0.6 + intensity * 0.4 },
           uBandHeight: { value: 0.5 },

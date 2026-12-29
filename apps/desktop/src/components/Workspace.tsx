@@ -36,6 +36,7 @@ import type {
   ConversationSessionState,
   VoiceSessionState,
 } from "../runtime/conversation-session.js";
+import { AppearancePane } from "./AppearancePane.js";
 import { Chat } from "./chat/Chat.js";
 import { useRemembered } from "./chat/use-remembered.js";
 import { VoiceBar } from "./chat/VoiceBar.js";
@@ -61,7 +62,7 @@ export interface WorkspaceProps {
   onRestart(chatId: string | undefined): void;
 }
 
-type View = "chat" | "past" | "memory" | "personality";
+type View = "chat" | "past" | "memory" | "personality" | "appearance";
 type VoiceFault = { message: string; retry: () => Promise<void> };
 type ActiveConversation = ConversationHistoryWrite & { revision?: HistoryRevision };
 type HistoryReconciliationCheckpoint = {
@@ -757,6 +758,10 @@ export function Workspace({
           chatsProblem={historyError}
           memory={{ ...reasonFor(memoryAvailable ? busyReason : undefined), waiting: remembered.waiting }}
           newChat={reasonFor(busyReason)}
+          onAppearance={() => {
+            setMenuOpen(false);
+            setView("appearance");
+          }}
           onClose={() => setMenuOpen(false)}
           onDeleteChat={deleteHistory}
           onMemory={() => {
@@ -823,6 +828,8 @@ export function Workspace({
               refreshSignal={remembered.signal}
               session={session}
             />
+          ) : view === "appearance" ? (
+            <AppearancePane storage={storage} />
           ) : view === "personality" && !historyReconciliationPending ? (
             <PersonalityPane
               onPersonaApplied={({ fresh }) => {

@@ -1163,6 +1163,8 @@ mod tests {
         assert!(counts.try_recv().is_err());
     }
 
+    type ParkedReply = mpsc::Sender<Result<GenerationTextDelta, AdapterError>>;
+
     /// Stalls its first request forever — the sender is parked, never resolved — and
     /// answers every later one from the canned deltas.
     struct StallingLanguageModel {
@@ -1170,7 +1172,7 @@ mod tests {
         tokens: Arc<StdMutex<Vec<CancellationToken>>>,
         requests: Arc<StdMutex<Vec<GenerationLanguageRequest>>>,
         /// Clearing it ends the stalled reply.
-        stalled: Arc<StdMutex<Vec<mpsc::Sender<Result<GenerationTextDelta, AdapterError>>>>>,
+        stalled: Arc<StdMutex<Vec<ParkedReply>>>,
     }
 
     impl StallingLanguageModel {

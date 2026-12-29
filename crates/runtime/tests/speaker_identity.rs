@@ -26,6 +26,7 @@ fn policy() -> IdentityPolicy {
         min_sample_ms: 1_500,
         maturity_speech_ms: 5_000,
         refinement_cap: 3,
+        owner_memory_score: None,
     }
 }
 
@@ -73,11 +74,15 @@ impl Fixture {
     }
 
     fn session(&self, id: u64) -> SpeakerIdentitySession {
+        self.session_under(policy(), id)
+    }
+
+    fn session_under(&self, policy: IdentityPolicy, id: u64) -> SpeakerIdentitySession {
         SpeakerIdentitySession::start(
             self.store.clone(),
             self.key.clone(),
             self.model.clone(),
-            policy(),
+            policy,
             SessionId::new(id),
         )
         .unwrap()
@@ -752,6 +757,17 @@ fn nothing_said_renames_merges_or_deletes_anyone() {
 }
 
 #[test]
+fn an_owner_memory_score_outside_the_other_scores_is_refused() {
+    for (score, valid) in [(0.59, false), (0.60, true), (0.80, true), (0.81, false)] {
+        let policy = IdentityPolicy {
+            owner_memory_score: Some(score),
+            ..policy()
+        };
+        assert_eq!(policy.validate().is_ok(), valid, "{score}");
+    }
+}
+
+#[test]
 fn an_invalid_policy_refuses_to_start() {
     let fixture = Fixture::new();
     let mut invalid = policy();
@@ -795,6 +811,48 @@ fn the_owners_own_voice_is_recognised_without_asking() {
     assert_eq!(identity.memory_subject, Some(PersonId::OWNER));
     session.observe(answer("yes")).unwrap();
     assert_eq!(fixture.named("chris"), vec![PersonId::OWNER]);
+}
+
+#[test]
+fn a_turn_that_is_probably_the_owner_opens_their_memories_only_when_the_policy_says_so() {
+    let fixture = Fixture::new();
+    owner_with_voice(&fixture, Some("Chris"));
+    fixture.person("Jack", &JACK, true);
+    let probably = |score| IdentityPolicy {
+        owner_memory_score: Some(score),
+        ..policy()
+    };
+    let heard = |policy, embedding: &[f32], claim| {
+        fixture
+            .session_under(policy, 1)
+            .observe(turn("hello there", claim, Some(embedding), 3_000))
+            .unwrap()
+    };
+
+    let strict = heard(policy(), &WEAK_CHRIS, None);
+    assert_eq!(
+        (strict.label.confirmed, strict.memory_subject),
+        (false, None)
+    );
+
+    // The turn stays unsure in name; only the memories open.
+    let open = heard(probably(0.65), &WEAK_CHRIS, None);
+    assert_eq!(person_of(&open), Some(PersonId::OWNER));
+    assert!(!open.label.confirmed);
+    assert_eq!(open.memory_subject, Some(PersonId::OWNER));
+
+    // Too low a score, someone else's voice, or a claim to be someone else opens nothing.
+    assert_eq!(
+        heard(probably(0.75), &WEAK_CHRIS, None).memory_subject,
+        None
+    );
+    let weak_jack = [0.0, 0.7, 0.0, 0.714];
+    assert_eq!(heard(probably(0.65), &weak_jack, None).memory_subject, None);
+    assert_eq!(heard(probably(0.65), &NEW, None).memory_subject, None);
+    assert_eq!(
+        heard(probably(0.65), &WEAK_CHRIS, Some("Mallory")).memory_subject,
+        None
+    );
 }
 
 #[test]

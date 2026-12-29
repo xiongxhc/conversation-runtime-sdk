@@ -29,15 +29,17 @@ subjective long-term conversation quality.
 ## Control and Privacy Guarantees
 
 The runtime never persists a transcript or generated response automatically.
-Every durable record is created through an explicit store or probe operation.
-Identity and relationship records begin as candidates. Approval binds a
+Every durable record is created through an explicit store or probe operation, or by
+`[memory.extraction]` when a deployment turns it on. Identity and relationship
+records begin as candidates, and so does any fact from a voice that is only probably
+its subject's. Approval binds a
 confirmation identifier, actor, timestamp, expected revision, and SHA-256
 content digest; later content edits require reapproval.
 
 Retrieval defaults to four items and `4096` content bytes and cannot exceed
 eight items or `8192` bytes. The deterministic scan is capped, oversized items
-are skipped whole, pinned records still require relevance, and queries are not
-stored. Traces contain identifiers, reasons, budgets, selected totals, and
+are skipped whole, and queries are not stored. A store request returns matches only;
+the conversation's own provider also fills the room they leave with general facts. Traces contain identifiers, reasons, budgets, selected totals, and
 exclusion counts but no query or memory content.
 
 `LocalOnly` rejects remote memory and remote language execution before voice
@@ -88,6 +90,28 @@ scan found no new matches in the R5 diff. Remaining `abliterated` identifiers
 are pre-existing historical benchmark evidence and are explicitly not SDK model
 recommendations.
 
+## Notes From Conversations, 2026-12-29
+
+A store in daily use had answered 83 retrievals since August and held no memory. Three
+causes were found and fixed: exchanges the person interrupted were never read; an
+exchange that arrived while another was being read was dropped; and with speaker
+identity on, every turn whose voice was unsure was left out. A fourth made recall fail:
+facts told in Chinese were stored in English, so no word matched the next question.
+
+The instruction was chosen on 19 short exchanges in Chinese, English and both, on one
+local model (`qwen4-35b`, Q4_K_M, temperature 0), judged by the number of notes:
+
+| Instruction | As wanted |
+|---|---|
+| "When in doubt, leave it out", list of notes | 12 of 19 |
+| Without that sentence, list of notes | 13 of 19 |
+| The model first says what was told, then lists the notes (used) | 18 of 19 |
+
+The first two answered plain facts ("I live in ...", "remember I'm allergic to ...")
+with an empty list. The one miss of the third wrote two correct notes where one was
+expected. The 19 exchanges were also used to choose the wording, so they are not an
+independent test of it. A call takes 0.6 to 2.6 seconds on that machine.
+
 ## Deletion Boundary
 
 Hard deletion removes the memory row, provenance and approval rows, and stored
@@ -102,8 +126,8 @@ from later retrieval and language input.
 
 ## Excluded Claims
 
-R5 does not provide a desktop editor, automatic transcript capture, embedding or
-semantic-search quality, encrypted SQLite independent of platform disk
+R5 does not provide a desktop editor, embedding or semantic-search quality (a question
+in one language does not match a fact in another unless they share a word), encrypted SQLite independent of platform disk
 encryption, remote memory export consent, team memory, or iPhone/LAN access.
 It does not complete R3 human, ten-minute, first-audible, or acoustic barge-in
 acceptance. Those evidence classes remain separate.

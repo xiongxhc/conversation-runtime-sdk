@@ -220,6 +220,7 @@ async fn config_write_is_atomic_private_and_never_follows_the_destination_symlin
         temporary.path(),
         "http://127.0.0.1:11434",
         "fixture-local-model",
+        false,
         &state,
     )
     .await
@@ -241,12 +242,76 @@ async fn config_write_is_atomic_private_and_never_follows_the_destination_symlin
         temporary.path(),
         "http://127.0.0.1:11434",
         "fixture-local-model",
+        false,
         &state,
     )
     .await
     .expect_err("unsafe config destination must fail");
     assert_eq!(error.to_string(), "configuration_failed");
     assert_eq!(fs::read_to_string(target).unwrap(), "preserve me");
+}
+
+#[tokio::test]
+async fn turning_memory_on_creates_a_private_store_and_off_keeps_what_it_holds() {
+    use conversation_memory::{MemoryStore, SqliteMemoryStore};
+    use conversation_protocol::{
+        MemoryConfidence, MemoryDraft, MemoryKind, MemoryProvenance, MemoryProvenanceKind,
+        MemoryRetention, UnixTimestampMillis,
+    };
+
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let state = RuntimeSetupState::default();
+    let prepare = |memory| {
+        prepare_runtime_config_at(
+            temporary.path(),
+            "http://127.0.0.1:11434",
+            "fixture-local-model",
+            memory,
+            &state,
+        )
+    };
+    let database = temporary.path().join("memory/runtime.sqlite3");
+
+    let prepared = prepare(true).await.expect("config with memory");
+    let contents = fs::read_to_string(&prepared.config_path).unwrap();
+    assert!(contents.contains("[memory]") && contents.contains("[memory.extraction]"));
+    assert_eq!(
+        fs::metadata(&database).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let now = UnixTimestampMillis::new(1_000).unwrap();
+    SqliteMemoryStore::open(&database)
+        .unwrap()
+        .create(
+            MemoryDraft::new(
+                MemoryKind::Semantic,
+                "Drinks green tea",
+                MemoryProvenance::new(
+                    MemoryProvenanceKind::UserProvided,
+                    "turn:1",
+                    now,
+                    "test",
+                    None,
+                )
+                .unwrap(),
+                MemoryConfidence::new(900).unwrap(),
+                now,
+                MemoryRetention::UntilDeleted,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+    let prepared = prepare(false).await.expect("config without memory");
+    assert!(!fs::read_to_string(&prepared.config_path)
+        .unwrap()
+        .contains("[memory]"));
+    prepare(true).await.expect("memory on again");
+    let kept = SqliteMemoryStore::open(&database)
+        .unwrap()
+        .list(now)
+        .unwrap();
+    assert_eq!(kept.len(), 1);
 }
 
 #[tokio::test]
@@ -270,9 +335,10 @@ async fn preparing_config_reaps_a_temporary_managed_provider_before_gateway_owns
         .await
         .expect("managed provider discovery");
     assert_eq!(models, vec!["fixture-local-model"]);
-    let prepared = prepare_runtime_config_at(temporary.path(), &endpoint, &models[0], &state)
-        .await
-        .expect("config after managed discovery");
+    let prepared =
+        prepare_runtime_config_at(temporary.path(), &endpoint, &models[0], false, &state)
+            .await
+            .expect("config after managed discovery");
 
     timeout(Duration::from_secs(60), async {
         while !marker.exists() {
@@ -318,6 +384,7 @@ async fn unmanaged_discovery_reaps_a_stale_managed_provider_before_configuring_a
         temporary.path(),
         &external.endpoint,
         "external-model",
+        false,
         &state,
     )
     .await
@@ -349,10 +416,15 @@ async fn preparation_rejects_a_managed_provider_for_a_different_endpoint() {
         .await
         .expect("managed provider discovery");
 
-    let error =
-        prepare_runtime_config_at(temporary.path(), &requested_endpoint, "other-model", &state)
-            .await
-            .expect_err("mismatched managed provider must not be serialized");
+    let error = prepare_runtime_config_at(
+        temporary.path(),
+        &requested_endpoint,
+        "other-model",
+        false,
+        &state,
+    )
+    .await
+    .expect_err("mismatched managed provider must not be serialized");
     assert_eq!(error.to_string(), "configuration_failed");
     assert!(!temporary.path().join("runtime.toml").exists());
 
@@ -396,6 +468,7 @@ async fn preparation_waits_for_an_in_flight_managed_discovery_before_selecting_o
             &app_data,
             &prepare_endpoint,
             "fixture-local-model",
+            false,
             &prepare_state,
         )
         .await
@@ -442,10 +515,15 @@ async fn configuration_cancels_and_awaits_an_active_managed_benchmark_before_rea
 
     let start = start_benchmark(&state, &endpoint, "benchmark-config");
     wait_for_path(&benchmark_started).await;
-    let prepared =
-        prepare_runtime_config_at(temporary.path(), &endpoint, "fixture-local-model", &state)
-            .await
-            .expect("configuration after benchmark cancellation");
+    let prepared = prepare_runtime_config_at(
+        temporary.path(),
+        &endpoint,
+        "fixture-local-model",
+        false,
+        &state,
+    )
+    .await
+    .expect("configuration after benchmark cancellation");
 
     let error = start
         .await

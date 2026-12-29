@@ -657,6 +657,7 @@ async fn run_streaming_turn(
                     Speaker::SomeoneNew => None,
                 },
                 confirmed: identified.label.confirmed,
+                memory_subject: identified.memory_subject,
             },
             None => RuntimeEvent::IdentityLate { turn_id },
         };

@@ -349,6 +349,7 @@ impl TryFrom<VoiceSessionEvent> for ClientVoiceSessionEvent {
                 turn_id,
                 person,
                 confirmed,
+                memory_subject: _,
             } => Self::VoiceSpeaker {
                 session_id,
                 turn_id,

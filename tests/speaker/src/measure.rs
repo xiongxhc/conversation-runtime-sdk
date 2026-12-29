@@ -179,6 +179,7 @@ fn anchor_policy(anchor_score: f32, min_sample_ms: u32) -> IdentityPolicy {
         min_sample_ms,
         maturity_speech_ms: min_sample_ms,
         refinement_cap: 0,
+        owner_memory_score: None,
     }
 }
 

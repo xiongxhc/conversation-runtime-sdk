@@ -395,6 +395,7 @@ pub struct MemoryDraft {
     created_at: UnixTimestampMillis,
     retention: MemoryRetention,
     subject: PersonId,
+    awaits_approval: bool,
 }
 
 impl MemoryDraft {
@@ -416,6 +417,7 @@ impl MemoryDraft {
             created_at,
             retention,
             subject: PersonId::OWNER,
+            awaits_approval: false,
         })
     }
 
@@ -428,6 +430,13 @@ impl MemoryDraft {
 
     pub const fn subject(&self) -> PersonId {
         self.subject
+    }
+
+    /// Holds the memory back until a person approves it, whatever its kind. For a fact whose
+    /// source is in doubt, such as one from a voice that only probably belongs to its subject.
+    pub const fn awaiting_approval(mut self) -> Self {
+        self.awaits_approval = true;
+        self
     }
 
     pub const fn kind(&self) -> MemoryKind {
@@ -455,7 +464,7 @@ impl MemoryDraft {
     }
 
     pub const fn initial_state(&self) -> MemoryState {
-        if self.kind.requires_approval() {
+        if self.awaits_approval || self.kind.requires_approval() {
             MemoryState::Candidate
         } else {
             MemoryState::Active
@@ -653,6 +662,9 @@ pub enum MemoryRetrievalReason {
     PinnedMatch,
     ExactPhrase,
     SharedTerm,
+    /// Provided without a match in the words: a working memory, or a general fact about the
+    /// person that filled room the matches left. The stored name predates the second use and
+    /// stays, because stores and clients check it against a fixed list.
     RecentWorking,
 }
 
@@ -675,6 +687,7 @@ pub struct MemoryRetrievalRequest {
     maximum_items: usize,
     maximum_bytes: usize,
     subject: Option<PersonId>,
+    background: bool,
 }
 
 impl MemoryRetrievalRequest {
@@ -708,6 +721,7 @@ impl MemoryRetrievalRequest {
             maximum_items,
             maximum_bytes,
             subject: None,
+            background: false,
         })
     }
 
@@ -716,6 +730,17 @@ impl MemoryRetrievalRequest {
     pub const fn with_subject(mut self, subject: PersonId) -> Self {
         self.subject = Some(subject);
         self
+    }
+
+    /// Fills the room the matches leave with general facts, so a question that shares no word
+    /// with a memory ("what do you know about me?") still finds the person.
+    pub const fn with_background(mut self) -> Self {
+        self.background = true;
+        self
+    }
+
+    pub const fn background(&self) -> bool {
+        self.background
     }
 
     pub const fn subject(&self) -> Option<PersonId> {
@@ -749,6 +774,7 @@ pub struct MemoryContextItem {
     kind: MemoryKind,
     content: String,
     reason: MemoryRetrievalReason,
+    times: Option<(UnixTimestampMillis, UnixTimestampMillis)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -816,7 +842,33 @@ impl MemoryContextItem {
             kind,
             content: validate_content(content.into())?,
             reason,
+            times: None,
         })
+    }
+
+    /// When the fact was noted and when it is read back, so the model can tell an old fact from
+    /// a new one and knows what day it is.
+    pub const fn with_times(
+        mut self,
+        noted_at: UnixTimestampMillis,
+        read_at: UnixTimestampMillis,
+    ) -> Self {
+        self.times = Some((noted_at, read_at));
+        self
+    }
+
+    pub const fn noted_at(&self) -> Option<UnixTimestampMillis> {
+        match self.times {
+            Some((noted_at, _)) => Some(noted_at),
+            None => None,
+        }
+    }
+
+    pub const fn read_at(&self) -> Option<UnixTimestampMillis> {
+        match self.times {
+            Some((_, read_at)) => Some(read_at),
+            None => None,
+        }
     }
 
     pub const fn memory_id(&self) -> MemoryId {

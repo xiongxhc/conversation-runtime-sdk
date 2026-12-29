@@ -121,7 +121,8 @@ impl MemoryContextProvider for SqliteMemoryContextProvider {
                 let request = match subject {
                     Some(subject) => request.with_subject(subject),
                     None => request,
-                };
+                }
+                .with_background();
                 store.retrieve(request, &TokenCancellation(cancellation))
             });
             operation.await.map_err(|_| storage_error())?

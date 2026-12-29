@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+chrono.workspace = true
 conversation-memory.workspace = true
 conversation-model-adapters.workspace = true
 conversation-protocol.workspace = true

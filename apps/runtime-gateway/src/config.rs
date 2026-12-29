@@ -27,6 +27,7 @@ use conversation_protocol::{
     ExecutionLocation, FollowUpPolicy, PersonaLevel, PersonaProfile,
     PrivacyMode as ProtocolPrivacyMode, ResponseControls, RuntimeProfile, RuntimeStatus,
     SilencePolicy, SpeechPace, VoiceResponseMode, MAX_CLIENT_PROVIDER_LABEL_BYTES,
+    MAX_MEMORY_RETRIEVAL_ITEMS,
 };
 use conversation_runtime::{
     ConversationContext, ConversationQualityController, IdentityPolicy, RecordingLimits,
@@ -418,6 +419,7 @@ impl LanguageDeployment {
 pub struct GatewayDeploymentConfig {
     language: LanguageDeployment,
     provider_hosts: Vec<ProviderHost>,
+    memory_database: Option<PathBuf>,
 }
 
 impl GatewayDeploymentConfig {
@@ -425,7 +427,15 @@ impl GatewayDeploymentConfig {
         Self {
             language,
             provider_hosts: Vec::new(),
+            memory_database: None,
         }
+    }
+
+    /// Turns long-term memory on, with notes taken from what people say, in the store at
+    /// `database`. The store must already exist: the gateway never creates one.
+    pub fn memory(mut self, database: impl Into<PathBuf>) -> Self {
+        self.memory_database = Some(database.into());
+        self
     }
 
     pub fn provider_host(mut self, provider_host: ProviderHost) -> Self {
@@ -456,7 +466,15 @@ impl GatewayDeploymentConfig {
                 max_assistant_content_bytes: 65_536,
             },
             persona: default_persona_config(),
-            memory: None,
+            memory: self.memory_database.map(|database| MemoryConfig {
+                database,
+                maximum_items: MAX_MEMORY_RETRIEVAL_ITEMS,
+                maximum_bytes: 4_096,
+                extraction: Some(MemoryExtractionConfig {
+                    max_memories_per_turn: default_max_memories_per_turn(),
+                    episodic_retention_days: default_episodic_retention_days(),
+                }),
+            }),
             voice: None,
             recording: None,
             media: None,
@@ -2744,6 +2762,10 @@ struct SpeakerIdentityConfig {
     min_sample_ms: u32,
     maturity_speech_ms: u32,
     refinement_cap: usize,
+    /// The score from which a turn that is probably, not surely, the owner's uses the owner's
+    /// memories; what it adds waits for approval. Left out, only sure turns use memories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_memory_score: Option<f32>,
     /// The share of a clip's windows `people enrol` must keep; the gateway does not use it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file_min_kept_share: Option<f32>,
@@ -2855,6 +2877,7 @@ impl SpeakerIdentityConfig {
             min_sample_ms: self.min_sample_ms,
             maturity_speech_ms: self.maturity_speech_ms,
             refinement_cap: self.refinement_cap,
+            owner_memory_score: self.owner_memory_score,
         };
         policy
             .validate()

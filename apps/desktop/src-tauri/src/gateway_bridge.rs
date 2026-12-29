@@ -13,7 +13,8 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Longer than a gateway takes to stop voice and note what was just said.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Debug)]
 pub struct GatewayBridgeError(&'static str);

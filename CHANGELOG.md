@@ -19,6 +19,28 @@ only fixes defects.
 
 ## Unreleased
 
+### Added
+
+- Long-term memory in the desktop app's guided setup: a switch that creates a local store and turns
+  notes on.
+- `[speaker_identity]` accepts `owner_memory_score`: a turn that is probably, not surely, the owner's
+  uses the owner's memories, and what it adds waits for approval.
+- Retrieval fills the room its matches leave with general facts about the person, so "what do you know
+  about me?" has an answer.
+
+### Changed
+
+- Notes for long-term memory are written in the language the person used, with real dates, and leave out
+  what is already known. The model reads them back with the day each was noted.
+- Retrieval ranks a rare shared word above a common one.
+- A session that ends normally waits up to 2.5 seconds for what was just said to be noted.
+
+### Fixed
+
+- What a person said is remembered when they interrupt the answer, and when they speak again before the
+  previous exchange was read.
+- A memory of any kind that waits for approval can be approved.
+
 ## 0.3.0 — 2026-12-28
 
 ### Added

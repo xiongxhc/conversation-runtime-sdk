@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use conversation_memory::SqliteMemoryStore;
 use conversation_model_adapters::{LanguageModelRequest, OllamaConfig, OllamaLanguageModel};
 use conversation_protocol::TurnId;
 use conversation_runtime_gateway::{
@@ -28,6 +29,7 @@ const MAX_DISCOVERY_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_DISCOVERED_MODELS: usize = 32;
 const MAX_MODEL_ID_BYTES: usize = 256;
 const PRIVATE_CONFIG_NAME: &str = "runtime.toml";
+const MEMORY_DATABASE: &str = "memory/runtime.sqlite3";
 const BENCHMARK_PROMPT: &str = "Reply with the single word ready.";
 
 static TEMPORARY_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -186,13 +188,14 @@ pub async fn prepare_runtime_config(
     app: AppHandle,
     endpoint: String,
     model: String,
+    memory: bool,
     state: State<'_, RuntimeSetupState>,
 ) -> Result<PreparedRuntimeConfig, String> {
     let app_data = app
         .path()
         .app_data_dir()
         .map_err(|_| RuntimeSetupError("configuration_failed").to_string())?;
-    prepare_runtime_config_at(&app_data, &endpoint, &model, &state)
+    prepare_runtime_config_at(&app_data, &endpoint, &model, memory, &state)
         .await
         .map_err(|error| error.to_string())
 }
@@ -343,10 +346,14 @@ pub async fn check_local_model_latency_at(
     })
 }
 
+/// Writes the private configuration for the chosen model. With `memory`, the store is created
+/// beside it on first use; without, an existing store is left as it is for the day memory is
+/// turned on again.
 pub async fn prepare_runtime_config_at(
     app_data: &Path,
     endpoint: &str,
     model: &str,
+    memory: bool,
     state: &RuntimeSetupState,
 ) -> Result<PreparedRuntimeConfig, RuntimeSetupError> {
     let endpoint = normalize_endpoint(validated_endpoint(endpoint)?);
@@ -380,15 +387,22 @@ pub async fn prepare_runtime_config_at(
         )
         .map_err(|_| RuntimeSetupError("invalid_endpoint"))?
     };
-    let contents = GatewayDeploymentConfig::builder(LanguageDeployment::ollama_compatible(
+    let mut config = GatewayDeploymentConfig::builder(LanguageDeployment::ollama_compatible(
         "local-ollama-compatible",
         endpoint.as_str(),
         model,
         PROVIDER_HOST_ID,
     ))
-    .provider_host(host)
-    .to_toml()
-    .map_err(|_| RuntimeSetupError("configuration_failed"))?;
+    .provider_host(host);
+    if memory {
+        let database = app_data.join(MEMORY_DATABASE);
+        SqliteMemoryStore::initialize(&database)
+            .map_err(|_| RuntimeSetupError("configuration_failed"))?;
+        config = config.memory(database);
+    }
+    let contents = config
+        .to_toml()
+        .map_err(|_| RuntimeSetupError("configuration_failed"))?;
     let config_path = app_data.join(PRIVATE_CONFIG_NAME);
     write_private_config(&config_path, &contents)?;
     drop(lifecycle);

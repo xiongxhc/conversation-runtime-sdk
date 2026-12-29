@@ -15,7 +15,7 @@ pub use provider::{
     MemoryClock, MemoryContextProvider, MemoryProviderFuture, SqliteMemoryContextProvider,
     SystemMemoryClock,
 };
-pub use retrieval::{MemoryRetrieval, NeverCancelled, RetrievalCancellation};
+pub use retrieval::{closest_records, MemoryRetrieval, NeverCancelled, RetrievalCancellation};
 pub use signatures::{
     EnrolmentRunId, SignatureId, SignatureKey, SignatureModel, SignatureRole, SignatureSource,
     VoiceSignature, VoiceSignatureDraft, MAX_SIGNATURES_PER_PERSON,

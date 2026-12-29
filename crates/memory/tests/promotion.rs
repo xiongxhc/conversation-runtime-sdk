@@ -1,7 +1,8 @@
-use conversation_memory::{MemoryStore, MemoryStoreErrorKind, SqliteMemoryStore};
+use conversation_memory::{MemoryStore, MemoryStoreErrorKind, NeverCancelled, SqliteMemoryStore};
 use conversation_protocol::{
     MemoryApproval, MemoryConfidence, MemoryDraft, MemoryKind, MemoryPatch, MemoryProvenance,
-    MemoryProvenanceKind, MemoryRetention, MemoryState, SessionId, UnixTimestampMillis,
+    MemoryProvenanceKind, MemoryRetention, MemoryRetrievalRequest, MemoryState, SessionId, TurnId,
+    UnixTimestampMillis,
 };
 use tempfile::tempdir;
 
@@ -260,4 +261,60 @@ fn expiry_is_exact_inspectable_and_session_scoped() {
         store.expire_session(session_id, timestamp(3_001)).unwrap(),
         0
     );
+}
+
+#[test]
+fn a_fact_held_back_for_doubt_is_used_only_after_approval() {
+    let temporary = tempdir().unwrap();
+    let store = SqliteMemoryStore::initialize(temporary.path().join("runtime.sqlite3")).unwrap();
+    let held = store
+        .create(
+            MemoryDraft::new(
+                MemoryKind::Semantic,
+                "Drinks green tea",
+                MemoryProvenance::new(
+                    MemoryProvenanceKind::UserProvided,
+                    "turn:1",
+                    timestamp(1_000),
+                    "memory-extraction",
+                    None,
+                )
+                .unwrap(),
+                MemoryConfidence::new(900).unwrap(),
+                timestamp(1_000),
+                MemoryRetention::UntilDeleted,
+            )
+            .unwrap()
+            .awaiting_approval(),
+        )
+        .unwrap();
+    let found = |now| {
+        store
+            .retrieve(
+                MemoryRetrievalRequest::new(TurnId::new(1), "green tea", timestamp(now), 4, 4_096)
+                    .unwrap(),
+                &NeverCancelled,
+            )
+            .unwrap()
+            .items()
+            .len()
+    };
+
+    assert_eq!(held.state(), MemoryState::Candidate);
+    assert_eq!(found(1_500), 0);
+
+    let approved = store
+        .approve(
+            held.id(),
+            MemoryApproval::new(
+                "approval:1",
+                "local-user",
+                timestamp(2_000),
+                held.revision(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(approved.state(), MemoryState::Active);
+    assert_eq!(found(2_500), 1);
 }

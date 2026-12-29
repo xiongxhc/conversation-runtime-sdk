@@ -530,6 +530,7 @@ dependencies = [
 name = "conversation-desktop"
 version = "0.3.0"
 dependencies = [
+ "conversation-memory",
  "conversation-model-adapters",
  "conversation-protocol",
  "conversation-runtime-gateway",
@@ -581,6 +582,7 @@ dependencies = [
 name = "conversation-model-adapters"
 version = "0.3.0"
 dependencies = [
+ "chrono",
  "command-fds",
  "conversation-protocol",
  "futures-util",
@@ -635,6 +637,7 @@ dependencies = [
 name = "conversation-runtime-gateway"
 version = "0.3.0"
 dependencies = [
+ "chrono",
  "conversation-memory",
  "conversation-model-adapters",
  "conversation-protocol",

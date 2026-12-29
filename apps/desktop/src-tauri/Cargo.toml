@@ -10,6 +10,7 @@ build = "build.rs"
 tauri-build = { version = "2.6", features = [] }
 
 [dependencies]
+conversation-memory.workspace = true
 conversation-model-adapters.workspace = true
 conversation-protocol.workspace = true
 conversation-runtime-gateway = { path = "../../runtime-gateway" }

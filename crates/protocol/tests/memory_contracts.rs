@@ -429,3 +429,22 @@ fn retrieval_requests_cover_every_subject_unless_scoped() {
     let jack = PersonId::new(7).unwrap();
     assert_eq!(request.with_subject(jack).subject(), Some(jack));
 }
+
+#[test]
+fn a_draft_can_wait_for_approval_whatever_its_kind() {
+    let draft = MemoryDraft::new(
+        MemoryKind::Semantic,
+        "Drinks green tea",
+        provenance(MemoryProvenanceKind::UserProvided, "turn:1"),
+        MemoryConfidence::new(900).unwrap(),
+        timestamp(1_000),
+        MemoryRetention::UntilDeleted,
+    )
+    .unwrap();
+
+    assert_eq!(draft.initial_state(), MemoryState::Active);
+    assert_eq!(
+        draft.awaiting_approval().initial_state(),
+        MemoryState::Candidate
+    );
+}

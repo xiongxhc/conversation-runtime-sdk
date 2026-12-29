@@ -211,6 +211,11 @@ pub fn run() {
         .expect("failed to build Conversation Runtime desktop app")
         .run(|app, event| {
             if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+                // The gateway may take a moment to note what was just said; the person has
+                // already left.
+                for window in app.webview_windows().values() {
+                    let _ = window.hide();
+                }
                 let bridge = app.state::<GatewayBridge>();
                 let setup = app.state::<RuntimeSetupState>();
                 tauri::async_runtime::block_on(async {

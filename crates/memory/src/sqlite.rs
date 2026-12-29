@@ -419,7 +419,6 @@ impl MemoryStore for SqliteMemoryStore {
         let current = self.inspect(memory_id, approval.confirmed_at())?;
         if current.revision() != approval.expected_revision()
             || current.state() != MemoryState::Candidate
-            || !current.kind().requires_approval()
             || approval.confirmed_at() < current.updated_at()
         {
             return Err(conflict_error());
@@ -434,7 +433,7 @@ impl MemoryStore for SqliteMemoryStore {
                 concat!(
                     "UPDATE memories SET state = 'active', updated_at_ms = ?1, ",
                     "revision = revision + 1 WHERE id = ?2 AND revision = ?3 ",
-                    "AND state = 'candidate' AND kind IN ('identity', 'relationship')"
+                    "AND state = 'candidate'"
                 ),
                 params![
                     approval.confirmed_at().get(),
@@ -585,14 +584,7 @@ impl MemoryStore for SqliteMemoryStore {
                 "memory retrieval scan exceeds 1024 records",
             ));
         }
-        let selection = select_records(
-            records,
-            request.query(),
-            request.now(),
-            request.maximum_items(),
-            request.maximum_bytes(),
-            cancellation,
-        )?;
+        let selection = select_records(records, &request, cancellation)?;
         let (inactive, expired) = inactive_counts(&transaction, subject, request.now())?;
         let exclusions = MemoryTraceExclusions::new(
             selection.exclusions.by_state() + inactive - expired,
@@ -668,7 +660,11 @@ impl MemoryStore for SqliteMemoryStore {
                     selected.record.content(),
                     selected.reason,
                 )
-                .map_err(|_| invalid_database_error())?,
+                .map_err(|_| invalid_database_error())?
+                .with_times(
+                    selected.record.provenance().source_timestamp(),
+                    request.now(),
+                ),
             );
             trace_items.push(
                 MemoryTraceItem::new(

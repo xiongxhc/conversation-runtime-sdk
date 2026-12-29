@@ -2231,6 +2231,7 @@ impl VoiceLoop {
                 turn_id,
                 person,
                 confirmed,
+                memory_subject,
             } => {
                 return self
                     .publish_reliable(VoiceSessionEvent::SpeakerIdentified {
@@ -2238,6 +2239,7 @@ impl VoiceLoop {
                         turn_id,
                         person,
                         confirmed,
+                        memory_subject,
                     })
                     .await;
             }

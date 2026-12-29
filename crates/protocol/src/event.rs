@@ -56,6 +56,8 @@ pub enum RuntimeEvent {
         turn_id: TurnId,
         person: Option<PersonId>,
         confirmed: bool,
+        /// Whose memories the turn uses. Stays inside the runtime host.
+        memory_subject: Option<PersonId>,
     },
     /// Identification missed its wait or failed; the turn proceeds as unsure.
     IdentityLate {

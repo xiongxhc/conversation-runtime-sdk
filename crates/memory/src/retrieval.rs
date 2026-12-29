@@ -1,6 +1,6 @@
 use conversation_protocol::{
-    MemoryContextItem, MemoryRecord, MemoryRetrievalReason, MemoryRetrievalTrace,
-    MemoryTraceExclusions,
+    MemoryContextItem, MemoryKind, MemoryRecord, MemoryRetrievalReason, MemoryRetrievalRequest,
+    MemoryRetrievalTrace, MemoryTraceExclusions,
 };
 
 use crate::{MemoryStoreError, MemoryStoreResult};
@@ -49,21 +49,25 @@ pub(crate) struct RankedSelection {
     pub(crate) exclusions: MemoryTraceExclusions,
 }
 
+/// Ranks the records against the query and keeps what fits.
+///
+/// A shared word counts for more the fewer records hold it, so "the user" in every record
+/// decides nothing and a name in one record decides everything. No word list is needed, which
+/// matters because one store mixes languages.
+///
+/// With `background`, records that share no word fill room the matches leave: all of it when
+/// nothing matched, at most half of the item limit otherwise, so an unrelated fact never
+/// crowds out a related one.
 pub(crate) fn select_records(
     records: Vec<MemoryRecord>,
-    query: &str,
-    now: conversation_protocol::UnixTimestampMillis,
-    maximum_items: usize,
-    maximum_bytes: usize,
+    request: &MemoryRetrievalRequest,
     cancellation: &dyn RetrievalCancellation,
 ) -> MemoryStoreResult<RankedSelection> {
     check_cancellation(cancellation)?;
-    let normalized_query = normalize(query);
-    let query_units = search_units(&normalized_query);
-    let mut ranked = Vec::new();
+    let now = request.now();
+    let mut candidates = Vec::new();
     let mut excluded_by_state = 0;
     let mut excluded_by_expiry = 0;
-    let mut excluded_by_relevance = 0;
 
     for record in records {
         check_cancellation(cancellation)?;
@@ -89,36 +93,39 @@ pub(crate) fn select_records(
             excluded_by_state += 1;
             continue;
         }
-        let normalized_content = normalize(record.content());
-        let exact = normalized_content.contains(&normalized_query)
-            || normalized_query.contains(&normalized_content);
-        let shared = if exact {
-            false
-        } else {
-            let content_units = search_units(&normalized_content);
-            query_units.iter().any(|unit| content_units.contains(unit))
-        };
-        let reason = if record.pinned() && (exact || shared) {
-            Some(MemoryRetrievalReason::PinnedMatch)
-        } else if exact {
-            Some(MemoryRetrievalReason::ExactPhrase)
-        } else if shared {
-            Some(MemoryRetrievalReason::SharedTerm)
-        } else if record.kind() == conversation_protocol::MemoryKind::Working {
-            Some(MemoryRetrievalReason::RecentWorking)
-        } else {
-            None
-        };
-        let Some(reason) = reason else {
-            excluded_by_relevance += 1;
-            continue;
-        };
-        ranked.push(RankedMemory { record, reason });
+        candidates.push(record);
     }
 
-    ranked.sort_by(|left, right| {
+    let overlaps = overlaps(
+        &candidates
+            .iter()
+            .map(MemoryRecord::content)
+            .collect::<Vec<_>>(),
+        request.query(),
+    );
+    let mut ranked = Vec::new();
+    let mut background = Vec::new();
+    for (record, overlap) in candidates.into_iter().zip(overlaps) {
+        let weight = overlap.weight;
+        let reason = if record.pinned() && overlap.matched() {
+            MemoryRetrievalReason::PinnedMatch
+        } else if overlap.exact {
+            MemoryRetrievalReason::ExactPhrase
+        } else if overlap.matched() {
+            MemoryRetrievalReason::SharedTerm
+        } else if record.kind() == MemoryKind::Working {
+            MemoryRetrievalReason::RecentWorking
+        } else {
+            background.push(record);
+            continue;
+        };
+        ranked.push((RankedMemory { record, reason }, weight));
+    }
+
+    ranked.sort_by(|(left, left_weight), (right, right_weight)| {
         reason_priority(right.reason)
             .cmp(&reason_priority(left.reason))
+            .then_with(|| right_weight.total_cmp(left_weight))
             .then_with(|| {
                 right
                     .record
@@ -141,26 +148,45 @@ pub(crate) fn select_records(
             .then_with(|| left.record.id().cmp(&right.record.id()))
     });
 
+    let mut room = Room {
+        items: request.maximum_items(),
+        bytes: request.maximum_bytes(),
+    };
     let mut selected = Vec::new();
-    let mut used_bytes = 0_usize;
     let mut excluded_by_item_limit = 0;
     let mut excluded_by_byte_limit = 0;
-    for item in ranked {
+    for (item, _) in ranked {
         check_cancellation(cancellation)?;
-        if selected.len() == maximum_items {
-            excluded_by_item_limit += 1;
-            continue;
+        match room.take(&item.record) {
+            Fit::Taken => selected.push(item),
+            Fit::NoItems => excluded_by_item_limit += 1,
+            Fit::NoBytes => excluded_by_byte_limit += 1,
         }
-        let Some(next_bytes) = used_bytes.checked_add(item.record.content().len()) else {
-            excluded_by_byte_limit += 1;
-            continue;
-        };
-        if next_bytes > maximum_bytes {
-            excluded_by_byte_limit += 1;
-            continue;
+    }
+
+    let mut excluded_by_relevance = background.len();
+    if request.background() {
+        if !selected.is_empty() {
+            room.items = room.items.min(request.maximum_items() / 2);
         }
-        used_bytes = next_bytes;
-        selected.push(item);
+        // What someone pinned and who the person is come first, then what was noted last.
+        background.sort_by_key(|record| {
+            (
+                !record.pinned(),
+                record.kind() != MemoryKind::Identity,
+                std::cmp::Reverse((record.updated_at(), record.id())),
+            )
+        });
+        for record in background {
+            check_cancellation(cancellation)?;
+            if matches!(room.take(&record), Fit::Taken) {
+                excluded_by_relevance -= 1;
+                selected.push(RankedMemory {
+                    record,
+                    reason: MemoryRetrievalReason::RecentWorking,
+                });
+            }
+        }
     }
 
     Ok(RankedSelection {
@@ -173,6 +199,99 @@ pub(crate) fn select_records(
             excluded_by_byte_limit,
         ),
     })
+}
+
+/// How much one content shares with a query.
+struct Overlap {
+    exact: bool,
+    weight: f64,
+}
+
+impl Overlap {
+    fn matched(&self) -> bool {
+        self.exact || self.weight > 0.0
+    }
+}
+
+fn overlaps(contents: &[&str], query: &str) -> Vec<Overlap> {
+    let query = normalize(query);
+    let query_units = search_units(&query);
+    let mut holders = vec![0_usize; query_units.len()];
+    let shared = contents
+        .iter()
+        .map(|content| {
+            let content = normalize(content);
+            let units = search_units(&content);
+            let shared = (0..query_units.len())
+                .filter(|index| units.binary_search(&query_units[*index]).is_ok())
+                .collect::<Vec<_>>();
+            for index in &shared {
+                holders[*index] += 1;
+            }
+            (content.contains(&query) || query.contains(&content), shared)
+        })
+        .collect::<Vec<_>>();
+    let total = contents.len() as f64;
+    shared
+        .into_iter()
+        .map(|(exact, shared)| Overlap {
+            exact,
+            weight: shared
+                .into_iter()
+                .map(|index| (1.0 + total / holders[index] as f64).ln())
+                .sum(),
+        })
+        .collect()
+}
+
+/// The records closest to `text` in words, then the newest, at most `limit` of them. For a
+/// caller that compares new text with what is already known; it leaves no trace.
+pub fn closest_records(records: Vec<MemoryRecord>, text: &str, limit: usize) -> Vec<MemoryRecord> {
+    let overlaps = overlaps(
+        &records
+            .iter()
+            .map(MemoryRecord::content)
+            .collect::<Vec<_>>(),
+        text,
+    );
+    let mut ranked = records.into_iter().zip(overlaps).collect::<Vec<_>>();
+    ranked.sort_by(|(left, left_overlap), (right, right_overlap)| {
+        right_overlap
+            .weight
+            .total_cmp(&left_overlap.weight)
+            .then_with(|| (right.updated_at(), right.id()).cmp(&(left.updated_at(), left.id())))
+    });
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(record, _)| record)
+        .collect()
+}
+
+struct Room {
+    items: usize,
+    bytes: usize,
+}
+
+enum Fit {
+    Taken,
+    NoItems,
+    NoBytes,
+}
+
+impl Room {
+    /// Takes the whole record or leaves it out; content is never cut.
+    fn take(&mut self, record: &MemoryRecord) -> Fit {
+        if self.items == 0 {
+            return Fit::NoItems;
+        }
+        let Some(bytes) = self.bytes.checked_sub(record.content().len()) else {
+            return Fit::NoBytes;
+        };
+        self.items -= 1;
+        self.bytes = bytes;
+        Fit::Taken
+    }
 }
 
 pub(crate) fn check_cancellation(

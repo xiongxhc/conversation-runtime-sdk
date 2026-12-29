@@ -37,7 +37,9 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use crate::memory_extraction::{MemoryExtractedCounts, MemoryExtractionSettings, MemoryExtractor};
+use crate::memory_extraction::{
+    MemoryExtractedCounts, MemoryExtractionSettings, MemoryExtractor, ObservedExchange,
+};
 use crate::speaker_audio::{GatewayTurnAudio, MediaTurnAudio, MediaTurnAudioRegistration};
 use crate::voice_adapters::GatewayVoiceAdapters;
 use crate::{FrameError, FrameReader, FrameWriter, MediaLease, MediaServer};
@@ -54,6 +56,9 @@ const COMMAND_REPLY_ROOM: usize = 2;
 /// stop, interrupt, finalize and input EOF are still handled while stdout is stalled.
 const COMMAND_OVERFLOW_ROOM: usize = 16;
 const COMMAND_REPLY_WAIT: Duration = Duration::from_secs(1);
+/// How long a session that ends normally waits for what was just said to be noted. Shorter than
+/// the time the desktop app and the Node transport give a gateway before they stop it.
+const MEMORY_EXTRACTION_GRACE: Duration = Duration::from_millis(2_500);
 const INVALID_COMMAND_REQUEST_ID: &str = "invalid-command";
 #[cfg(not(test))]
 fn next_gateway_session_id() -> SessionId {
@@ -786,10 +791,16 @@ impl GatewaySession {
             )
             .await;
         }
-        // Cancelled before the lanes close so an in-flight extraction stops instead of
-        // running on detached past the session that started it.
+        // Ended before the lanes close so an extraction never runs on detached past the session
+        // that started it. After an ordinary goodbye what was just said is still noted; when a
+        // provider or the client is gone there is nothing to wait for.
         if let Some(extractor) = self.memory_extraction.as_ref() {
-            extractor.cancel();
+            let grace = if matches!(exit, SessionExit::Normal) {
+                MEMORY_EXTRACTION_GRACE
+            } else {
+                Duration::ZERO
+            };
+            extractor.finish(grace).await;
         }
         // Reaped before the event lane is dropped: the forwarder holds its own sender
         // clone, and `writer_loop` only closes the lane once every clone is gone.
@@ -2543,6 +2554,7 @@ async fn forward_events(
     mut shutdown: oneshot::Receiver<()>,
 ) -> Result<(), GatewaySessionError> {
     let mut forwarding = true;
+    let mut reply = String::new();
     while let Some(event) = if forwarding {
         tokio::select! {
             biased;
@@ -2558,12 +2570,31 @@ async fn forward_events(
         if !forwarding {
             continue;
         }
-        // The text lane's completed exchange: the runtime only emits `TextCompleted`
-        // once the turn reached its completed terminal and the context recorded it.
-        if let (Some(extractor), RuntimeEvent::TextCompleted { turn_id, text }) =
-            (extractor.as_ref(), &event)
-        {
-            extractor.observe_exchange(*turn_id, PersonId::OWNER, &transcript, text);
+        if let Some(extractor) = extractor.as_ref() {
+            // What a person typed counts whether or not they stopped the answer: the runtime
+            // emits `TextCompleted` for a turn that ran to its end and `TurnCancelled` for one
+            // that did not, never both.
+            let ended = match &event {
+                RuntimeEvent::TextDelta { delta, .. } => {
+                    reply.push_str(delta);
+                    None
+                }
+                RuntimeEvent::TextCompleted { turn_id, text } => {
+                    reply.clone_from(text);
+                    Some(*turn_id)
+                }
+                RuntimeEvent::TurnCancelled { turn_id } => Some(*turn_id),
+                _ => None,
+            };
+            if let Some(turn_id) = ended {
+                extractor.observe_exchange(ObservedExchange {
+                    turn_id,
+                    subject: PersonId::OWNER,
+                    certain: true,
+                    said: transcript.clone(),
+                    reply: std::mem::take(&mut reply),
+                });
+            }
         }
         let event = match event {
             RuntimeEvent::TurnStarted { turn_id } => ClientRuntimeEvent::TurnStarted {
@@ -2663,10 +2694,8 @@ async fn pump_voice_events(
         // Extraction sees every event before the connection's projection: a v1-v3 client never
         // receives the speaker label, but extraction still needs it.
         if let Some(extractor) = extractor.as_ref() {
-            if let Some((turn_id, subject, spoken, reply)) =
-                exchange_observation(&mut exchange, &event)
-            {
-                extractor.observe_exchange(turn_id, subject, &spoken, &reply);
+            if let Some(observed) = exchange_observation(&mut exchange, &event) {
+                extractor.observe_exchange(observed);
             }
         }
         let Some(event) = project_for_connection(event, version_four) else {
@@ -2825,15 +2854,15 @@ fn provider_degraded_message(session_id: SessionId) -> GatewayMessage {
     }
 }
 
-// The voice lane splits one exchange across two events: the recognized utterance
-// arrives as `TranscriptFinal`, the completed reply as `TextCompleted`. This buffers
-// the utterance until its own reply completes.
-/// Feeds one voice event to the exchange pairing; returns the exchange to extract, with its
-/// subject, when a reply completes one.
+// The voice lane splits one exchange across several events: the recognized utterance arrives as
+// `TranscriptFinal`, the reply as deltas, and the end as `TextCompleted` or, when the person cut
+// in before the model was done, `TurnCancelled`. This buffers the utterance until its turn ends.
+/// Feeds one voice event to the exchange pairing; returns the exchange to extract when its turn
+/// ends.
 fn exchange_observation(
     exchange: &mut VoiceExchange,
     event: &VoiceSessionEvent,
-) -> Option<(TurnId, PersonId, String, String)> {
+) -> Option<ObservedExchange> {
     match event {
         VoiceSessionEvent::Turn {
             event: RuntimeEvent::TranscriptFinal { turn_id, text },
@@ -2849,29 +2878,48 @@ fn exchange_observation(
         }
         VoiceSessionEvent::SpeakerIdentified {
             turn_id,
-            person,
             confirmed,
+            memory_subject,
             ..
         } => {
-            exchange.identified(*turn_id, *person, *confirmed);
+            exchange.identified(*turn_id, *memory_subject, *confirmed);
+            None
+        }
+        VoiceSessionEvent::Turn {
+            event: RuntimeEvent::TextDelta { turn_id, delta },
+            ..
+        } => {
+            exchange.answered(*turn_id, delta);
             None
         }
         VoiceSessionEvent::Turn {
             event: RuntimeEvent::TextCompleted { turn_id, text },
             ..
-        } => exchange
-            .completed(*turn_id)
-            .map(|(spoken, subject)| (*turn_id, subject, spoken, text.clone())),
+        } => exchange.ended(*turn_id).map(|observed| ObservedExchange {
+            reply: text.clone(),
+            ..observed
+        }),
+        VoiceSessionEvent::Turn {
+            event: RuntimeEvent::TurnCancelled { turn_id },
+            ..
+        } => exchange.ended(*turn_id),
         _ => None,
     }
 }
 
 #[derive(Default)]
 struct VoiceExchange {
-    spoken: Option<(TurnId, String)>,
-    /// Speaker identity is on: only a turn whose own label confirmed a person is extracted.
+    spoken: Option<Spoken>,
+    /// Speaker identity is on: only a turn whose own label names whose memories it uses is
+    /// extracted.
     identity: bool,
     speaker: Option<(TurnId, Option<PersonId>, bool)>,
+}
+
+struct Spoken {
+    turn_id: TurnId,
+    text: String,
+    reply: String,
 }
 
 impl VoiceExchange {
@@ -2882,35 +2930,54 @@ impl VoiceExchange {
         }
     }
 
-    fn identified(&mut self, turn_id: TurnId, person: Option<PersonId>, confirmed: bool) {
-        self.speaker = Some((turn_id, person, confirmed));
+    fn identified(&mut self, turn_id: TurnId, subject: Option<PersonId>, confirmed: bool) {
+        self.speaker = Some((turn_id, subject, confirmed));
     }
 
     fn recognized(&mut self, turn_id: TurnId, text: &str) {
-        self.spoken = Some((turn_id, text.to_owned()));
+        self.spoken = Some(Spoken {
+            turn_id,
+            text: text.to_owned(),
+            reply: String::new(),
+        });
     }
 
-    // The utterance this reply answers, or `None` when the buffered one belongs to a
-    // different turn. A mismatch means the user spoke again before this reply finished,
-    // so the buffered utterance belongs to a turn that has *not* completed yet: it is
-    // kept for that turn rather than discarded along with this reply, which would
-    // otherwise cost two exchanges instead of one.
-    // With identity on, the subject is the person this same turn's label confirmed; an
-    // unsure, late or someone-new turn, or a label from another turn, extracts nothing.
-    fn completed(&mut self, turn_id: TurnId) -> Option<(String, PersonId)> {
-        let text = self
+    fn answered(&mut self, turn_id: TurnId, delta: &str) {
+        if let Some(spoken) = self
             .spoken
-            .take_if(|(spoken_turn, _)| *spoken_turn == turn_id)
-            .map(|(_, text)| text)?;
-        if !self.identity {
-            return Some((text, PersonId::OWNER));
+            .as_mut()
+            .filter(|spoken| spoken.turn_id == turn_id)
+        {
+            spoken.reply.push_str(delta);
         }
-        match self.speaker.take() {
-            Some((labelled_turn, Some(person), true)) if labelled_turn == turn_id => {
-                Some((text, person))
+    }
+
+    // The utterance the ended turn answered, or `None` when the buffered one belongs to a
+    // different turn. A mismatch means the user spoke again before this turn ended, so the
+    // buffered utterance belongs to a turn that has *not* ended yet: it is kept for that turn
+    // rather than discarded along with this one, which would otherwise cost two exchanges
+    // instead of one. A turn cancelled after its text was complete has already been taken.
+    // With identity on, the subject is the person this same turn's label opened memories for;
+    // a late or someone-new turn, or a label from another turn, extracts nothing.
+    fn ended(&mut self, turn_id: TurnId) -> Option<ObservedExchange> {
+        let spoken = self.spoken.take_if(|spoken| spoken.turn_id == turn_id)?;
+        let (subject, certain) = if self.identity {
+            match self.speaker.take() {
+                Some((labelled_turn, Some(subject), confirmed)) if labelled_turn == turn_id => {
+                    (subject, confirmed)
+                }
+                _ => return None,
             }
-            _ => None,
-        }
+        } else {
+            (PersonId::OWNER, true)
+        };
+        Some(ObservedExchange {
+            turn_id,
+            subject,
+            certain,
+            said: spoken.text,
+            reply: spoken.reply,
+        })
     }
 }
 
@@ -4613,6 +4680,7 @@ mod tests {
                 min_sample_ms: 1_500,
                 maturity_speech_ms: 5_000,
                 refinement_cap: 3,
+                owner_memory_score: None,
             },
             Duration::from_millis(100),
             Arc::clone(&audio) as _,
@@ -7988,13 +8056,15 @@ mod tests {
         exchange.recognized(TurnId::new(1), "i ship rust");
 
         assert_eq!(
-            exchange.completed(TurnId::new(1)),
+            exchange
+                .ended(TurnId::new(1))
+                .map(|observed| (observed.said, observed.subject)),
             Some((
                 "i ship rust".to_owned(),
                 conversation_protocol::PersonId::OWNER
             ))
         );
-        assert_eq!(exchange.completed(TurnId::new(1)), None);
+        assert_eq!(exchange.ended(TurnId::new(1)), None);
     }
 
     #[test]
@@ -8004,9 +8074,11 @@ mod tests {
         // The user spoke again (turn 2) before turn 1's reply finished.
         exchange.recognized(TurnId::new(2), "and i review on fridays");
 
-        assert_eq!(exchange.completed(TurnId::new(1)), None);
+        assert_eq!(exchange.ended(TurnId::new(1)), None);
         assert_eq!(
-            exchange.completed(TurnId::new(2)),
+            exchange
+                .ended(TurnId::new(2))
+                .map(|observed| (observed.said, observed.subject)),
             Some((
                 "and i review on fridays".to_owned(),
                 conversation_protocol::PersonId::OWNER
@@ -8017,7 +8089,7 @@ mod tests {
 
     #[test]
     fn a_voice_reply_without_a_recognized_utterance_pairs_nothing() {
-        assert_eq!(VoiceExchange::default().completed(TurnId::new(1)), None);
+        assert_eq!(VoiceExchange::default().ended(TurnId::new(1)), None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -12388,34 +12460,44 @@ max_error_bytes = 65536
 mod voice_exchange_tests {
     use conversation_protocol::{PersonId, TurnId};
 
-    use super::VoiceExchange;
+    use super::{ObservedExchange, VoiceExchange};
 
     fn jack() -> PersonId {
         PersonId::new(2).unwrap()
     }
 
-    #[test]
-    fn extraction_follows_the_confirmed_speaker_of_the_same_turn() {
-        let mut exchange = VoiceExchange::new(true);
-        exchange.recognized(TurnId::new(1), "i ship rust");
-        exchange.identified(TurnId::new(1), Some(jack()), true);
-        assert_eq!(
-            exchange.completed(TurnId::new(1)),
-            Some(("i ship rust".to_owned(), jack()))
-        );
+    fn observed(turn: u64, subject: PersonId, certain: bool, said: &str) -> ObservedExchange {
+        ObservedExchange {
+            turn_id: TurnId::new(turn),
+            subject,
+            certain,
+            said: said.to_owned(),
+            reply: String::new(),
+        }
     }
 
     #[test]
-    fn unsure_late_or_someone_new_turns_are_not_extracted() {
-        for (person, confirmed) in [(Some(jack()), false), (None, false), (None, true)] {
+    fn extraction_follows_the_speaker_of_the_same_turn_and_keeps_how_sure_it_was() {
+        for confirmed in [true, false] {
             let mut exchange = VoiceExchange::new(true);
-            exchange.recognized(TurnId::new(1), "hello");
-            exchange.identified(TurnId::new(1), person, confirmed);
-            assert_eq!(exchange.completed(TurnId::new(1)), None);
+            exchange.recognized(TurnId::new(1), "i ship rust");
+            exchange.identified(TurnId::new(1), Some(jack()), confirmed);
+            assert_eq!(
+                exchange.ended(TurnId::new(1)),
+                Some(observed(1, jack(), confirmed, "i ship rust"))
+            );
         }
+    }
+
+    #[test]
+    fn turns_that_open_nobodys_memories_are_not_extracted() {
+        let mut someone_new = VoiceExchange::new(true);
+        someone_new.recognized(TurnId::new(1), "hello");
+        someone_new.identified(TurnId::new(1), None, false);
+        assert_eq!(someone_new.ended(TurnId::new(1)), None);
         let mut late = VoiceExchange::new(true);
         late.recognized(TurnId::new(1), "hello");
-        assert_eq!(late.completed(TurnId::new(1)), None);
+        assert_eq!(late.ended(TurnId::new(1)), None);
     }
 
     #[test]
@@ -12423,7 +12505,47 @@ mod voice_exchange_tests {
         let mut exchange = VoiceExchange::new(true);
         exchange.identified(TurnId::new(1), Some(jack()), true);
         exchange.recognized(TurnId::new(2), "hello");
-        assert_eq!(exchange.completed(TurnId::new(2)), None);
+        assert_eq!(exchange.ended(TurnId::new(2)), None);
+    }
+
+    #[test]
+    fn a_turn_cut_off_before_its_reply_was_complete_is_extracted_once() {
+        use conversation_protocol::{GenerationId, RuntimeEvent, SessionId, VoiceSessionEvent};
+        let turn = |event| VoiceSessionEvent::Turn {
+            session_id: SessionId::new(1),
+            generation_id: GenerationId::new(1),
+            event,
+        };
+        let turn_id = TurnId::new(1);
+        let mut exchange = VoiceExchange::new(false);
+        exchange.recognized(turn_id, "my sister is called Mia");
+        let events = [
+            turn(RuntimeEvent::TextDelta {
+                turn_id,
+                delta: "What a".to_owned(),
+            }),
+            turn(RuntimeEvent::TurnCancelled { turn_id }),
+            turn(RuntimeEvent::TurnCancelled { turn_id }),
+        ];
+        let seen: Vec<_> = events
+            .iter()
+            .filter_map(|event| super::exchange_observation(&mut exchange, event))
+            .collect();
+        assert_eq!(
+            seen,
+            [ObservedExchange {
+                reply: "What a".to_owned(),
+                ..observed(1, PersonId::OWNER, true, "my sister is called Mia")
+            }]
+        );
+    }
+
+    #[test]
+    fn a_turn_cut_off_while_its_finished_reply_is_spoken_is_not_extracted_twice() {
+        let mut exchange = VoiceExchange::new(false);
+        exchange.recognized(TurnId::new(1), "hello");
+        assert!(exchange.ended(TurnId::new(1)).is_some());
+        assert_eq!(exchange.ended(TurnId::new(1)), None);
     }
 
     #[test]
@@ -12434,6 +12556,7 @@ mod voice_exchange_tests {
             turn_id: TurnId::new(1),
             person: Some(jack()),
             confirmed: true,
+            memory_subject: Some(jack()),
         };
         let late = VoiceSessionEvent::IdentityLate {
             session_id: SessionId::new(1),
@@ -12463,6 +12586,7 @@ mod voice_exchange_tests {
                 turn_id: TurnId::new(1),
                 person: Some(jack()),
                 confirmed: true,
+                memory_subject: Some(jack()),
             },
             VoiceSessionEvent::Turn {
                 session_id,
@@ -12473,18 +12597,16 @@ mod voice_exchange_tests {
                 },
             },
         ];
-        let observed: Vec<_> = events
+        let seen: Vec<_> = events
             .iter()
             .filter_map(|event| super::exchange_observation(&mut exchange, event))
             .collect();
         assert_eq!(
-            observed,
-            vec![(
-                TurnId::new(1),
-                jack(),
-                "i ship rust".to_owned(),
-                "noted".to_owned()
-            )]
+            seen,
+            [ObservedExchange {
+                reply: "noted".to_owned(),
+                ..observed(1, jack(), true, "i ship rust")
+            }]
         );
     }
 
@@ -12493,8 +12615,8 @@ mod voice_exchange_tests {
         let mut exchange = VoiceExchange::new(false);
         exchange.recognized(TurnId::new(1), "hello");
         assert_eq!(
-            exchange.completed(TurnId::new(1)),
-            Some(("hello".to_owned(), PersonId::OWNER))
+            exchange.ended(TurnId::new(1)),
+            Some(observed(1, PersonId::OWNER, true, "hello"))
         );
     }
 }

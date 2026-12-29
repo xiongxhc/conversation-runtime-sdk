@@ -486,3 +486,169 @@ fn cancellation_persists_no_trace_last_use_or_query_text() {
         .windows(secret_query.len())
         .any(|window| window == secret_query.as_bytes()));
 }
+
+fn retrieve(
+    store: &SqliteMemoryStore,
+    query: &str,
+    items: usize,
+    bytes: usize,
+) -> Vec<(String, MemoryRetrievalReason)> {
+    let request =
+        MemoryRetrievalRequest::new(TurnId::new(1), query, timestamp(9_000), items, bytes)
+            .unwrap()
+            .with_background();
+    store
+        .retrieve(request, &conversation_memory::NeverCancelled)
+        .unwrap()
+        .items()
+        .iter()
+        .map(|item| (item.content().to_owned(), item.reason()))
+        .collect()
+}
+
+fn store_with(contents: &[(MemoryKind, &str)]) -> (tempfile::TempDir, SqliteMemoryStore) {
+    let temporary = tempdir().unwrap();
+    let store = SqliteMemoryStore::initialize(temporary.path().join("runtime.sqlite3")).unwrap();
+    for (index, (kind, content)) in contents.iter().enumerate() {
+        let created_at = 1_000 + index as i64;
+        store
+            .create(draft(
+                *kind,
+                content,
+                900,
+                MemoryRetention::UntilDeleted,
+                created_at,
+            ))
+            .unwrap();
+    }
+    (temporary, store)
+}
+
+#[test]
+fn a_rare_shared_word_outranks_words_that_every_memory_holds() {
+    let (_temporary, store) = store_with(&[
+        (MemoryKind::Semantic, "The user has a sister who paints"),
+        (MemoryKind::Semantic, "The user likes the sea in winter"),
+        (MemoryKind::Semantic, "The user is learning Rust"),
+        (MemoryKind::Semantic, "The user takes the bus to work"),
+    ]);
+
+    let found = retrieve(
+        &store,
+        "what does the user think of the rust book",
+        2,
+        4_096,
+    );
+
+    assert_eq!(found[0].0, "The user is learning Rust");
+}
+
+#[test]
+fn a_question_without_a_shared_word_still_finds_the_person() {
+    let (_temporary, store) = store_with(&[
+        (MemoryKind::Semantic, "Lives in Abu Dhabi"),
+        (MemoryKind::Semantic, "最喜欢手冲咖啡，不加糖"),
+        (MemoryKind::Episodic, "Flew to Melbourne on 2026-12-20"),
+    ]);
+
+    assert_eq!(
+        retrieve(&store, "你还记得我吗？", 2, 4_096),
+        [
+            (
+                "Flew to Melbourne on 2026-12-20".to_owned(),
+                MemoryRetrievalReason::RecentWorking
+            ),
+            (
+                "最喜欢手冲咖啡，不加糖".to_owned(),
+                MemoryRetrievalReason::RecentWorking
+            ),
+        ]
+    );
+}
+
+#[test]
+fn pinned_and_identity_facts_come_before_newer_ones() {
+    let (_temporary, store) = store_with(&[
+        (MemoryKind::Semantic, "Allergic to peanuts"),
+        (MemoryKind::Identity, "名字叫阿真"),
+        (MemoryKind::Semantic, "Lives in Abu Dhabi"),
+        (MemoryKind::Semantic, "Rides a blue bicycle"),
+    ]);
+    let records = store.list(timestamp(2_000)).unwrap();
+    store
+        .set_pinned(
+            records[0].id(),
+            records[0].revision(),
+            true,
+            timestamp(2_000),
+        )
+        .unwrap();
+    store
+        .approve(
+            records[1].id(),
+            conversation_protocol::MemoryApproval::new(
+                "approval:1",
+                "local-user",
+                timestamp(2_000),
+                records[1].revision(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+    let contents = retrieve(&store, "嗯？", 3, 4_096)
+        .into_iter()
+        .map(|(content, _)| content)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        contents,
+        ["Allergic to peanuts", "名字叫阿真", "Rides a blue bicycle"]
+    );
+}
+
+#[test]
+fn unmatched_facts_take_at_most_half_the_room_beside_a_match() {
+    let (_temporary, store) = store_with(&[
+        (MemoryKind::Semantic, "Sister paints in oil"),
+        (MemoryKind::Semantic, "Lives in Abu Dhabi"),
+        (MemoryKind::Semantic, "Rides a blue bicycle"),
+        (MemoryKind::Semantic, "Drinks jasmine tea"),
+        (MemoryKind::Semantic, "Works on compilers"),
+    ]);
+
+    let found = retrieve(&store, "sister", 4, 4_096);
+
+    assert_eq!(found.len(), 3);
+    assert_eq!(
+        found[0],
+        (
+            "Sister paints in oil".to_owned(),
+            MemoryRetrievalReason::ExactPhrase
+        )
+    );
+    assert!(found[1..]
+        .iter()
+        .all(|(_, reason)| *reason == MemoryRetrievalReason::RecentWorking));
+}
+
+#[test]
+fn background_facts_stay_within_the_byte_limit_and_are_traced() {
+    let (_temporary, store) = store_with(&[
+        (MemoryKind::Semantic, "short"),
+        (MemoryKind::Semantic, "a much longer fact that does not fit"),
+    ]);
+    let request = MemoryRetrievalRequest::new(TurnId::new(1), "hello", timestamp(9_000), 4, 10)
+        .unwrap()
+        .with_background();
+
+    let retrieval = store
+        .retrieve(request, &conversation_memory::NeverCancelled)
+        .unwrap();
+
+    assert_eq!(retrieval.items().len(), 1);
+    assert_eq!(retrieval.items()[0].content(), "short");
+    assert_eq!(retrieval.items()[0].noted_at(), Some(timestamp(1_000)));
+    assert_eq!(retrieval.trace().selected_items(), 1);
+    assert_eq!(retrieval.trace().exclusions().by_relevance(), 1);
+}

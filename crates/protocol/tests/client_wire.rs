@@ -4360,6 +4360,7 @@ fn speaker_events_are_version_four_only() {
             turn_id: TurnId::new(3),
             person: Some(conversation_protocol::PersonId::new(2).unwrap()),
             confirmed: true,
+            memory_subject: None,
         })
         .unwrap(),
     };
@@ -4379,6 +4380,7 @@ fn speaker_events_are_version_four_only() {
             turn_id: TurnId::new(4),
             person: None,
             confirmed: false,
+            memory_subject: None,
         })
         .unwrap(),
     };

@@ -79,7 +79,8 @@ pub struct TurnIdentity {
     pub claim: Option<ClaimOutcome>,
     pub question: Option<IdentityQuestion>,
     /// The only person whose memories this turn may retrieve or add to. `None` on a turn
-    /// whose speaker is someone new or unsure.
+    /// whose speaker is someone new or unsure, except one that is probably the owner when the
+    /// policy sets `owner_memory_score`; what such a turn adds waits for approval.
     pub memory_subject: Option<PersonId>,
 }
 
@@ -252,7 +253,13 @@ impl SpeakerIdentitySession {
             });
         let identity = match claim {
             Some(name) => self.claim(&evidence, name, embedding, &turn)?,
-            None => self.identify(&evidence, embedding, &turn, can_enrol),
+            None => {
+                let mut identity = self.identify(&evidence, embedding, &turn, can_enrol);
+                if identity.memory_subject.is_none() && self.is_probably_owner(&evidence) {
+                    identity.memory_subject = Some(PersonId::OWNER);
+                }
+                identity
+            }
         };
         if identity.label.confirmed {
             if let Speaker::Person { person, .. } = identity.label.speaker {
@@ -597,6 +604,20 @@ impl SpeakerIdentitySession {
             .get(&person)
             .and_then(Person::display_name)
             .map(str::to_owned)
+    }
+
+    fn is_probably_owner(&self, evidence: &VoiceEvidence) -> bool {
+        match *evidence {
+            VoiceEvidence::Confident { person, score }
+            | VoiceEvidence::Possible { person, score } => {
+                person == PersonId::OWNER
+                    && self
+                        .policy
+                        .owner_memory_score
+                        .is_some_and(|enough| score >= enough)
+            }
+            VoiceEvidence::Unknown => false,
+        }
     }
 
     /// A mature person's voice, or the owner's: the owner's signatures only ever come from

@@ -301,7 +301,7 @@ fn configured_memory_reaches_language_input_and_renders_only_content_free_trace(
         .find_map(|message| {
             message["content"]
                 .as_str()
-                .filter(|content| content.starts_with("Conversation memory is fallible"))
+                .filter(|content| content.starts_with("Notes from earlier conversations"))
         })
         .expect("configured memory was not sent to the language adapter");
     let stderr = output.stderr_text();

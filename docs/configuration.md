@@ -122,8 +122,9 @@ history. An interrupted one enters with only the part of the reply that was hear
 ## Memory
 
 Memory is opt-in. The runtime never creates the database during startup and
-never turns transcripts into durable records unless extraction is explicitly
-configured. Initialize and inspect a store with the probe:
+never turns what people say into durable records unless extraction is explicitly
+configured. The desktop app's guided setup asks, and creates the store in its own
+data folder. Elsewhere, initialize and inspect a store with the probe:
 
 ```bash
 MEMORY_DB="$HOME/Library/Application Support/Conversation Runtime/runtime.sqlite3"
@@ -137,8 +138,9 @@ The probe also supports `inspect`, `edit`, `pin`, `unpin`, `approve`, `expire`,
 `delete`, and bounded `retrieve`. Mutations require the current revision.
 Identity and relationship records remain candidates until approved. Retrieval
 defaults to four records and `4096` content bytes with hard ceilings of eight
-records and `8192` bytes, and retrieved memory is passed to the language model
-as a separate, labeled untrusted message. Hard deletion removes the record and
+records and `8192` bytes. Records that share a word with what was said come first;
+general facts about the person fill what is left. Retrieved memory is passed to the
+language model as a separate, labeled untrusted message. Hard deletion removes the record and
 its provenance rows but is not secure erasure of filesystem or backup remnants.
 
 To use the store from a gateway or voice session, uncomment the memory block in
@@ -147,3 +149,17 @@ Memory and language execution must both be local; missing, relative, or remote
 configurations fail before startup. The one exception is a gateway with a remote
 language model and `[speaker_identity]`: the store then holds people and voices
 only, no memory is retrieved, and the status reports memory as off.
+
+`[memory.extraction]` notes lasting facts from what people say, in their own words
+and language, with real dates. Notes about who someone is, and who people are to
+them, wait for approval; other notes are used at once. `max_memories_per_turn`
+(1 to 5) limits one exchange, and dated events expire after
+`episodic_retention_days`.
+
+With `[speaker_identity]`, only a turn whose voice is sure uses or adds memories.
+On a machine that is mostly the owner's this leaves out many of the owner's own
+turns. `owner_memory_score` lets a turn that is probably the owner's use the owner's
+memories; anything it adds waits for approval. It must lie from `possible_score` to
+`confident_score`. Choose it from your own recordings with the speaker probe: the
+share of the owner's turns at or above it, against how often other voices, enrolled
+or not, reach it with the owner as their best match.

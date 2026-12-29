@@ -495,13 +495,32 @@ content digest before activation. Editing approved identity or relationship
 content demotes it for reapproval. Working memory expires within 24 hours and
 cannot be pinned.
 
-Retrieval uses deterministic multilingual lexical units, skips whole records
-that exceed the item or byte budget, and persists selected identifiers and
-reasons atomically with a content-free trace. The query is not persisted.
+With `[memory.extraction]`, a second handle on the same local model reads what a
+person said and writes the lasting facts in it. It works behind the conversation:
+one call at a time, with exchanges waiting in memory while it runs, read together
+when they pile up. It reads an exchange the person cut off as well as a finished
+one, because people often say the thing that matters and then interrupt the answer.
+The model is shown the day, the speaker's last two exchanges, and the closest facts
+already known, so it can write real dates, say who "she" is, and leave out what is
+already there. A session that ends normally waits up to 2.5 seconds for it.
+
+Retrieval uses deterministic multilingual lexical units. A shared word counts for
+more the fewer records hold it. Records that share no word fill room the matches
+leave, all of it when nothing matched and at most half of the item limit otherwise,
+so "what do you know about me?" finds the person: pinned records first, then who
+the person is, then the newest. Whole records that exceed the item or byte budget
+are skipped, and selected identifiers and reasons are persisted atomically with a
+content-free trace. The query is not persisted.
 Cancellation waits for blocking SQLite cleanup and commits neither trace nor
 last-use metadata after cancellation. Retrieved context is serialized as a
-separate message labeled fallible and untrusted; it cannot replace system policy
+separate message labeled fallible and untrusted, one dated note for each record, so
+the model can prefer the later of two that disagree; it cannot replace system policy
 or directly command relationship behavior.
+
+With `[speaker_identity]`, a spoken turn uses the memories of the person its voice
+confirmed and nobody's when the voice is unsure. `owner_memory_score` loosens this for
+the owner alone: from that score up, a turn whose best match is the owner uses the
+owner's memories, and whatever it adds waits for approval. The name stays unsure.
 
 ## Streaming Speech Boundary
 

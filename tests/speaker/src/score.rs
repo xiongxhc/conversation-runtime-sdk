@@ -63,6 +63,8 @@ impl Values {
             min_sample_ms: file.min_sample_ms,
             maturity_speech_ms: file.maturity_speech_ms,
             refinement_cap: file.refinement_cap,
+            // Naming is what the probe measures; this value only opens memories.
+            owner_memory_score: None,
         };
         policy.validate().map_err(|_| Failure::Values)?;
         let share = file.file_min_kept_share;

@@ -34,7 +34,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 use tokio::task::{JoinError, JoinHandle};
-use tokio::time::timeout;
+use tokio::time::{timeout, Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::memory_extraction::{
@@ -772,6 +772,7 @@ impl GatewaySession {
             }
         };
 
+        let closing = Instant::now();
         shutdown_alignment(&mut self.alignment).await;
         shutdown_active(&self.runtime, &mut active).await;
         shutdown_active_voice(&mut voice.active).await;
@@ -792,11 +793,12 @@ impl GatewaySession {
             .await;
         }
         // Ended before the lanes close so an extraction never runs on detached past the session
-        // that started it. After an ordinary goodbye what was just said is still noted; when a
-        // provider or the client is gone there is nothing to wait for.
+        // that started it. After an ordinary goodbye what was just said is still noted, within
+        // what stopping the voice left of the time; when a provider or the client is gone there is
+        // nothing to wait for.
         if let Some(extractor) = self.memory_extraction.as_ref() {
             let grace = if matches!(exit, SessionExit::Normal) {
-                MEMORY_EXTRACTION_GRACE
+                MEMORY_EXTRACTION_GRACE.saturating_sub(closing.elapsed())
             } else {
                 Duration::ZERO
             };
@@ -2547,7 +2549,7 @@ impl ActiveForwarder {
 
 async fn forward_events(
     request_id: String,
-    transcript: String,
+    mut transcript: String,
     extractor: Option<Arc<MemoryExtractor>>,
     mut events: TextTurnEventStream,
     writer: mpsc::Sender<GatewayMessage>,
@@ -2567,13 +2569,11 @@ async fn forward_events(
     } else {
         events.recv().await
     } {
-        if !forwarding {
-            continue;
-        }
+        // Before the client's share: closing the app ends the turn too, and what was typed counts.
         if let Some(extractor) = extractor.as_ref() {
-            // What a person typed counts whether or not they stopped the answer: the runtime
-            // emits `TextCompleted` for a turn that ran to its end and `TurnCancelled` for one
-            // that did not, never both.
+            // What a person typed counts whether or not they stopped the answer or it failed: the
+            // runtime emits `TextCompleted` for a turn that ran to its end and one of the other
+            // two for a turn that did not, never both.
             let ended = match &event {
                 RuntimeEvent::TextDelta { delta, .. } => {
                     reply.push_str(delta);
@@ -2583,7 +2583,8 @@ async fn forward_events(
                     reply.clone_from(text);
                     Some(*turn_id)
                 }
-                RuntimeEvent::TurnCancelled { turn_id } => Some(*turn_id),
+                RuntimeEvent::TurnCancelled { turn_id }
+                | RuntimeEvent::TurnFailed { turn_id, .. } => Some(*turn_id),
                 _ => None,
             };
             if let Some(turn_id) = ended {
@@ -2591,10 +2592,13 @@ async fn forward_events(
                     turn_id,
                     subject: PersonId::OWNER,
                     certain: true,
-                    said: transcript.clone(),
+                    said: std::mem::take(&mut transcript),
                     reply: std::mem::take(&mut reply),
                 });
             }
+        }
+        if !forwarding {
+            continue;
         }
         let event = match event {
             RuntimeEvent::TurnStarted { turn_id } => ClientRuntimeEvent::TurnStarted {
@@ -2856,7 +2860,8 @@ fn provider_degraded_message(session_id: SessionId) -> GatewayMessage {
 
 // The voice lane splits one exchange across several events: the recognized utterance arrives as
 // `TranscriptFinal`, the reply as deltas, and the end as `TextCompleted` or, when the person cut
-// in before the model was done, `TurnCancelled`. This buffers the utterance until its turn ends.
+// in before the model was done, `TurnCancelled`, or `TurnFailed`. This buffers the utterance until
+// its turn ends.
 /// Feeds one voice event to the exchange pairing; returns the exchange to extract when its turn
 /// ends.
 fn exchange_observation(
@@ -2900,7 +2905,8 @@ fn exchange_observation(
             ..observed
         }),
         VoiceSessionEvent::Turn {
-            event: RuntimeEvent::TurnCancelled { turn_id },
+            event:
+                RuntimeEvent::TurnCancelled { turn_id } | RuntimeEvent::TurnFailed { turn_id, .. },
             ..
         } => exchange.ended(*turn_id),
         _ => None,
@@ -8049,6 +8055,40 @@ mod tests {
         gateway.close().await;
     }
 
+    #[tokio::test]
+    async fn what_was_typed_is_noted_when_the_app_closes_during_the_answer() {
+        let (_temporary, store) = initialized_store();
+        let language = HoldOpenLanguageServer::start().await;
+        let extraction = MockGenerationLanguageModel::new([
+            r#"[{"kind":"semantic","content":"allergic to peanuts","explicit":true,"confidence":800}]"#,
+        ]);
+        let probe = extraction.clone();
+        let session = GatewaySession::new(runtime_for(language.endpoint()), memory_status())
+            .with_memory_extraction(
+                Arc::new(store.clone()),
+                Arc::new(extraction),
+                Arc::new(FixedClock(timestamp(10_000))),
+                crate::MemoryExtractionSettings::new(3, 90),
+            );
+        let mut gateway = InMemoryGateway::start(session).await;
+
+        gateway
+            .write(
+                r#"{"protocol_version":1,"type":"start_turn","request_id":"start-close","transcript":"i am allergic to peanuts"}"#,
+            )
+            .await;
+        gateway
+            .read_until(|message| message.contains("text_delta"))
+            .await;
+        gateway.close().await;
+
+        assert_eq!(probe.requests().len(), 1, "one exchange, read once");
+        assert!(probe.requests()[0]
+            .transcript()
+            .contains("person: i am allergic to peanuts\nassistant: partial"));
+        assert_eq!(store.list(timestamp(10_000)).unwrap().len(), 1);
+    }
+
     #[test]
     fn a_voice_reply_pairs_with_the_utterance_from_its_own_turn() {
         let mut exchange = VoiceExchange::default();
@@ -12537,6 +12577,38 @@ mod voice_exchange_tests {
                 reply: "What a".to_owned(),
                 ..observed(1, PersonId::OWNER, true, "my sister is called Mia")
             }]
+        );
+    }
+
+    #[test]
+    fn what_was_said_counts_when_the_answer_fails() {
+        use conversation_protocol::{
+            GenerationId, RuntimeError, RuntimeErrorKind, RuntimeEvent, RuntimeStage, SessionId,
+            VoiceSessionEvent,
+        };
+        let turn_id = TurnId::new(1);
+        let mut exchange = VoiceExchange::new(false);
+        exchange.recognized(turn_id, "my sister is called Mia");
+        let failed = VoiceSessionEvent::Turn {
+            session_id: SessionId::new(1),
+            generation_id: GenerationId::new(1),
+            event: RuntimeEvent::TurnFailed {
+                turn_id,
+                error: RuntimeError::new(
+                    RuntimeErrorKind::Adapter,
+                    RuntimeStage::LanguageModel,
+                    "stopped",
+                ),
+            },
+        };
+        assert_eq!(
+            super::exchange_observation(&mut exchange, &failed),
+            Some(observed(
+                1,
+                PersonId::OWNER,
+                true,
+                "my sister is called Mia"
+            ))
         );
     }
 

@@ -395,6 +395,8 @@ pub async fn prepare_runtime_config_at(
     ))
     .provider_host(host);
     if memory {
+        // The first run finds no folder of its own, and the store creates only its last level.
+        fs::create_dir_all(app_data).map_err(|_| RuntimeSetupError("configuration_failed"))?;
         let database = app_data.join(MEMORY_DATABASE);
         SqliteMemoryStore::initialize(&database)
             .map_err(|_| RuntimeSetupError("configuration_failed"))?;

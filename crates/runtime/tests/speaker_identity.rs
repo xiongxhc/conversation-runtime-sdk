@@ -855,6 +855,94 @@ fn a_turn_that_is_probably_the_owner_opens_their_memories_only_when_the_policy_s
     );
 }
 
+fn opening_at(score: f32) -> IdentityPolicy {
+    IdentityPolicy {
+        owner_memory_score: Some(score),
+        ..policy()
+    }
+}
+
+#[test]
+fn someone_who_says_they_are_not_the_owner_stays_out_of_the_owners_memories() {
+    let fixture = Fixture::new();
+    owner_with_voice(&fixture, Some("Chris"));
+    // Scores about 0.62: enough to be asked about, too little to open anything.
+    let vague_chris = [0.62, 0.0, 0.0, 0.785];
+    let after = |reply: VoiceTurn| {
+        let mut session = fixture.session_under(opening_at(0.65), 1);
+        let asked = session
+            .observe(turn("hello", None, Some(&vague_chris), 2_000))
+            .unwrap();
+        assert!(asked.question.is_some());
+        let replied = session.observe(reply).unwrap().memory_subject;
+        let next = session
+            .observe(turn("what's new?", None, Some(&WEAK_CHRIS), 2_000))
+            .unwrap()
+            .memory_subject;
+        let sure = session
+            .observe(turn("it's me now", None, Some(&CHRIS), 2_000))
+            .unwrap()
+            .memory_subject;
+        (replied, next, sure)
+    };
+
+    let owner = Some(PersonId::OWNER);
+    for no in ["no", "No, I'm his brother.", "不是，你认错人了"] {
+        assert_eq!(after(answer(no)), (None, None, owner), "{no}");
+        let over_playback = VoiceTurn {
+            playback_overlap: true,
+            ..turn(no, None, Some(&WEAK_CHRIS), 2_000)
+        };
+        assert_eq!(after(over_playback), (None, None, owner), "{no}");
+    }
+    // Neither a yes nor a no: the question is dropped and the voice decides again.
+    assert_eq!(after(answer("hm, well")), (None, owner, owner));
+}
+
+#[test]
+fn a_name_given_while_interrupting_keeps_the_owners_memories_closed() {
+    let fixture = Fixture::new();
+    owner_with_voice(&fixture, Some("Chris"));
+    let heard = |name| {
+        let mut session = fixture.session_under(opening_at(0.65), 1);
+        let interrupting = session
+            .observe(VoiceTurn {
+                barge_in: true,
+                ..turn("wait", Some(name), Some(&WEAK_CHRIS), 2_000)
+            })
+            .unwrap();
+        let next = session
+            .observe(turn("what's new?", None, Some(&WEAK_CHRIS), 2_000))
+            .unwrap();
+        (interrupting.memory_subject, next.memory_subject)
+    };
+
+    assert_eq!(heard("Jack"), (None, None));
+    assert_eq!(
+        heard("Chris"),
+        (Some(PersonId::OWNER), Some(PersonId::OWNER))
+    );
+}
+
+/// A yes to "is that you, Chris?" creates a second person, so a turn that already uses the
+/// owner's memories must not raise the question.
+#[test]
+fn a_probable_owner_is_not_asked_who_they_are() {
+    let fixture = Fixture::new();
+    owner_with_voice(&fixture, Some("Chris"));
+    let mut session = fixture.session_under(opening_at(0.65), 1);
+
+    for claim in [None, Some("Chris")] {
+        let identity = session
+            .observe(turn("hello, I'm Chris", claim, Some(&WEAK_CHRIS), 2_000))
+            .unwrap();
+        assert_eq!(identity.question, None);
+        assert_eq!(identity.memory_subject, Some(PersonId::OWNER));
+        session.observe(answer("yes")).unwrap();
+    }
+    assert_eq!(fixture.named("chris"), vec![PersonId::OWNER]);
+}
+
 #[test]
 fn the_owner_never_gains_a_spoken_alias() {
     let fixture = Fixture::new();

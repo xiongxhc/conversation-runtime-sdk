@@ -633,6 +633,62 @@ fn unmatched_facts_take_at_most_half_the_room_beside_a_match() {
 }
 
 #[test]
+fn a_question_full_of_common_words_still_brings_the_persons_name() {
+    let common = (0..12)
+        .map(|index| format!("Asked what to know about topic {index}"))
+        .collect::<Vec<_>>();
+    let mut contents = vec![(MemoryKind::Identity, "Called Ada")];
+    contents.extend(
+        common
+            .iter()
+            .map(|content| (MemoryKind::Semantic, content.as_str())),
+    );
+    let (_temporary, store) = store_with(&contents);
+    let name = store.list(timestamp(2_000)).unwrap()[0].clone();
+    store
+        .approve(
+            name.id(),
+            conversation_protocol::MemoryApproval::new(
+                "approval:1",
+                "local-user",
+                timestamp(2_000),
+                name.revision(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+    let found = retrieve(&store, "What do you know about me?", 8, 4_096);
+
+    assert_eq!(found.len(), 8);
+    assert_eq!(
+        found[7],
+        (
+            "Called Ada".to_owned(),
+            MemoryRetrievalReason::RecentWorking
+        )
+    );
+}
+
+#[test]
+fn one_name_outranks_several_words_that_most_memories_hold() {
+    let common = (0..30)
+        .map(|index| format!("Went to the sea with friends in week {index}"))
+        .collect::<Vec<_>>();
+    let mut contents = vec![(MemoryKind::Semantic, "Mia paints")];
+    contents.extend(
+        common
+            .iter()
+            .map(|content| (MemoryKind::Semantic, content.as_str())),
+    );
+    let (_temporary, store) = store_with(&contents);
+
+    let found = retrieve(&store, "went to the sea with friends and Mia", 4, 4_096);
+
+    assert_eq!(found[0].0, "Mia paints");
+}
+
+#[test]
 fn background_facts_stay_within_the_byte_limit_and_are_traced() {
     let (_temporary, store) = store_with(&[
         (MemoryKind::Semantic, "short"),

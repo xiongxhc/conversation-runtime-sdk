@@ -32,7 +32,14 @@
     0 calc(var(--pearl) * 0.09) calc(var(--pearl) * 0.16) calc(var(--pearl) * -0.08) var(--cast),
     0 0 calc(var(--pearl) * 0.2) calc(var(--pearl) * -0.05) var(--halo);
   inset: 0;
-  overflow: hidden;
+  position: absolute;
+}
+
+/* A clip path and not `overflow: hidden`: WebKit cuts the blurred pools of a still pearl to the
+   square around it, and light then shows in the corners. */
+.pearl-glaze {
+  clip-path: circle(50%);
+  inset: 0;
   position: absolute;
 }
 

@@ -29,14 +29,16 @@ export function Pearl({ moving = false, size, state = "idle" }: PearlProps) {
       <span className="pearl-ring" />
       <span className="pearl-ring" />
       <span className="pearl-body">
-        <span className="pearl-pool pearl-pool-deep" />
-        <span className="pearl-pool pearl-pool-light" />
-        {typeof size === "string" || size >= crackleFrom ? (
-          <svg className="pearl-crackle" focusable="false" viewBox="0 0 100 100">
-            <path d={fineCrackle} />
-            <path d={crackle} />
-          </svg>
-        ) : null}
+        <span className="pearl-glaze">
+          <span className="pearl-pool pearl-pool-deep" />
+          <span className="pearl-pool pearl-pool-light" />
+          {typeof size === "string" || size >= crackleFrom ? (
+            <svg className="pearl-crackle" focusable="false" viewBox="0 0 100 100">
+              <path d={fineCrackle} />
+              <path d={crackle} />
+            </svg>
+          ) : null}
+        </span>
       </span>
     </span>
   );

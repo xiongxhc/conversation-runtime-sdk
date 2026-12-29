@@ -260,17 +260,19 @@ async fn turning_memory_on_creates_a_private_store_and_off_keeps_what_it_holds()
     };
 
     let temporary = tempfile::tempdir().expect("temporary directory");
+    // On a first run the app has no folder yet.
+    let app_data = temporary.path().join("app-data");
     let state = RuntimeSetupState::default();
     let prepare = |memory| {
         prepare_runtime_config_at(
-            temporary.path(),
+            &app_data,
             "http://127.0.0.1:11434",
             "fixture-local-model",
             memory,
             &state,
         )
     };
-    let database = temporary.path().join("memory/runtime.sqlite3");
+    let database = app_data.join("memory/runtime.sqlite3");
 
     let prepared = prepare(true).await.expect("config with memory");
     let contents = fs::read_to_string(&prepared.config_path).unwrap();

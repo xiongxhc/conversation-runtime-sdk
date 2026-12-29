@@ -30,6 +30,8 @@ const YES: [&str; 17] = [
     "it's me",
 ];
 const NO: [&str; 7] = ["不是", "不对", "不是我", "没有", "no", "nope", "not me"];
+const CHINESE_NO: [&str; 5] = ["不是", "不对", "没有", "认错", "搞错"];
+const ENGLISH_NO: [&str; 5] = ["no", "nope", "not", "isn't", "wrong"];
 const ANSWER_TRIM: [char; 8] = ['。', '，', '！', '？', '.', ',', '!', '?'];
 
 /// The longest name kept, in bytes.
@@ -78,6 +80,16 @@ pub fn has_name_claim_cue(transcript: &str) -> bool {
 pub enum IdentityAnswer {
     Yes,
     No,
+}
+
+/// Whether the reply to "is that you?" says no anywhere, as in "No, I'm his brother". Wider than
+/// [`identity_answer`], for a decision where a wrong no only keeps someone's memories closed.
+pub(crate) fn says_no(transcript: &str) -> bool {
+    let lowered = transcript.to_lowercase().replace('’', "'");
+    CHINESE_NO.iter().any(|cue| lowered.contains(cue))
+        || lowered
+            .split(|character: char| !(character.is_alphabetic() || character == '\''))
+            .any(|word| ENGLISH_NO.contains(&word))
 }
 
 /// Reads a whole utterance as the answer to "is that you?". Anything longer or vaguer

@@ -18,6 +18,7 @@ use conversation_memory::{
 };
 use conversation_protocol::{PersonId, RuntimeError, SessionId, UnixTimestampMillis};
 
+use crate::speaker_names::says_no;
 use crate::{
     classify, cosine, decide_claim, identity_answer, name_key, ClaimDecision, ClaimHolder,
     IdentityAnswer, IdentityPolicy, VoiceDirectory, VoiceEvidence,
@@ -162,6 +163,9 @@ pub struct SpeakerIdentitySession {
     asked: BTreeSet<PersonId>,
     /// Provisional people whose matching turns are collected as enrolment speech.
     collecting: BTreeSet<PersonId>,
+    /// Someone in this session said they are not the owner. From then on only a sure voice opens
+    /// the owner's memories.
+    owner_ruled_out: bool,
 }
 
 impl SpeakerIdentitySession {
@@ -187,6 +191,7 @@ impl SpeakerIdentitySession {
             confirmed: BTreeSet::new(),
             asked: BTreeSet::new(),
             collecting: BTreeSet::new(),
+            owner_ruled_out: false,
         };
         identity.reload()?;
         Ok(identity)
@@ -213,6 +218,21 @@ impl SpeakerIdentitySession {
         let evidence = scores
             .as_deref()
             .map(|scores| classify(scores, &self.policy));
+
+        let surely_owner = matches!(
+            evidence,
+            Some(VoiceEvidence::Confident { person, .. }) if person == PersonId::OWNER
+        );
+        let asked_about_owner =
+            self.pending.as_ref().and_then(Pending::person) == Some(PersonId::OWNER);
+        let gives_another_name = turn
+            .claimed_name
+            .as_deref()
+            .is_some_and(|name| !self.is_owners_name(name));
+        if !surely_owner && (gives_another_name || (asked_about_owner && says_no(&turn.transcript)))
+        {
+            self.owner_ruled_out = true;
+        }
 
         // The companion's own playback can echo "yes"; such a turn neither answers nor clears,
         // except that a plain no clears the question, which is always safe.
@@ -243,10 +263,13 @@ impl SpeakerIdentitySession {
         // The companion's own voice, interruptions and turns joining several segments (which may
         // hold two voices) never enrol anyone or raise a question.
         let can_enrol = !turn.playback_overlap && !turn.barge_in && turn.single_segment;
+        // A probable owner is not asked who they are: their memories are open already, and a yes
+        // would only create a second person with the owner's name.
+        let probably_owner = self.is_probably_owner(&evidence);
         let claim = turn
             .claimed_name
             .as_deref()
-            .filter(|_| can_enrol)
+            .filter(|name| can_enrol && !(probably_owner && self.is_owners_name(name)))
             .and_then(|display| {
                 let key = name_key(display)?;
                 PersonName::new(display, key).ok()
@@ -254,8 +277,9 @@ impl SpeakerIdentitySession {
         let identity = match claim {
             Some(name) => self.claim(&evidence, name, embedding, &turn)?,
             None => {
-                let mut identity = self.identify(&evidence, embedding, &turn, can_enrol);
-                if identity.memory_subject.is_none() && self.is_probably_owner(&evidence) {
+                let can_ask = can_enrol && !probably_owner;
+                let mut identity = self.identify(&evidence, embedding, &turn, can_ask);
+                if identity.memory_subject.is_none() && probably_owner {
                     identity.memory_subject = Some(PersonId::OWNER);
                 }
                 identity
@@ -606,7 +630,18 @@ impl SpeakerIdentitySession {
             .map(str::to_owned)
     }
 
+    fn is_owners_name(&self, name: &str) -> bool {
+        name_key(name).is_some_and(|key| {
+            self.people
+                .get(&PersonId::OWNER)
+                .is_some_and(|owner| owner.names().iter().any(|known| known.key() == key))
+        })
+    }
+
     fn is_probably_owner(&self, evidence: &VoiceEvidence) -> bool {
+        if self.owner_ruled_out {
+            return false;
+        }
         match *evidence {
             VoiceEvidence::Confident { person, score }
             | VoiceEvidence::Possible { person, score } => {

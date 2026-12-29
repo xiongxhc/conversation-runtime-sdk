@@ -51,13 +51,14 @@ pub(crate) struct RankedSelection {
 
 /// Ranks the records against the query and keeps what fits.
 ///
-/// A shared word counts for more the fewer records hold it, so "the user" in every record
-/// decides nothing and a name in one record decides everything. No word list is needed, which
-/// matters because one store mixes languages.
+/// A shared word counts for more the fewer records hold it, so a word in every record decides
+/// next to nothing and a name in one record decides a lot. No word list is needed, which matters
+/// because one store mixes languages.
 ///
 /// With `background`, records that share no word fill room the matches leave: all of it when
 /// nothing matched, at most half of the item limit otherwise, so an unrelated fact never
-/// crowds out a related one.
+/// crowds out a related one. What someone pinned and who the person is keep up to a quarter of
+/// the limit, so a question full of common words does not push out their name.
 pub(crate) fn select_records(
     records: Vec<MemoryRecord>,
     request: &MemoryRetrievalRequest,
@@ -148,8 +149,17 @@ pub(crate) fn select_records(
             .then_with(|| left.record.id().cmp(&right.record.id()))
     });
 
+    let kept = if request.background() {
+        background
+            .iter()
+            .filter(|record| always_matters(record))
+            .count()
+            .min(request.maximum_items() / 4)
+    } else {
+        0
+    };
     let mut room = Room {
-        items: request.maximum_items(),
+        items: request.maximum_items() - kept,
         bytes: request.maximum_bytes(),
     };
     let mut selected = Vec::new();
@@ -164,6 +174,7 @@ pub(crate) fn select_records(
         }
     }
 
+    room.items += kept;
     let mut excluded_by_relevance = background.len();
     if request.background() {
         if !selected.is_empty() {
@@ -199,6 +210,11 @@ pub(crate) fn select_records(
             excluded_by_byte_limit,
         ),
     })
+}
+
+/// What someone pinned, and who the person is.
+fn always_matters(record: &MemoryRecord) -> bool {
+    record.pinned() || record.kind() == MemoryKind::Identity
 }
 
 /// How much one content shares with a query.
@@ -238,7 +254,7 @@ fn overlaps(contents: &[&str], query: &str) -> Vec<Overlap> {
             exact,
             weight: shared
                 .into_iter()
-                .map(|index| (1.0 + total / holders[index] as f64).ln())
+                .map(|index| ((total + 1.0) / holders[index] as f64).ln())
                 .sum(),
         })
         .collect()

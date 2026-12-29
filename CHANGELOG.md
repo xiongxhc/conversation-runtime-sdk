@@ -39,8 +39,10 @@ only fixes defects.
 ### Changed
 
 - Notes for long-term memory are written in the language the person used, with real dates, and leave out
-  what is already known. The model reads them back with the day each was noted.
-- Retrieval ranks a rare shared word above a common one.
+  what is already known. The model reads them back with the day each was noted, and a fact that is true
+  again gets the new day.
+- Retrieval ranks a rare shared word above a common one, and keeps room for what someone pinned and who
+  the person is.
 - A session that ends normally waits up to 2.5 seconds for what was just said to be noted.
 - The example configurations and the desktop's guided setup ask for `num_ctx = 16384` instead of 8192.
   An existing configuration keeps its value.
@@ -51,9 +53,8 @@ only fixes defects.
 
 ### Fixed
 
-- What a person said is remembered when they interrupt the answer, and when they speak again before the
-  previous exchange was read.
-- A memory of any kind that waits for approval can be approved.
+- What a person said is remembered when they interrupt the answer, when it fails, when they close the
+  app during it, and when they speak again before the previous exchange was read.
 
 ## 0.3.0 — 2026-12-28
 

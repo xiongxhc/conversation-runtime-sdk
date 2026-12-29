@@ -180,8 +180,8 @@ On a machine that is mostly the owner's this leaves many of the owner's own turn
 unnoted. `owner_note_score` lets what is said in a turn that is probably the owner's be
 noted for them. It waits for approval, unless a sure turn says it again, and the turn
 still reads no memories. Such a turn is not asked who is speaking. Once someone in a voice
-session says they are not the owner, or gives another name, only a sure voice is noted for
-the owner until the session ends. The score must lie from `possible_score` to
+session answers that they are not the owner, or gives another name, only a sure voice is
+noted for the owner until the session ends. The score must lie from `possible_score` to
 `confident_score`. Choose it from your own recordings with the speaker probe: the share of
 the owner's turns at or above it, against how often other voices, enrolled or not, reach it
 with the owner as their best match.

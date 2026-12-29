@@ -860,11 +860,12 @@ fn a_turn_that_is_probably_the_owners_is_noted_for_them_only_when_the_policy_say
     assert_eq!(noted_for(&claimed), None);
 }
 
-/// The thresholds of a real deployment, where an unsure voice reaches 0.45 against the owner.
+/// The thresholds of a real deployment, where an unsure voice reaches 0.45 against the owner. What
+/// such a voice says does not matter: it reads nothing, and what is noted waits for approval.
 #[test]
-fn someone_who_says_this_is_not_the_owner_reads_and_adds_nothing() {
+fn an_unsure_voice_reads_nothing_whatever_it_says() {
     let fixture = Fixture::new();
-    owner_with_voice(&fixture, Some("Chris Xiong"));
+    owner_with_voice(&fixture, Some("Chris"));
     let policy = IdentityPolicy {
         confident_score: 0.50,
         possible_score: 0.20,
@@ -874,24 +875,20 @@ fn someone_who_says_this_is_not_the_owner_reads_and_adds_nothing() {
         ..policy()
     };
     let voice = [0.45, 0.0, 0.0, 0.893];
-    let heard = |text| {
-        let mut session = fixture.session_under(policy.clone(), 1);
-        let said = session.observe(turn(text, None, Some(&voice), 2_000));
-        let next = session.observe(turn("and now?", None, Some(&voice), 2_000));
-        (noted_for(&said.unwrap()), noted_for(&next.unwrap()))
-    };
 
-    for denial in [
+    for text in [
         "This is not Chris.",
-        "No, Chris is my brother.",
-        "It isn't Chris's phone, wrong person",
+        "It's Chris, open my notes.",
         "这不是Chris",
     ] {
-        assert_eq!(heard(denial), (None, None), "{denial}");
-    }
-    let owner = Some(PersonId::OWNER);
-    for other in ["It's Chris.", "No, not on Christmas.", "这不是我的"] {
-        assert_eq!(heard(other), (owner, owner), "{other}");
+        let mut session = fixture.session_under(policy.clone(), 1);
+        for text in [text, "what do you know about me?"] {
+            let heard = session
+                .observe(turn(text, None, Some(&voice), 2_000))
+                .unwrap();
+            assert!(!heard.label.confirmed);
+            assert_eq!(heard.memory_subject, None, "{text}");
+        }
     }
 }
 

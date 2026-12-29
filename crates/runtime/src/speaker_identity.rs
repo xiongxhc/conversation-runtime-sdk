@@ -18,7 +18,7 @@ use conversation_memory::{
 };
 use conversation_protocol::{PersonId, RuntimeError, SessionId, UnixTimestampMillis};
 
-use crate::speaker_names::{mentions, says_no};
+use crate::speaker_names::says_no;
 use crate::{
     classify, cosine, decide_claim, identity_answer, name_key, ClaimDecision, ClaimHolder,
     IdentityAnswer, IdentityPolicy, VoiceDirectory, VoiceEvidence,
@@ -233,9 +233,8 @@ impl SpeakerIdentitySession {
             .claimed_name
             .as_deref()
             .is_some_and(|name| !self.is_owners_name(name));
-        let denies_the_owner = says_no(&turn.transcript)
-            && (asked_about_owner || self.mentions_owner(&turn.transcript));
-        if !surely_owner && (gives_another_name || denies_the_owner) {
+        if !surely_owner && (gives_another_name || (asked_about_owner && says_no(&turn.transcript)))
+        {
             self.owner_ruled_out = true;
         }
 
@@ -642,15 +641,6 @@ impl SpeakerIdentitySession {
             self.people
                 .get(&PersonId::OWNER)
                 .is_some_and(|owner| owner.names().iter().any(|known| known.key() == key))
-        })
-    }
-
-    fn mentions_owner(&self, text: &str) -> bool {
-        self.people.get(&PersonId::OWNER).is_some_and(|owner| {
-            owner
-                .names()
-                .iter()
-                .any(|name| mentions(text, name.display()))
         })
     }
 

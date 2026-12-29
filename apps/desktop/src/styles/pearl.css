@@ -1,7 +1,7 @@
-/* The companion: a pearl of celadon porcelain with an ice-crackle glaze, lit from the upper left.
-   Every measure scales with --pearl. It is calm by default; what moves says what it is doing:
-   rings travel inwards while it listens, the glaze turns while it thinks, and warm light shows
-   through the crackle and travels outwards while it speaks. */
+/* The companion: a pearl of celadon porcelain, lit from the upper left. Its ice-crackle glaze is a
+   texture to find up close, never a pattern. Every measure scales with --pearl. It is calm by
+   default; what moves says what it is doing: rings travel inwards while it listens, the glaze turns
+   while it thinks, and a warm light glows inside it while it speaks. */
 .pearl {
   --glaze-light: #f5faf5;
   --glaze-pale: #dfede4;
@@ -11,8 +11,8 @@
   --pool-light: #fbfdf6;
   --pool-deep: #86bcaa;
   --pool-cool: #c9dde6;
-  --crackle: rgb(52 92 77 / 0.3);
-  --crackle-fine: rgb(52 92 77 / 0.15);
+  --crackle: rgb(52 92 77 / 0.15);
+  --crackle-fine: rgb(52 92 77 / 0.08);
   --halo: rgb(120 178 156 / 0.42);
   --ring: rgb(96 160 136 / 0.6);
   --cast: rgb(28 64 52 / 0.32);
@@ -69,8 +69,8 @@
   width: 100%;
 }
 
-.pearl-crackle path:first-child { stroke: var(--crackle-fine); stroke-width: 0.24; }
-.pearl-crackle path:last-child { stroke: var(--crackle); stroke-width: 0.36; }
+.pearl-crackle path:first-child { stroke: var(--crackle-fine); stroke-width: 0.15; }
+.pearl-crackle path:last-child { stroke: var(--crackle); stroke-width: 0.22; }
 
 /* The glass over the glaze: the key light, the shade under it, and the light bounced off the table. */
 .pearl-body::after {
@@ -97,20 +97,25 @@
 
 .pearl[data-state="speaking"] {
   --glaze-light: #fdf9f0;
-  --glaze-pale: #eaeddd;
-  --glaze-mid: #c9d8c1;
-  --glaze-deep: #9ab99c;
-  --glaze-edge: #73967b;
+  --glaze-pale: #e8efe2;
+  --glaze-mid: #c2d9c8;
+  --glaze-deep: #8fb8a2;
+  --glaze-edge: #69977f;
   --pool-light: #fff4e2;
-  --pool-deep: var(--apricot);
-  --pool-cool: #f4cf9f;
-  --crackle: rgb(217 118 34 / 0.8);
-  --crackle-fine: rgb(226 138 60 / 0.42);
+  --lamp: #fffaf0;
+  --lamp-warm: #ffebcd;
+  --lamp-deep: rgb(248 200 142 / 0.62);
+  --crackle: rgb(140 98 58 / 0.15);
+  --crackle-fine: rgb(140 98 58 / 0.08);
   --halo: rgb(232 149 74 / 0.46);
   --ring: rgb(232 149 74 / 0.62);
 }
 
-.pearl[data-state="speaking"] .pearl-crackle { filter: drop-shadow(0 0 calc(var(--pearl) * 0.008) rgb(240 150 70 / 0.7)); }
+/* A lamp behind the porcelain: brightest below the middle, gone before the rim, which stays cool. */
+.pearl[data-state="speaking"] .pearl-pool-deep {
+  background: radial-gradient(circle closest-side at 50% 56%, var(--lamp) 0%, var(--lamp-warm) 28%, var(--lamp-deep) 52%, transparent 80%);
+  opacity: 0.94;
+}
 
 .pearl[data-state="paused"],
 .pearl[data-state="error"] {
@@ -122,8 +127,8 @@
   --pool-light: #f4f7f5;
   --pool-deep: #aab8b2;
   --pool-cool: #cdd5d8;
-  --crackle: rgb(70 84 78 / 0.28);
-  --crackle-fine: rgb(70 84 78 / 0.13);
+  --crackle: rgb(70 84 78 / 0.14);
+  --crackle-fine: rgb(70 84 78 / 0.07);
   --halo: transparent;
 }
 
@@ -143,10 +148,10 @@
 
   .pearl[data-state="speaking"] {
     --glaze-light: #fbf6ea;
-    --glaze-pale: #dfe5d0;
-    --glaze-mid: #b5c7ab;
-    --glaze-deep: #7f9f83;
-    --glaze-edge: #506f5a;
+    --glaze-pale: #d8e4d4;
+    --glaze-mid: #abc8b5;
+    --glaze-deep: #74a08a;
+    --glaze-edge: #48725f;
     --halo: rgb(243 178 113 / 0.42);
     --ring: rgb(243 178 113 / 0.6);
   }
@@ -178,7 +183,7 @@
   .pearl[data-moving][data-state="thinking"] .pearl-pool-light { animation: pearl-turn 7s linear infinite; }
 
   .pearl[data-moving][data-state="speaking"] .pearl-body { animation: pearl-speak 2.3s ease-in-out infinite; }
-  .pearl[data-moving][data-state="speaking"] .pearl-crackle { animation: pearl-glow 2.3s ease-in-out infinite; }
+  .pearl[data-moving][data-state="speaking"] .pearl-pool-deep { animation: pearl-glow 2.3s ease-in-out infinite; }
   .pearl[data-moving][data-state="speaking"] .pearl-ring { animation: pearl-send 2.8s cubic-bezier(0.2, 0.5, 0.4, 1) infinite; }
 
   .pearl[data-moving] .pearl-ring:nth-child(2) { animation-delay: -1.6s !important; }
@@ -195,4 +200,4 @@
 @keyframes pearl-gather { 0% { opacity: 0; transform: scale(1.3); } 45% { opacity: 0.85; } 100% { opacity: 0; transform: scale(1.01); } }
 @keyframes pearl-send { 0% { opacity: 0.9; transform: scale(1); } 100% { opacity: 0; transform: scale(1.32); } }
 @keyframes pearl-speak { 18% { transform: scale(1.03); } 34% { transform: scale(1.006); } 55% { transform: scale(1.036); } 74% { transform: scale(1.01); } }
-@keyframes pearl-glow { 0%, 100% { opacity: 0.72; } 18% { opacity: 1; } 34% { opacity: 0.7; } 55% { opacity: 1; } 74% { opacity: 0.78; } }
+@keyframes pearl-glow { 0%, 100% { opacity: 0.66; transform: scale(0.94); } 18% { opacity: 1; transform: scale(1.07); } 34% { opacity: 0.68; transform: scale(0.96); } 55% { opacity: 1; transform: scale(1.1); } 74% { opacity: 0.74; transform: scale(0.98); } }

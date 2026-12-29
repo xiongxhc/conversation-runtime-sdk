@@ -21,6 +21,21 @@ only fixes defects.
 
 ### Added
 
+- The desktop app is laid out as a companion and no longer as an instrument panel. It finds the local
+  models, connects by itself, keeps past chats by day in a sidebar, and starts voice with one press.
+  See [the desktop guide](apps/desktop/README.md).
+- Long-term memory in the desktop app's guided setup: a switch that creates a local store and turns
+  notes on. The chat shows what was remembered and asks about what it is unsure of.
+- `[speaker_identity]` accepts `owner_memory_score`: a turn that is probably, not surely, the owner's
+  uses the owner's memories, and what it adds waits for approval.
+- Retrieval fills the room its matches leave with general facts about the person, so "what do you know
+  about me?" has an answer.
+- A conversation remembers its last 48 to 64 exchanges, up to 32 KiB. It was the last 16. Old exchanges
+  are dropped a quarter at a time.
+- The history stays within the model's window: `num_ctx` decides how much fits. 16384 holds the longest
+  history. 8192 holds about 12 KiB of it, which is less than the 32 KiB earlier versions sent whether
+  it fitted or not, so raise `num_ctx` in an existing configuration.
+
 ### Changed
 
 - Notes for long-term memory are written in the language the person used, with real dates, and leave out

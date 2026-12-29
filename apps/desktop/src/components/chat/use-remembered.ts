@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import type { MemorySummary } from "conversation-runtime/browser";
+
 import type { DesktopSession } from "../../App.js";
-import { answerMemory, countWaiting, isWaiting } from "../memory-actions.js";
+import { answerMemory, isWaiting, readToEnd } from "../memory-actions.js";
 
 export type RememberedLine = {
   id: bigint;
@@ -23,9 +25,11 @@ export interface Remembered {
   /** Counts up with every extraction, so an open memory page knows to read again. */
   signal: number;
   clear(): void;
-  forget(id: bigint): void;
-  keep(id: bigint): void;
-  refreshWaiting(): void;
+  /** Both settle once the answer is on screen, whether it worked or not. */
+  forget(id: bigint): Promise<void>;
+  keep(id: bigint): Promise<void>;
+  /** The memories were changed somewhere else. */
+  refresh(): void;
 }
 
 /**
@@ -51,7 +55,8 @@ export function useRemembered({
   const [signal, setSignal] = useState(0);
   const held = useRef<{ count: number; afterTurnId: string | undefined }>({ count: 0, afterTurnId: undefined });
   const generation = useRef(0);
-  const neverRead = useRef(true);
+  /** The list has to be read: at the start, after a change, and when a read did not get through. */
+  const readDue = useRef(true);
   const canReadRef = useRef(canRead);
   const linesRef = useRef(lines);
   const onRememberedRef = useRef(onRemembered);
@@ -83,8 +88,11 @@ export function useRemembered({
           afterTurnId,
         }))]);
       }
-      const total = await countWaiting(session, page);
-      if (run === generation.current) setWaiting(total);
+      const records = await readToEnd(session, page);
+      if (run !== generation.current) return;
+      readDue.current = false;
+      setWaiting(records.filter(isWaiting).length);
+      setLines((current) => settle(current, records));
     } catch {
       // A reply or voice may have started in the meantime; then it is read afterwards.
       if (run !== generation.current || !canReadRef.current || count === 0) return;
@@ -96,14 +104,13 @@ export function useRemembered({
   useLayoutEffect(() => session.onMemoryExtracted((summary) => {
     if (held.current.count === 0) held.current.afterTurnId = currentTurnIdRef.current();
     held.current.count += summary.created;
+    readDue.current = true;
     setSignal((value) => value + 1);
     onRememberedRef.current();
     if (canReadRef.current) void read();
   }), [read, session]);
   useEffect(() => {
-    if (!enabled || !canRead || (!neverRead.current && held.current.count === 0)) return;
-    neverRead.current = false;
-    void read();
+    if (enabled && canRead && readDue.current) void read();
   }, [canRead, enabled, read]);
 
   const answer = async (id: bigint, choice: "keep" | "forget") => {
@@ -124,6 +131,10 @@ export function useRemembered({
     } else {
       update({ status: outcome.kind === "gone" ? "gone" : "failed" });
     }
+    refresh();
+  };
+  const refresh = () => {
+    readDue.current = true;
     if (canReadRef.current) void read();
   };
 
@@ -136,10 +147,26 @@ export function useRemembered({
       setLines([]);
       setUnread(false);
     },
-    forget: (id) => void answer(id, "forget"),
-    keep: (id) => void answer(id, "keep"),
-    refreshWaiting: () => {
-      if (canReadRef.current) void read();
-    },
+    forget: (id) => answer(id, "forget"),
+    keep: (id) => answer(id, "keep"),
+    refresh,
   };
+}
+
+/** What the lines say once the whole list was read: a memory may have been answered on its page. */
+function settle(lines: readonly RememberedLine[], records: readonly MemorySummary[]): RememberedLine[] {
+  const stored = new Map(records.map((record) => [record.id, record]));
+  return lines.flatMap((line) => {
+    // The answer given here stays in sight, and one on its way is settled by its own result.
+    if (line.status === "gone" || line.status === "working") return [line];
+    const record = stored.get(line.id);
+    return record
+      ? [{
+        ...line,
+        text: record.contentPreview,
+        question: isWaiting(record),
+        updatedAtMs: record.updatedAtMs,
+      }]
+      : [];
+  });
 }

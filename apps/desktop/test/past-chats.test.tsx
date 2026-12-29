@@ -83,6 +83,13 @@ describe("the list", () => {
     expect(await screen.findByText("That chat no longer exists.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open Saved conversation" })).toBeNull();
   });
+
+  it("puts the cursor in the field when a new chat is started from an old one", async () => {
+    renderApp({ historyStore: new FakeHistoryStore([storedConversation()]) });
+    await openChat("Saved conversation");
+    fireEvent.click(button("New chat"));
+    await waitFor(() => expect(document.activeElement).toBe(message()));
+  });
 });
 
 describe("deleting", () => {
@@ -160,6 +167,7 @@ describe("deleting", () => {
     }
     expect(await screen.findByLabelText("Message")).toBeTruthy();
     expect(historyStore.deleted).toEqual(["saved-conversation"]);
+    await waitFor(() => expect(document.activeElement).toBe(message()));
   });
 
   it("makes the assistant forget the current chat when that is the one deleted", async () => {
@@ -183,7 +191,8 @@ describe("deleting", () => {
   it("deletes the current chat after its pending save, and stores what follows as another one", async () => {
     const historyStore = new FakeHistoryStore();
     const session = new FakeSession(localState());
-    renderApp({ historyStore, session });
+    const connect = vi.fn().mockResolvedValueOnce(session).mockResolvedValueOnce(new FakeSession(localState()));
+    renderApp({ connectSession: connect, historyStore });
     await ready();
     const first = conversationTurn(1n, "First question", "First answer");
     act(() => session.emit(localState({ turns: [first] })));
@@ -207,8 +216,73 @@ describe("deleting", () => {
     await waitFor(() => expect(historyStore.saved.at(-1)!.turns.map((turn) => turn.transcript)).toEqual(["Third question"]));
     expect(historyStore.saved.at(-1)!.id).not.toBe(deletedId);
     expect(historyStore.operations.slice(-3, -1)).toEqual([`save:${deletedId}`, `delete:${deletedId}`]);
-    // Too late to make the runtime forget: a reply was running.
+    // Now that nothing runs, the assistant is made to forget it too.
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(session.close).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["a reply runs", localState({ phase: "streaming" }), localState()],
+    ["voice runs", configuredVoiceState({ voice: activeVoice() }), configuredVoiceState()],
+  ])("makes the assistant forget a chat deleted while %s, as soon as it can", async (_name, busy, idle) => {
+    const historyStore = new FakeHistoryStore();
+    const session = new FakeSession({ ...busy, phase: "ready", voice: idle.voice });
+    const connect = vi.fn().mockResolvedValueOnce(session).mockResolvedValueOnce(new FakeSession(localState()));
+    renderApp({ connectSession: connect, historyStore });
+    await ready();
+    const turns = [conversationTurn(1n, "Secret", "Noted")];
+    act(() => session.emit({ ...busy, turns }));
+    await waitFor(() => expect(historyStore.saved).toHaveLength(1));
+    fireEvent.click(button("Delete Secret"));
+    fireEvent.click(button("Delete"));
+    await waitFor(() => expect(historyStore.deleted).toHaveLength(1));
+    expect(screen.queryByText("Noted")).toBeNull();
     expect(session.close).not.toHaveBeenCalled();
+
+    act(() => session.emit({ ...idle, turns }));
+
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(session.close).toHaveBeenCalledOnce();
+    expect(historyStore.saved).toHaveLength(1);
+  });
+
+  it("does not bring a deleted chat back by trying its save again", async () => {
+    const historyStore = new FakeHistoryStore();
+    const session = new FakeSession(localState());
+    const connect = vi.fn().mockResolvedValueOnce(session).mockResolvedValueOnce(new FakeSession(localState()));
+    renderApp({ connectSession: connect, historyStore });
+    await ready();
+    const secret = conversationTurn(1n, "Secret", "Noted");
+    act(() => session.emit(localState({ turns: [secret] })));
+    await waitFor(() => expect(historyStore.saved).toHaveLength(1));
+    historyStore.failNextSaves(1);
+    act(() => session.emit(localState({ turns: [secret, conversationTurn(2n, "More", "Of it")] })));
+    await screen.findByText("This chat could not be saved on this Mac.");
+    fireEvent.click(button("Delete Secret"));
+    fireEvent.click(button("Delete"));
+
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(await historyStore.list()).toEqual([]);
+  });
+
+  it("shows what was said after the deletion again once the assistant has forgotten the rest", async () => {
+    const historyStore = new FakeHistoryStore();
+    const session = new FakeSession(configuredVoiceState());
+    const connect = vi.fn().mockResolvedValueOnce(session).mockResolvedValueOnce(new FakeSession(continuationReadyState()));
+    renderApp({ connectSession: connect, historyStore });
+    await ready();
+    const secret = conversationTurn(1n, "Secret", "Noted");
+    act(() => session.emit(configuredVoiceState({ turns: [secret], voice: activeVoice() })));
+    await waitFor(() => expect(historyStore.saved).toHaveLength(1));
+    fireEvent.click(button("Delete Secret"));
+    fireEvent.click(button("Delete"));
+    await waitFor(() => expect(historyStore.deleted).toHaveLength(1));
+    const turns = [secret, conversationTurn(2n, "Something else", "Sure")];
+    act(() => session.emit(configuredVoiceState({ turns, voice: activeVoice() })));
+    act(() => session.emit(configuredVoiceState({ turns })));
+
+    expect(await screen.findByRole("heading", { name: "Something else" })).toBeTruthy();
+    expect(connect).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -88,6 +88,9 @@ export function VoiceFocus({
           <Pearl moving size="var(--voice-pearl)" state={pearlState(voice)} />
         )}
         <p aria-live="polite" className="voice-state">{voiceStateLabel(voice)}</p>
+        {voice.session === "starting" ? (
+          <p className="voice-hint voice-hint-late">If macOS asks, let me use the microphone.</p>
+        ) : null}
         {problem ? (
           <div className="voice-problem">
             <p role="alert">{problem}</p>

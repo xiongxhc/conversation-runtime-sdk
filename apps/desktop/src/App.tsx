@@ -23,6 +23,7 @@ import {
 } from "./preferences/setup.js";
 import {
   ConversationSession,
+  NotLocalOnlyError,
   type CarriedConversationContext,
   type ConversationSessionState,
 } from "./runtime/conversation-session.js";
@@ -82,13 +83,17 @@ export function App({
   storage = window.localStorage,
 }: AppProps) {
   const [setupPaths, setSetupPaths] = useState(() => loadSetupPaths(storage));
-  const [connection, setConnection] = useState<{ session: DesktopSession; openChatId?: string; run: number }>();
+  const [connection, setConnection] =
+    useState<{ session: DesktopSession; draft: string; openChatId?: string; run: number }>();
   /** What is shown while no assistant is connected. */
   const [place, setPlace] = useState<"setup" | "launch">(() => hasPaths(setupPaths) ? "launch" : "setup");
   const [problem, setProblem] = useState<string>();
   const [connecting, setConnecting] = useState(place === "launch");
   const latestConnectionRequest = useRef(0);
   const connectionAbort = useRef<AbortController | undefined>(undefined);
+  /** What goes with the person from one connection to the next. */
+  const keptDraft = useRef("");
+  const pastChatOnScreen = useRef<string | undefined>(undefined);
 
   const connect = async (paths: RuntimePaths, options: { openChatId?: string; save?: boolean } = {}) => {
     const requestId = ++latestConnectionRequest.current;
@@ -106,11 +111,13 @@ export function App({
         await session.close().catch(() => undefined);
         return;
       }
-      if (!isVerifiedLocalOnly(session.state)) {
-        await session.close().catch(() => undefined);
-        throw new Error("The runtime did not verify local-only execution.");
-      }
-      setConnection({ session, openChatId: options.openChatId, run: requestId });
+      setConnection({
+        session,
+        draft: keptDraft.current,
+        openChatId: options.openChatId ?? pastChatOnScreen.current,
+        run: requestId,
+      });
+      keptDraft.current = "";
     } catch (error) {
       if (requestId !== latestConnectionRequest.current || abort.signal.aborted) return;
       setConnection(undefined);
@@ -138,15 +145,25 @@ export function App({
     return (
       <Workspace
         historyStore={historyStore}
+        initialDraft={connection.draft}
         // Another connection is another conversation: nothing of the last one may stay behind.
         key={connection.run}
         onChangeSetup={() => leaveFor("setup")}
-        onDisconnected={() => leaveFor("launch")}
-        onNewChat={() => {
-          setPlace("launch");
-          void connect(setupPaths);
+        onCancelNewChat={() => {
+          cancel();
+          leaveFor("launch");
         }}
-        onRestart={(openChatId) => {
+        onDisconnected={() => leaveFor("launch")}
+        onNewChat={({ draft, openChatId }) => {
+          keptDraft.current = draft;
+          setPlace("launch");
+          void connect(setupPaths, { openChatId });
+        }}
+        onPastChat={(id) => {
+          pastChatOnScreen.current = id;
+        }}
+        onRestart={({ draft, openChatId }) => {
+          keptDraft.current = draft;
           leaveFor("launch");
           void connect(setupPaths, { openChatId });
         }}
@@ -202,25 +219,12 @@ function connectionGuidance(error: unknown): string {
         return "The assistant could not be opened. Check the runtime program and the configuration file in your setup.";
     }
   }
+  if (error instanceof NotLocalOnlyError) {
+    return "This setup does not keep everything on this Mac, so I did not connect. Choose one that does.";
+  }
   const message = error instanceof Error ? error.message : "";
   if (/stdout ended|process exited|before ready/i.test(message)) {
     return "The assistant stopped before it was ready. Make sure Ollama is running and your configuration file is correct, then try again.";
   }
-  if (message === "The runtime did not verify local-only execution.") {
-    return "This setup does not keep everything on this Mac, so I did not connect. Choose one that does.";
-  }
   return "The assistant could not start. Make sure Ollama is running, then try again.";
-}
-
-function isVerifiedLocalOnly(state: ConversationSessionState): boolean {
-  const status = state.status as unknown as {
-    privacyMode?: unknown;
-    languageLocation?: unknown;
-    telemetryEnabled?: unknown;
-  };
-  return (
-    status.privacyMode === "local_only" &&
-    status.languageLocation === "local" &&
-    status.telemetryEnabled === false
-  );
 }

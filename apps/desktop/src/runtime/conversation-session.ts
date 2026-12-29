@@ -74,6 +74,9 @@ type SessionListener = (state: ConversationSessionState) => void;
 const voiceCleanupTimeoutMs = 2_000;
 const lastHeardTranscriptCharacters = 160;
 
+/** The runtime sends something off this Mac, or does not say that it does not. */
+export class NotLocalOnlyError extends Error {}
+
 export class ConversationSession {
   private readonly listeners = new Set<SessionListener>();
   private readonly turns: ConversationTurnState[] = [];
@@ -372,7 +375,7 @@ export class ConversationSession {
 
   private async closeSession(): Promise<void> {
     await withTimeout(this.stopVoice(), voiceCleanupTimeoutMs);
-    this.phase = "closed";
+    if (this.phase !== "failed") this.phase = "closed";
     this.activeTurn = undefined;
     this.activeTurnSource = undefined;
     this.voice = {
@@ -404,7 +407,7 @@ export class ConversationSession {
   }
 
   private applyEvent(state: ConversationTurnState, event: RuntimeEvent): void {
-    if (this.phase === "closed") {
+    if (this.phase === "closed" || this.phase === "failed") {
       return;
     }
     switch (event.type) {
@@ -455,7 +458,7 @@ export class ConversationSession {
   }
 
   private applyVoiceEvent(event: VoiceSessionEvent): void {
-    if (this.phase === "closed") {
+    if (this.phase === "closed" || this.phase === "failed") {
       return;
     }
     switch (event.type) {
@@ -637,11 +640,11 @@ export class ConversationSession {
   }
 
   private ensureOpen(): void {
-    if (this.phase === "closed" || this.closePromise) {
-      throw new Error("conversation session is closed");
-    }
     if (this.phase === "failed") {
       throw this.error ?? new Error("conversation session failed");
+    }
+    if (this.phase === "closed" || this.closePromise) {
+      throw new Error("conversation session is closed");
     }
   }
 
@@ -698,6 +701,9 @@ export class ConversationSession {
       partialTranscript: "",
     };
     this.publish();
+    // Nothing can use the gateway any more, and it may still hold the microphone.
+    this.closePromise ??= this.closeSession();
+    void this.closePromise.catch(() => undefined);
   }
 
   private publish(): void {
@@ -727,7 +733,7 @@ function validateLocalStatus(status: RuntimeStatus): void {
     value.languageLocation !== "local" ||
     value.telemetryEnabled !== false
   ) {
-    throw new Error("runtime must report a local-only status");
+    throw new NotLocalOnlyError("runtime must report a local-only status");
   }
 }
 

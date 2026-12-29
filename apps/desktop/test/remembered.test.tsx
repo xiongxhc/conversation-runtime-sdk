@@ -11,6 +11,8 @@ import {
   conversationTurn,
   FakeSession,
   memoryState,
+  message,
+  personaState,
   ready,
   renderApp,
 } from "./support.js";
@@ -64,7 +66,10 @@ describe("remembered lines", () => {
 
   it("keeps, declines and forgets with the revision that was read", async () => {
     const session = await remember([sister, coffee]);
-    session.approveMemory.mockResolvedValue(inspectionOf({ ...sister, state: "active" }, 4n));
+    session.approveMemory.mockImplementation(async () => {
+      session.listMemories.mockResolvedValue({ records: [{ ...sister, state: "active" }, coffee], nextCursor: null });
+      return inspectionOf({ ...sister, state: "active" }, 4n);
+    });
     session.deleteMemory.mockResolvedValue(9n);
 
     fireEvent.click(within(line("Has a sister")).getByRole("button", { name: "Keep" }));
@@ -142,5 +147,88 @@ describe("remembered lines", () => {
     session.listMemories.mockResolvedValue({ records: [coffee], nextCursor: null });
     await act(async () => session.emitMemoryExtracted({ created: 1, activated: 1, pendingApproval: 0 }));
     expect(await screen.findByText("Likes pour-over coffee")).toBeTruthy();
+  });
+
+  it("shows the new fact and not an older one that was only given a new date", async () => {
+    const redated = summary(3n, "Lives in Oslo", { updatedAtMs: 1_750_000_000_900n });
+    await remember([summary(9n, "Works nights now", { updatedAtMs: 1_750_000_001_000n }), redated, coffee], 1);
+    expect(screen.getByText("Works nights now")).toBeTruthy();
+    expect(screen.queryByText("Lives in Oslo")).toBeNull();
+    expect(screen.queryByText("Likes pour-over coffee")).toBeNull();
+  });
+
+  it.each(["Keep", "Don't keep"])("follows an answer given on the Memory page: %s", async (choice) => {
+    const session = await remember([sister, coffee]);
+    session.approveMemory.mockImplementation(async () => {
+      const kept = { ...sister, state: "active" as const };
+      session.listMemories.mockResolvedValue({ records: [kept, coffee], nextCursor: null });
+      return inspectionOf(kept, 4n);
+    });
+    session.deleteMemory.mockImplementation(async () => {
+      session.listMemories.mockResolvedValue({ records: [coffee], nextCursor: null });
+      return 9n;
+    });
+    fireEvent.click(button(/^Memory/));
+    fireEvent.click(await screen.findByRole("button", { name: choice }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: choice })).toBeNull());
+    fireEvent.click(button("Open I like pour-over"));
+
+    await screen.findByLabelText("Message");
+    if (choice === "Keep") expect(line("Has a sister").textContent).toContain("Remembered:");
+    else expect(screen.queryByText("Has a sister")).toBeNull();
+    expect(screen.queryByText(/Should I remember this/, { selector: "li p" })).toBeNull();
+    expect(line("Likes pour-over coffee").textContent).toContain("Remembered:");
+  });
+
+  it("does not take a line away because the list was only read in part", async () => {
+    const session = await remember([coffee]);
+    session.listMemories
+      .mockResolvedValueOnce({ records: [sister], nextCursor: { beforeId: 8n } })
+      .mockResolvedValueOnce({ records: [coffee], nextCursor: null });
+    await act(async () => session.emitMemoryExtracted({ created: 1, activated: 0, pendingApproval: 1 }));
+    expect(line("Likes pour-over coffee")).toBeTruthy();
+    expect(line("Has a sister")).toBeTruthy();
+  });
+
+  it("moves the focus on after an answer", async () => {
+    const session = await remember([sister, coffee]);
+    session.approveMemory.mockResolvedValue(inspectionOf({ ...sister, state: "active" }, 4n));
+    session.deleteMemory.mockResolvedValue(9n);
+    const press = (text: string, name: string) => {
+      const target = within(line(text)).getByRole("button", { name });
+      target.focus();
+      fireEvent.click(target);
+    };
+    press("Likes pour-over coffee", "Forget");
+    await waitFor(() => expect(document.activeElement).toBe(within(line("Has a sister")).getByRole("button", { name: "Keep" })));
+    session.listMemories.mockResolvedValue({ records: [{ ...sister, state: "active" }], nextCursor: null });
+    press("Has a sister", "Keep");
+    await waitFor(() => expect(document.activeElement).toBe(within(line("Has a sister")).getByRole("button", { name: "Forget" })));
+    press("Has a sister", "Forget");
+    await waitFor(() => expect(document.activeElement).toBe(message()));
+  });
+
+  it("starts without lines in another chat", async () => {
+    const session = new FakeSession(memoryState());
+    session.getPersona.mockResolvedValue(personaState());
+    session.updatePersona.mockImplementation(async (persona) => persona);
+    renderApp({ session });
+    await ready();
+    session.listMemories.mockResolvedValue({ records: [coffee], nextCursor: null });
+    // Noted from the chat before this one, so it stands above everything said here.
+    await act(async () => session.emitMemoryExtracted({ created: 1, activated: 1, pendingApproval: 0 }));
+    act(() => session.emit(memoryState({ turns: said })));
+    expect(line("Likes pour-over coffee")).toBeTruthy();
+
+    fireEvent.click(button("Personality"));
+    fireEvent.click(await screen.findByRole("radio", { name: /^Straight answers/ }));
+    fireEvent.click(button("Save"));
+    await waitFor(() => expect(session.updatePersona).toHaveBeenCalled());
+    fireEvent.click(button("New chat"));
+    await screen.findByLabelText("Message");
+    act(() => session.emit(memoryState({ turns: [...said, conversationTurn(2n, "Hello again", "Hello")] })));
+
+    expect(within(screen.getByRole("log")).getByText("Hello again")).toBeTruthy();
+    expect(screen.queryByText("Likes pour-over coffee")).toBeNull();
   });
 });

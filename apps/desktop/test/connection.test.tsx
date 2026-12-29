@@ -1,15 +1,19 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App, type DesktopSession } from "../src/App.js";
 import { preferencesStorageKey } from "../src/preferences/preferences.js";
 import { setupStorageKey } from "../src/preferences/setup.js";
-import type { ConversationSessionState } from "../src/runtime/conversation-session.js";
+import { ConversationSession } from "../src/runtime/conversation-session.js";
 import { RuntimeOpenError, type RuntimePaths } from "../src/runtime/tauri-transport.js";
+import { InMemoryTransport, localStatus } from "./in-memory-transport.js";
 import {
+  activeVoice,
   button,
+  configuredVoiceState,
   continuationReadyState,
   continuedConversation,
   conversationTurn,
@@ -26,10 +30,12 @@ import {
   ready,
   renderApp,
   savedPaths,
+  storedConversation,
 } from "./support.js";
 
 afterEach(() => {
   cleanup();
+  clearMocks();
   vi.useRealTimers();
 });
 
@@ -122,15 +128,39 @@ describe("starting the app", () => {
     expect(screen.getByLabelText("Runtime program")).toHaveProperty("value", savedPaths.gatewayPath);
   });
 
-  it("refuses a session that does not verify local-only execution", async () => {
-    const session = new FakeSession(localState({
-      status: { ...localState().status, privacyMode: "remote" } as unknown as ConversationSessionState["status"],
-    }));
-    renderApp({ session });
+  it("says why it does not connect to a runtime that sends something off this Mac", async () => {
+    const transport = new InMemoryTransport({
+      ...localStatus,
+      profile: "online",
+      last_context_seed_operation_id: null,
+      privacy_mode: "hybrid",
+      language_location: "remote",
+      components: [{ kind: "language_model", execution_location: "remote", provider_label: "Remote language" }],
+    }, 3);
+    transport.ready();
+    renderApp({ connectSession: () => ConversationSession.connect(transport) });
 
     expect((await screen.findByRole("alert")).textContent).toContain("does not keep everything on this Mac");
     expect(screen.queryByLabelText("Message")).toBeNull();
-    expect(session.close).toHaveBeenCalledOnce();
+    expect(transport.closeCalls).toBe(1);
+  });
+
+  it("stops the program it has started when the start is cancelled", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const commands: string[] = [];
+    mockIPC((command) => {
+      commands.push(command);
+    });
+    const storage = memoryStorage();
+    storage.setItem(setupStorageKey, JSON.stringify({ version: 1, ...savedPaths }));
+    render(<App historyStore={new FakeHistoryStore()} setupClient={fakeSetupClient()} storage={storage} />);
+    await waitFor(() => expect(commands).toContain("open_runtime"));
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(commands).not.toContain("close_runtime");
+
+    fireEvent.click(button("Cancel"));
+
+    await waitFor(() => expect(commands).toContain("close_runtime"));
   });
 });
 
@@ -326,5 +356,160 @@ describe("leaving and failing", () => {
     await waitFor(() => expect(button("Send").disabled).toBe(false));
     expect(screen.getByText("Your past chats could not be read.")).toBeTruthy();
     expect(isOff("Memory")).toBe(false);
+  });
+});
+
+describe("what must not be lost on the way out", () => {
+  const ways = ["New chat", "Restart", "Change setup", "Disconnect"] as const;
+  const said = [conversationTurn(1n, "Last words", "Heard")];
+
+  /** Presses the way out, and tells whether the app has left the chat behind. */
+  function leaving(way: (typeof ways)[number], connect: ReturnType<typeof vi.fn>) {
+    return {
+      press() {
+        if (way === "Disconnect" || way === "Change setup") fireEvent.click(button("Private"));
+        fireEvent.click(button(way));
+      },
+      done: () => way === "Disconnect"
+        ? screen.queryByRole("heading", { name: "Not connected" }) !== null
+        : way === "Change setup"
+          ? screen.queryByRole("heading", { name: /^Let's get/ }) !== null
+          : connect.mock.calls.length === 2,
+    };
+  }
+  const chat = (way: (typeof ways)[number]) => localState({
+    turns: said,
+    ...(way === "Restart" ? { phase: "failed" as const, error: new Error("gone") } : {}),
+  });
+  const aMoment = () => act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+
+  it.each(ways.flatMap((way) => (["before", "while"] as const).map((when) => [way, when] as const)))(
+    "waits for the save on %s that began %s it closes",
+    async (way, when) => {
+      const historyStore = new FakeHistoryStore();
+      const session = new FakeSession(localState());
+      const { connect } = renderApp({ historyStore, session });
+      await ready();
+      let save = when === "before" ? historyStore.pauseNextSave() : undefined;
+      act(() => session.emit(chat(way)));
+      if (when === "while") {
+        await waitFor(() => expect(historyStore.saved).toHaveLength(1));
+        save = historyStore.pauseNextSave();
+        session.close.mockImplementation(async () => {
+          session.emit({ ...session.state, phase: "closed" });
+        });
+      }
+      const exit = leaving(way, connect);
+      exit.press();
+      await aMoment();
+      expect(exit.done()).toBe(false);
+
+      await act(async () => save!.resolve());
+
+      await waitFor(() => expect(exit.done()).toBe(true));
+      expect(historyStore.saved.at(-1)!.turns.map((turn) => turn.transcript)).toEqual(["Last words"]);
+    },
+  );
+
+  it.each(ways)("tries a chat that could not be saved again on %s, and stays when it still cannot", async (way) => {
+    const historyStore = new FakeHistoryStore();
+    const session = new FakeSession(localState());
+    const { connect } = renderApp({ historyStore, session });
+    await ready();
+    historyStore.failNextSaves(3);
+    act(() => session.emit(chat(way)));
+    expect(await screen.findByText("This chat could not be saved on this Mac.")).toBeTruthy();
+    const exit = leaving(way, connect);
+
+    exit.press();
+    expect(await screen.findByText(/^I could not save this chat/)).toBeTruthy();
+    fireEvent.click(button("Try again"));
+    await aMoment();
+    expect(screen.getByText(/^I could not save this chat/)).toBeTruthy();
+    expect(exit.done()).toBe(false);
+    expect(session.close).not.toHaveBeenCalled();
+    expect(within(screen.getByRole("log")).getByText("Heard")).toBeTruthy();
+
+    fireEvent.click(button("Try again"));
+    await waitFor(() => expect(exit.done()).toBe(true));
+    expect(historyStore.saved.at(-1)!.turns[0]!.response).toBe("Heard");
+  });
+
+  it("goes on without saving only when told to", async () => {
+    const historyStore = new FakeHistoryStore();
+    const session = new FakeSession(localState());
+    const { connect } = renderApp({ historyStore, session });
+    await ready();
+    historyStore.failNextSaves(100);
+    act(() => session.emit(chat("New chat")));
+    await screen.findByText("This chat could not be saved on this Mac.");
+    fireEvent.click(button("New chat"));
+    fireEvent.click(await screen.findByRole("button", { name: "Go on without saving" }));
+
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(historyStore.saved).toHaveLength(0);
+  });
+
+  it("reads the past chats again when asked", async () => {
+    const historyStore = new FakeHistoryStore([storedConversation()]);
+    const list = historyStore.pauseNextList();
+    renderApp({ historyStore });
+    await act(async () => list.reject(new Error("history unavailable")));
+    expect(await screen.findByText("Your past chats could not be read.")).toBeTruthy();
+
+    fireEvent.click(button("Try again"));
+
+    expect(await screen.findByRole("button", { name: "Open Saved conversation" })).toBeTruthy();
+    expect(screen.queryByText("Your past chats could not be read.")).toBeNull();
+  });
+});
+
+describe("on every page", () => {
+  async function openPage(page: string) {
+    await ready();
+    if (page === "Memory") {
+      fireEvent.click(button("Memory"));
+      expect(screen.getByText("Memory is off.")).toBeTruthy();
+    } else {
+      fireEvent.click(await screen.findByRole("button", { name: "Open Saved conversation" }));
+      await screen.findByRole("heading", { name: "Saved conversation" });
+    }
+  }
+
+  it.each(["Memory", "a past chat"])("shows that the microphone is on: %s", async (page) => {
+    const session = new FakeSession(configuredVoiceState({ voice: activeVoice() }));
+    renderApp({ historyStore: new FakeHistoryStore([storedConversation()]), session });
+    await openPage(page);
+    fireEvent.click(within(screen.getByRole("region", { name: "Voice" })).getByRole("button", { name: "End" }));
+    expect(session.stopVoice).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Memory", "a past chat"])("offers Restart and Change setup after a failure: %s", async (page) => {
+    const session = new FakeSession(localState());
+    const { connect } = renderApp({ historyStore: new FakeHistoryStore([storedConversation()]), session });
+    await openPage(page);
+    act(() => session.emit(localState({ phase: "failed", error: new Error("gone") })));
+    const fault = screen.getByRole("alert");
+    expect(within(fault).getByRole("button", { name: "Change setup" })).toBeTruthy();
+    fireEvent.click(within(fault).getByRole("button", { name: "Restart" }));
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    // Back to what was being read.
+    if (page !== "Memory") expect(await screen.findByRole("heading", { name: "Saved conversation" })).toBeTruthy();
+  });
+
+  it("does not speak of a new chat while it only stops", async () => {
+    const historyStore = new FakeHistoryStore();
+    const session = new FakeSession(localState());
+    renderApp({ historyStore, session });
+    await ready();
+    const save = historyStore.pauseNextSave();
+    act(() => session.emit(localState({ turns: [conversationTurn(1n, "Hello", "Hi")] })));
+    fireEvent.click(button("Private"));
+    fireEvent.click(button("Disconnect"));
+    expect(screen.queryByText(/new chat ready/)).toBeNull();
+    expect(within(screen.getByRole("log")).getByText("Hi")).toBeTruthy();
+    await act(async () => save.resolve());
   });
 });

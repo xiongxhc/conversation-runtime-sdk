@@ -258,4 +258,21 @@ describe("details", () => {
     expect(await screen.findByText(text)).toBeTruthy();
     expect(session.listMemories).toHaveBeenCalledTimes(reads);
   });
+
+  it("finishes reading the details when the list is read again meanwhile", async () => {
+    const session = new FakeSession(memoryState());
+    session.listMemories.mockResolvedValue({ records: [coffee], nextCursor: null });
+    const details = deferred<MemoryInspection>();
+    session.inspectMemory.mockReturnValue(details.promise);
+    const page = (refreshSignal: number) => (
+      <MemoryPane available canChange onChanged={vi.fn()} onChangeSetup={vi.fn()} refreshSignal={refreshSignal} session={session} />
+    );
+    const view = render(page(0));
+    fireEvent.click(await screen.findByRole("button", { name: /^Likes pour-over coffee/ }));
+    expect(screen.getByText("Reading…")).toBeTruthy();
+    view.rerender(page(1));
+    await act(async () => details.resolve(inspection(coffee)));
+    expect(screen.queryByText("Reading…")).toBeNull();
+    expect(screen.getByRole("group", { name: "Details" })).toBeTruthy();
+  });
 });

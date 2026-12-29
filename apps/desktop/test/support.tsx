@@ -143,6 +143,7 @@ export class FakeHistoryStore implements ConversationHistoryStore {
   private nextSave: ReturnType<typeof deferred<void>> | undefined;
   private deleteFailure: Error | undefined;
   private prepareFailure: Error | undefined;
+  private failingSaves = 0;
   private continuationSequence = 0;
 
   constructor(initial: ConversationHistory[] = []) {
@@ -175,6 +176,10 @@ export class FakeHistoryStore implements ConversationHistoryStore {
     const pendingSave = this.nextSave;
     this.nextSave = undefined;
     await pendingSave?.promise;
+    if (this.failingSaves > 0) {
+      this.failingSaves -= 1;
+      throw new Error("conversation history database operation failed");
+    }
     if (write.turns.length > 512) throw new Error("conversation history turn count is invalid");
     const existing = this.conversations.get(write.id);
     if (existing && existing.revision !== expectedRevision) {
@@ -293,6 +298,10 @@ export class FakeHistoryStore implements ConversationHistoryStore {
 
   failNextDelete(error = new Error("conversation history database operation failed")) {
     this.deleteFailure = error;
+  }
+
+  failNextSaves(count: number) {
+    this.failingSaves = count;
   }
 
   failNextPrepare(error: Error) {

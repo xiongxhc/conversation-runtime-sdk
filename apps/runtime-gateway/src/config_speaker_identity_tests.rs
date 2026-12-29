@@ -155,7 +155,7 @@ fn settings_carry_the_key_the_policy_and_the_wait() {
             min_sample_ms: 1_500,
             maturity_speech_ms: 5_000,
             refinement_cap: 3,
-            owner_memory_score: None,
+            owner_note_score: None,
         }
     );
     assert_eq!(settings.wait, Duration::from_millis(1_000));
@@ -171,22 +171,19 @@ fn settings_carry_the_key_the_policy_and_the_wait() {
 }
 
 #[test]
-fn the_owner_memory_score_is_optional_and_reaches_the_policy() {
+fn the_owner_note_score_is_optional_and_reaches_the_policy() {
     let key_env = "CONVERSATION_TEST_SPEAKER_IDENTITY_KEY_OWNER_MEMORY";
     std::env::set_var(key_env, SPEAKER_KEY);
     let fixture = tempfile::tempdir().unwrap();
     let (_, store) = initialized_store(fixture.path());
     let settings = |value: &str| {
-        let text = format!("{}\nowner_memory_score = {value}\n", section(key_env));
+        let text = format!("{}\nowner_note_score = {value}\n", section(key_env));
         toml::from_str::<SpeakerIdentityConfig>(&text)
             .unwrap()
             .settings(&store)
     };
 
-    assert_eq!(
-        settings("0.7").unwrap().policy.owner_memory_score,
-        Some(0.7)
-    );
+    assert_eq!(settings("0.7").unwrap().policy.owner_note_score, Some(0.7));
     assert!(settings("0.2").is_err(), "below possible_score");
 }
 

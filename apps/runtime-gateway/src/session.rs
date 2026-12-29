@@ -2884,10 +2884,10 @@ fn exchange_observation(
         VoiceSessionEvent::SpeakerIdentified {
             turn_id,
             confirmed,
-            memory_subject,
+            note_subject,
             ..
         } => {
-            exchange.identified(*turn_id, *memory_subject, *confirmed);
+            exchange.identified(*turn_id, *note_subject, *confirmed);
             None
         }
         VoiceSessionEvent::Turn {
@@ -2916,7 +2916,7 @@ fn exchange_observation(
 #[derive(Default)]
 struct VoiceExchange {
     spoken: Option<Spoken>,
-    /// Speaker identity is on: only a turn whose own label names whose memories it uses is
+    /// Speaker identity is on: only a turn whose own label says who its notes are about is
     /// extracted.
     identity: bool,
     speaker: Option<(TurnId, Option<PersonId>, bool)>,
@@ -4686,7 +4686,7 @@ mod tests {
                 min_sample_ms: 1_500,
                 maturity_speech_ms: 5_000,
                 refinement_cap: 3,
-                owner_memory_score: None,
+                owner_note_score: None,
             },
             Duration::from_millis(100),
             Arc::clone(&audio) as _,
@@ -12628,7 +12628,7 @@ mod voice_exchange_tests {
             turn_id: TurnId::new(1),
             person: Some(jack()),
             confirmed: true,
-            memory_subject: Some(jack()),
+            note_subject: Some(jack()),
         };
         let late = VoiceSessionEvent::IdentityLate {
             session_id: SessionId::new(1),
@@ -12658,7 +12658,7 @@ mod voice_exchange_tests {
                 turn_id: TurnId::new(1),
                 person: Some(jack()),
                 confirmed: true,
-                memory_subject: Some(jack()),
+                note_subject: Some(jack()),
             },
             VoiceSessionEvent::Turn {
                 session_id,

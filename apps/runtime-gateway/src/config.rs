@@ -2771,7 +2771,7 @@ struct SpeakerIdentityConfig {
     /// The score from which a turn that is probably, not surely, the owner's uses the owner's
     /// memories; what it adds waits for approval. Left out, only sure turns use memories.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    owner_memory_score: Option<f32>,
+    owner_note_score: Option<f32>,
     /// The share of a clip's windows `people enrol` must keep; the gateway does not use it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file_min_kept_share: Option<f32>,
@@ -2883,7 +2883,7 @@ impl SpeakerIdentityConfig {
             min_sample_ms: self.min_sample_ms,
             maturity_speech_ms: self.maturity_speech_ms,
             refinement_cap: self.refinement_cap,
-            owner_memory_score: self.owner_memory_score,
+            owner_note_score: self.owner_note_score,
         };
         policy
             .validate()

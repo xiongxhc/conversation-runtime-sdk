@@ -26,7 +26,7 @@ fn policy() -> IdentityPolicy {
         min_sample_ms: 1_500,
         maturity_speech_ms: 5_000,
         refinement_cap: 3,
-        owner_memory_score: None,
+        owner_note_score: None,
     }
 }
 
@@ -757,10 +757,10 @@ fn nothing_said_renames_merges_or_deletes_anyone() {
 }
 
 #[test]
-fn an_owner_memory_score_outside_the_other_scores_is_refused() {
+fn an_owner_note_score_outside_the_other_scores_is_refused() {
     for (score, valid) in [(0.59, false), (0.60, true), (0.80, true), (0.81, false)] {
         let policy = IdentityPolicy {
-            owner_memory_score: Some(score),
+            owner_note_score: Some(score),
             ..policy()
         };
         assert_eq!(policy.validate().is_ok(), valid, "{score}");
@@ -813,15 +813,29 @@ fn the_owners_own_voice_is_recognised_without_asking() {
     assert_eq!(fixture.named("chris"), vec![PersonId::OWNER]);
 }
 
+fn noting_at(score: f32) -> IdentityPolicy {
+    IdentityPolicy {
+        owner_note_score: Some(score),
+        ..policy()
+    }
+}
+
+/// Who the notes from a turn are about. An unsure voice never reads anyone's memories, whoever
+/// the notes are for.
+fn noted_for(identity: &TurnIdentity) -> Option<PersonId> {
+    if identity.label.confirmed {
+        assert_eq!(identity.memory_subject, identity.note_subject);
+    } else {
+        assert_eq!(identity.memory_subject, None);
+    }
+    identity.note_subject
+}
+
 #[test]
-fn a_turn_that_is_probably_the_owner_opens_their_memories_only_when_the_policy_says_so() {
+fn a_turn_that_is_probably_the_owners_is_noted_for_them_only_when_the_policy_says_so() {
     let fixture = Fixture::new();
     owner_with_voice(&fixture, Some("Chris"));
     fixture.person("Jack", &JACK, true);
-    let probably = |score| IdentityPolicy {
-        owner_memory_score: Some(score),
-        ..policy()
-    };
     let heard = |policy, embedding: &[f32], claim| {
         fixture
             .session_under(policy, 1)
@@ -829,61 +843,78 @@ fn a_turn_that_is_probably_the_owner_opens_their_memories_only_when_the_policy_s
             .unwrap()
     };
 
-    let strict = heard(policy(), &WEAK_CHRIS, None);
-    assert_eq!(
-        (strict.label.confirmed, strict.memory_subject),
-        (false, None)
-    );
+    assert_eq!(noted_for(&heard(policy(), &WEAK_CHRIS, None)), None);
 
-    // The turn stays unsure in name; only the memories open.
-    let open = heard(probably(0.65), &WEAK_CHRIS, None);
-    assert_eq!(person_of(&open), Some(PersonId::OWNER));
-    assert!(!open.label.confirmed);
-    assert_eq!(open.memory_subject, Some(PersonId::OWNER));
+    // The turn stays unsure in name, and reads nothing.
+    let probable = heard(noting_at(0.65), &WEAK_CHRIS, None);
+    assert_eq!(person_of(&probable), Some(PersonId::OWNER));
+    assert!(!probable.label.confirmed);
+    assert_eq!(noted_for(&probable), Some(PersonId::OWNER));
 
-    // Too low a score, someone else's voice, or a claim to be someone else opens nothing.
-    assert_eq!(
-        heard(probably(0.75), &WEAK_CHRIS, None).memory_subject,
-        None
-    );
+    // Not with too low a score, with someone else's voice, or with a claim to be someone else.
+    assert_eq!(noted_for(&heard(noting_at(0.75), &WEAK_CHRIS, None)), None);
     let weak_jack = [0.0, 0.7, 0.0, 0.714];
-    assert_eq!(heard(probably(0.65), &weak_jack, None).memory_subject, None);
-    assert_eq!(heard(probably(0.65), &NEW, None).memory_subject, None);
-    assert_eq!(
-        heard(probably(0.65), &WEAK_CHRIS, Some("Mallory")).memory_subject,
-        None
-    );
+    assert_eq!(noted_for(&heard(noting_at(0.65), &weak_jack, None)), None);
+    assert_eq!(noted_for(&heard(noting_at(0.65), &NEW, None)), None);
+    let claimed = heard(noting_at(0.65), &WEAK_CHRIS, Some("Mallory"));
+    assert_eq!(noted_for(&claimed), None);
 }
 
-fn opening_at(score: f32) -> IdentityPolicy {
-    IdentityPolicy {
-        owner_memory_score: Some(score),
+/// The thresholds of a real deployment, where an unsure voice reaches 0.45 against the owner.
+#[test]
+fn someone_who_says_this_is_not_the_owner_reads_and_adds_nothing() {
+    let fixture = Fixture::new();
+    owner_with_voice(&fixture, Some("Chris Xiong"));
+    let policy = IdentityPolicy {
+        confident_score: 0.50,
+        possible_score: 0.20,
+        margin: 0.24,
+        anchor_score: 0.55,
+        owner_note_score: Some(0.40),
         ..policy()
+    };
+    let voice = [0.45, 0.0, 0.0, 0.893];
+    let heard = |text| {
+        let mut session = fixture.session_under(policy.clone(), 1);
+        let said = session.observe(turn(text, None, Some(&voice), 2_000));
+        let next = session.observe(turn("and now?", None, Some(&voice), 2_000));
+        (noted_for(&said.unwrap()), noted_for(&next.unwrap()))
+    };
+
+    for denial in [
+        "This is not Chris.",
+        "No, Chris is my brother.",
+        "It isn't Chris's phone, wrong person",
+        "这不是Chris",
+    ] {
+        assert_eq!(heard(denial), (None, None), "{denial}");
+    }
+    let owner = Some(PersonId::OWNER);
+    for other in ["It's Chris.", "No, not on Christmas.", "这不是我的"] {
+        assert_eq!(heard(other), (owner, owner), "{other}");
     }
 }
 
 #[test]
-fn someone_who_says_they_are_not_the_owner_stays_out_of_the_owners_memories() {
+fn someone_who_answers_that_they_are_not_the_owner_adds_nothing_for_them() {
     let fixture = Fixture::new();
     owner_with_voice(&fixture, Some("Chris"));
-    // Scores about 0.62: enough to be asked about, too little to open anything.
+    // Scores about 0.62: enough to be asked about, too little to note anything.
     let vague_chris = [0.62, 0.0, 0.0, 0.785];
     let after = |reply: VoiceTurn| {
-        let mut session = fixture.session_under(opening_at(0.65), 1);
+        let mut session = fixture.session_under(noting_at(0.65), 1);
         let asked = session
             .observe(turn("hello", None, Some(&vague_chris), 2_000))
             .unwrap();
         assert!(asked.question.is_some());
-        let replied = session.observe(reply).unwrap().memory_subject;
+        let replied = session.observe(reply).unwrap();
         let next = session
             .observe(turn("what's new?", None, Some(&WEAK_CHRIS), 2_000))
-            .unwrap()
-            .memory_subject;
+            .unwrap();
         let sure = session
             .observe(turn("it's me now", None, Some(&CHRIS), 2_000))
-            .unwrap()
-            .memory_subject;
-        (replied, next, sure)
+            .unwrap();
+        (noted_for(&replied), noted_for(&next), noted_for(&sure))
     };
 
     let owner = Some(PersonId::OWNER);
@@ -900,11 +931,11 @@ fn someone_who_says_they_are_not_the_owner_stays_out_of_the_owners_memories() {
 }
 
 #[test]
-fn a_name_given_while_interrupting_keeps_the_owners_memories_closed() {
+fn a_name_given_while_interrupting_adds_nothing_for_the_owner() {
     let fixture = Fixture::new();
     owner_with_voice(&fixture, Some("Chris"));
     let heard = |name| {
-        let mut session = fixture.session_under(opening_at(0.65), 1);
+        let mut session = fixture.session_under(noting_at(0.65), 1);
         let interrupting = session
             .observe(VoiceTurn {
                 barge_in: true,
@@ -914,7 +945,7 @@ fn a_name_given_while_interrupting_keeps_the_owners_memories_closed() {
         let next = session
             .observe(turn("what's new?", None, Some(&WEAK_CHRIS), 2_000))
             .unwrap();
-        (interrupting.memory_subject, next.memory_subject)
+        (noted_for(&interrupting), noted_for(&next))
     };
 
     assert_eq!(heard("Jack"), (None, None));
@@ -924,20 +955,20 @@ fn a_name_given_while_interrupting_keeps_the_owners_memories_closed() {
     );
 }
 
-/// A yes to "is that you, Chris?" creates a second person, so a turn that already uses the
-/// owner's memories must not raise the question.
+/// A yes to "is that you, Chris?" creates a second person, so a turn that is noted for the owner
+/// must not raise the question.
 #[test]
 fn a_probable_owner_is_not_asked_who_they_are() {
     let fixture = Fixture::new();
     owner_with_voice(&fixture, Some("Chris"));
-    let mut session = fixture.session_under(opening_at(0.65), 1);
+    let mut session = fixture.session_under(noting_at(0.65), 1);
 
     for claim in [None, Some("Chris")] {
         let identity = session
             .observe(turn("hello, I'm Chris", claim, Some(&WEAK_CHRIS), 2_000))
             .unwrap();
         assert_eq!(identity.question, None);
-        assert_eq!(identity.memory_subject, Some(PersonId::OWNER));
+        assert_eq!(noted_for(&identity), Some(PersonId::OWNER));
         session.observe(answer("yes")).unwrap();
     }
     assert_eq!(fixture.named("chris"), vec![PersonId::OWNER]);

@@ -79,7 +79,7 @@ fn policy() -> IdentityPolicy {
         min_sample_ms: 1_500,
         maturity_speech_ms: 15_000,
         refinement_cap: 3,
-        owner_memory_score: None,
+        owner_note_score: None,
     }
 }
 

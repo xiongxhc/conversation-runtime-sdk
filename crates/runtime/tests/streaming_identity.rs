@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use conversation_memory::{
-    MemoryContextProvider, MemoryProviderFuture, SqliteMemoryContextProvider, SystemMemoryClock,
+    MemoryContextProvider, MemoryProviderFuture, SignatureRole, SqliteMemoryContextProvider,
+    SystemMemoryClock,
 };
 use conversation_model_adapters::{
     AdapterError, AudioFrame, MockContinuousAudioOutput, MockGenerationLanguageModel, PcmFormat,
@@ -15,10 +16,10 @@ use conversation_protocol::{
     SessionId, SpeakerTag, TurnId,
 };
 use conversation_runtime::{
-    ConversationContext, ConversationQualityController, ConversationTurnSource,
+    ConversationContext, ConversationQualityController, ConversationTurnSource, IdentityPolicy,
     SessionSpeakerIdentity, StreamingTurnRuntime, TurnVoiceRequest,
 };
-use support::speaker_fakes::{at, StageFixture, CHRIS};
+use support::speaker_fakes::{at, policy, StageFixture, CHRIS};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -81,12 +82,20 @@ fn harness(wait: Duration) -> Harness {
     harness_with(wait, |_| {})
 }
 
-/// `setup` runs before the session starts, because a session reads people once at start.
 fn harness_with(wait: Duration, setup: impl FnOnce(&StageFixture)) -> Harness {
+    harness_under(policy(), wait, setup)
+}
+
+/// `setup` runs before the session starts, because a session reads people once at start.
+fn harness_under(
+    policy: IdentityPolicy,
+    wait: Duration,
+    setup: impl FnOnce(&StageFixture),
+) -> Harness {
     let fixture = StageFixture::new();
     setup(&fixture);
     let identity = fixture
-        .stage(wait)
+        .stage_under(policy, wait)
         .start_session(SessionId::new(1))
         .unwrap();
     let memory = Arc::new(SubjectRecorder {
@@ -233,6 +242,33 @@ async fn an_unsure_or_late_turn_retrieves_nothing() {
     assert!(events
         .iter()
         .any(|event| matches!(event, RuntimeEvent::TurnCompleted { .. })));
+}
+
+/// The policy lets such a turn add to the owner's notes. It still reads nothing.
+#[tokio::test]
+async fn a_turn_that_is_only_probably_the_owners_retrieves_nothing() {
+    let noting = IdentityPolicy {
+        owner_note_score: Some(0.65),
+        ..policy()
+    };
+    let harness = harness_under(noting, Duration::from_millis(500), |fixture| {
+        // The voice below scores 0.7 against this one.
+        let owner = [0.7, 0.0, 0.0, 0.714];
+        fixture.sample(PersonId::OWNER, SignatureRole::Anchor, &owner, 1_500);
+    });
+    harness.fixture.audio.speak(1, 1.0, 2_000);
+
+    let events = run(&harness, 1, "what do you know about me?", true).await;
+
+    assert!(events.iter().any(|event| matches!(
+        event,
+        RuntimeEvent::SpeakerIdentified {
+            confirmed: false,
+            note_subject: Some(PersonId::OWNER),
+            ..
+        }
+    )));
+    assert!(harness.memory.subjects.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

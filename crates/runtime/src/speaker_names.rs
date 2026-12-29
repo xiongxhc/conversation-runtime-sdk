@@ -82,14 +82,30 @@ pub enum IdentityAnswer {
     No,
 }
 
-/// Whether the reply to "is that you?" says no anywhere, as in "No, I'm his brother". Wider than
-/// [`identity_answer`], for a decision where a wrong no only keeps someone's memories closed.
+/// Whether the text says no anywhere, as in "No, I'm his brother". Wider than [`identity_answer`],
+/// for a decision where a wrong no only leaves something out of someone's notes.
 pub(crate) fn says_no(transcript: &str) -> bool {
     let lowered = transcript.to_lowercase().replace('’', "'");
     CHINESE_NO.iter().any(|cue| lowered.contains(cue))
         || lowered
             .split(|character: char| !(character.is_alphabetic() || character == '\''))
             .any(|word| ENGLISH_NO.contains(&word))
+}
+
+/// Whether the text holds the name or one word of it: "not Chris" speaks of Chris Xiong. Chinese
+/// has no spaces, so in it the name may stand anywhere.
+pub(crate) fn mentions(text: &str, name: &str) -> bool {
+    let words = |text: &str| {
+        text.split(|character: char| !character.is_alphanumeric())
+            .filter_map(|word| Some((word.is_ascii(), name_key(word)?)))
+            .collect::<Vec<_>>()
+    };
+    let names = words(name);
+    words(text).iter().any(|(ascii, word)| {
+        names
+            .iter()
+            .any(|(_, name)| word == name || (!ascii && word.contains(name)))
+    })
 }
 
 /// Reads a whole utterance as the answer to "is that you?". Anything longer or vaguer

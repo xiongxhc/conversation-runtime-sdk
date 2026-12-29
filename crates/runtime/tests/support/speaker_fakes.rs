@@ -31,7 +31,7 @@ pub fn policy() -> IdentityPolicy {
         min_sample_ms: 1_500,
         maturity_speech_ms: 5_000,
         refinement_cap: 3,
-        owner_memory_score: None,
+        owner_note_score: None,
     }
 }
 
@@ -229,10 +229,14 @@ impl StageFixture {
     }
 
     pub fn stage(&self, wait: Duration) -> SpeakerIdentityStage {
+        self.stage_under(policy(), wait)
+    }
+
+    pub fn stage_under(&self, policy: IdentityPolicy, wait: Duration) -> SpeakerIdentityStage {
         SpeakerIdentityStage::new(
             self.store.clone(),
             self.key.clone(),
-            policy(),
+            policy,
             wait,
             self.audio.clone(),
             self.embedder.clone(),
@@ -251,27 +255,27 @@ impl StageFixture {
             ))
             .unwrap()
             .id();
-        for (role, speech_ms) in [
-            (SignatureRole::Anchor, 1_000),
-            (SignatureRole::Enrolment, 5_000),
-        ] {
-            self.store
-                .add_signature(
-                    &self.key,
-                    id,
-                    VoiceSignatureDraft::new(
-                        SignatureModel::new("ecapa", "1").unwrap(),
-                        role,
-                        voice.to_vec(),
-                        speech_ms,
-                        at(),
-                        SignatureSource::Conversation(SessionId::new(1)),
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
-        }
+        self.sample(id, SignatureRole::Anchor, voice, 1_000);
+        self.sample(id, SignatureRole::Enrolment, voice, 5_000);
         self.store.mark_mature(id).unwrap();
         id
+    }
+
+    pub fn sample(&self, person: PersonId, role: SignatureRole, voice: &[f32], speech_ms: u32) {
+        self.store
+            .add_signature(
+                &self.key,
+                person,
+                VoiceSignatureDraft::new(
+                    SignatureModel::new("ecapa", "1").unwrap(),
+                    role,
+                    voice.to_vec(),
+                    speech_ms,
+                    at(),
+                    SignatureSource::Conversation(SessionId::new(1)),
+                )
+                .unwrap(),
+            )
+            .unwrap();
     }
 }

@@ -178,8 +178,8 @@ pub enum VoiceSessionEvent {
         turn_id: TurnId,
         person: Option<PersonId>,
         confirmed: bool,
-        /// Whose memories the turn uses. Stays inside the runtime host: no frame carries it.
-        memory_subject: Option<PersonId>,
+        /// Whose memories what was said may add to. Stays inside the runtime host.
+        note_subject: Option<PersonId>,
     },
     /// Identification of a turn missed its wait; the turn proceeded as unsure.
     IdentityLate {

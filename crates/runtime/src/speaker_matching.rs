@@ -24,9 +24,10 @@ pub struct IdentityPolicy {
     pub maturity_speech_ms: u32,
     /// The most refinement samples added for one person.
     pub refinement_cap: usize,
-    /// At or above this score a turn whose best match is the owner uses the owner's memories
-    /// even when it is not sure enough to name them. `None` keeps memories to sure turns.
-    pub owner_memory_score: Option<f32>,
+    /// At or above this score a turn whose best match is the owner is noted for them although it
+    /// is not sure enough to name them, and the notes wait for approval. It reads no memories.
+    /// `None` notes sure turns only.
+    pub owner_note_score: Option<f32>,
 }
 
 impl IdentityPolicy {
@@ -41,11 +42,11 @@ impl IdentityPolicy {
             ));
         }
         if self
-            .owner_memory_score
+            .owner_note_score
             .is_some_and(|score| !(self.possible_score..=self.confident_score).contains(&score))
         {
             return Err(policy_error(
-                "speaker identity owner_memory_score must lie from the possible to the confident score",
+                "speaker identity owner_note_score must lie from the possible to the confident score",
             ));
         }
         if self.min_sample_ms < 1_500 || self.maturity_speech_ms < self.min_sample_ms {

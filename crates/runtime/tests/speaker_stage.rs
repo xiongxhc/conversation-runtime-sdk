@@ -399,6 +399,7 @@ fn with(
         claim,
         question,
         memory_subject: None,
+        note_subject: None,
     }
 }
 

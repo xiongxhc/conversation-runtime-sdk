@@ -18,7 +18,7 @@ use conversation_memory::{
 };
 use conversation_protocol::{PersonId, RuntimeError, SessionId, UnixTimestampMillis};
 
-use crate::speaker_names::says_no;
+use crate::speaker_names::{mentions, says_no};
 use crate::{
     classify, cosine, decide_claim, identity_answer, name_key, ClaimDecision, ClaimHolder,
     IdentityAnswer, IdentityPolicy, VoiceDirectory, VoiceEvidence,
@@ -79,10 +79,13 @@ pub struct TurnIdentity {
     pub label: SpeakerLabel,
     pub claim: Option<ClaimOutcome>,
     pub question: Option<IdentityQuestion>,
-    /// The only person whose memories this turn may retrieve or add to. `None` on a turn
-    /// whose speaker is someone new or unsure, except one that is probably the owner when the
-    /// policy sets `owner_memory_score`; what such a turn adds waits for approval.
+    /// The only person whose memories this turn may read. `None` on a turn whose speaker is
+    /// someone new or unsure.
     pub memory_subject: Option<PersonId>,
+    /// Who the notes from this turn are about: `memory_subject`, or the owner on an unsure turn
+    /// that is probably theirs when the policy sets `owner_note_score`. Those notes wait for
+    /// approval.
+    pub note_subject: Option<PersonId>,
 }
 
 impl TurnIdentity {
@@ -95,6 +98,7 @@ impl TurnIdentity {
             claim: None,
             question: None,
             memory_subject: None,
+            note_subject: None,
         }
     }
 }
@@ -163,8 +167,8 @@ pub struct SpeakerIdentitySession {
     asked: BTreeSet<PersonId>,
     /// Provisional people whose matching turns are collected as enrolment speech.
     collecting: BTreeSet<PersonId>,
-    /// Someone in this session said they are not the owner. From then on only a sure voice opens
-    /// the owner's memories.
+    /// Someone in this session said they are not the owner. From then on only a sure voice is
+    /// noted for the owner.
     owner_ruled_out: bool,
 }
 
@@ -229,8 +233,9 @@ impl SpeakerIdentitySession {
             .claimed_name
             .as_deref()
             .is_some_and(|name| !self.is_owners_name(name));
-        if !surely_owner && (gives_another_name || (asked_about_owner && says_no(&turn.transcript)))
-        {
+        let denies_the_owner = says_no(&turn.transcript)
+            && (asked_about_owner || self.mentions_owner(&turn.transcript));
+        if !surely_owner && (gives_another_name || denies_the_owner) {
             self.owner_ruled_out = true;
         }
 
@@ -263,8 +268,8 @@ impl SpeakerIdentitySession {
         // The companion's own voice, interruptions and turns joining several segments (which may
         // hold two voices) never enrol anyone or raise a question.
         let can_enrol = !turn.playback_overlap && !turn.barge_in && turn.single_segment;
-        // A probable owner is not asked who they are: their memories are open already, and a yes
-        // would only create a second person with the owner's name.
+        // A probable owner is not asked who they are: a yes would only create a second person with
+        // the owner's name.
         let probably_owner = self.is_probably_owner(&evidence);
         let claim = turn
             .claimed_name
@@ -279,8 +284,8 @@ impl SpeakerIdentitySession {
             None => {
                 let can_ask = can_enrol && !probably_owner;
                 let mut identity = self.identify(&evidence, embedding, &turn, can_ask);
-                if identity.memory_subject.is_none() && probably_owner {
-                    identity.memory_subject = Some(PersonId::OWNER);
+                if identity.note_subject.is_none() && probably_owner {
+                    identity.note_subject = Some(PersonId::OWNER);
                 }
                 identity
             }
@@ -601,6 +606,7 @@ impl SpeakerIdentitySession {
             claim: None,
             question: None,
             memory_subject: Some(person),
+            note_subject: Some(person),
         }
     }
 
@@ -613,6 +619,7 @@ impl SpeakerIdentitySession {
             claim: None,
             question: None,
             memory_subject: None,
+            note_subject: None,
         }
     }
 
@@ -638,6 +645,15 @@ impl SpeakerIdentitySession {
         })
     }
 
+    fn mentions_owner(&self, text: &str) -> bool {
+        self.people.get(&PersonId::OWNER).is_some_and(|owner| {
+            owner
+                .names()
+                .iter()
+                .any(|name| mentions(text, name.display()))
+        })
+    }
+
     fn is_probably_owner(&self, evidence: &VoiceEvidence) -> bool {
         if self.owner_ruled_out {
             return false;
@@ -648,7 +664,7 @@ impl SpeakerIdentitySession {
                 person == PersonId::OWNER
                     && self
                         .policy
-                        .owner_memory_score
+                        .owner_note_score
                         .is_some_and(|enough| score >= enough)
             }
             VoiceEvidence::Unknown => false,

@@ -27,8 +27,8 @@ only fixes defects.
   See [the desktop guide](apps/desktop/README.md).
 - Long-term memory in the desktop app's guided setup: a switch that creates a local store and turns
   notes on. The chat shows what was remembered and asks about what it is unsure of.
-- `[speaker_identity]` accepts `owner_memory_score`: a turn that is probably, not surely, the owner's
-  uses the owner's memories, and what it adds waits for approval.
+- `[speaker_identity]` accepts `owner_note_score`: what is said in a turn that is probably, not surely,
+  the owner's is noted for the owner and waits for approval. Such a turn still reads no memories.
 - Retrieval fills the room its matches leave with general facts about the person, so "what do you know
   about me?" has an answer.
 - A conversation remembers its last 48 to 64 exchanges, up to 32 KiB. It was the last 16. Old exchanges
@@ -60,6 +60,8 @@ only fixes defects.
 
 - What a person said is remembered when they interrupt the answer, when it fails, when they close the
   app during it, and when they speak again before the previous exchange was read.
+- Without `[speaker_identity]`, a turn that shares no word with another person's working notes no longer
+  retrieves them.
 
 ## 0.3.0 — 2026-12-28
 

@@ -175,12 +175,13 @@ them, wait for approval; other notes are used at once. `max_memories_per_turn`
 `episodic_retention_days`. One person can have 1,024 memories; after that nothing new is
 noted, and the gateway's log says so, until some are deleted.
 
-With `[speaker_identity]`, only a turn whose voice is sure uses or adds memories.
-On a machine that is mostly the owner's this leaves out many of the owner's own
-turns. `owner_memory_score` lets a turn that is probably the owner's use the owner's
-memories; anything it adds waits for approval, unless a sure turn says it again. Such a
-turn is not asked who is speaking. Once someone in a voice session says they are not the
-owner, or gives another name, only a sure voice opens the owner's memories until the session
-ends. The score must lie from `possible_score` to `confident_score`. Choose it from your own recordings with the speaker probe: the
-share of the owner's turns at or above it, against how often other voices, enrolled
-or not, reach it with the owner as their best match.
+With `[speaker_identity]`, only a turn whose voice is sure reads or adds memories.
+On a machine that is mostly the owner's this leaves many of the owner's own turns
+unnoted. `owner_note_score` lets what is said in a turn that is probably the owner's be
+noted for them. It waits for approval, unless a sure turn says it again, and the turn
+still reads no memories. Such a turn is not asked who is speaking. Once someone in a voice
+session says they are not the owner, or gives another name, only a sure voice is noted for
+the owner until the session ends. The score must lie from `possible_score` to
+`confident_score`. Choose it from your own recordings with the speaker probe: the share of
+the owner's turns at or above it, against how often other voices, enrolled or not, reach it
+with the owner as their best match.

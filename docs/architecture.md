@@ -503,9 +503,9 @@ Records carry kind, state, content, provenance, confidence, timestamps,
 retention, pin state, revision, last-use metadata, and optional approval
 evidence. Identity and relationship content begins as a candidate and requires
 a separate confirmation identifier, actor, time, expected revision, and
-content digest before activation. Editing approved identity or relationship
-content demotes it for reapproval. Working memory expires within 24 hours and
-cannot be pinned.
+content digest before activation. Editing the words of an approved record, of any
+kind, demotes it for reapproval. Working memory expires within 24 hours and cannot
+be pinned.
 
 With `[memory.extraction]`, a second handle on the same local model reads what a
 person said and writes the lasting facts in it. It works behind the conversation:
@@ -529,10 +529,13 @@ separate message labeled fallible and untrusted, one dated note for each record,
 the model can prefer the later of two that disagree; it cannot replace system policy
 or directly command relationship behavior.
 
-With `[speaker_identity]`, a spoken turn uses the memories of the person its voice
-confirmed and nobody's when the voice is unsure. `owner_memory_score` loosens this for
-the owner alone: from that score up, a turn whose best match is the owner uses the
-owner's memories, and whatever it adds waits for approval. The name stays unsure.
+With `[speaker_identity]`, a spoken turn reads the memories of the person its voice
+confirmed and nobody's when the voice is unsure. Notes follow the same rule, with one
+exception a deployment can choose: from `owner_note_score` up, what is said in a turn
+whose best match is the owner is noted for the owner and waits for approval. The turn
+still reads nothing, and the name stays unsure. Without `[speaker_identity]` nobody says
+who is speaking: other people's memories are found only by a shared word, and general
+facts are the owner's.
 
 ## Streaming Speech Boundary
 

@@ -40,7 +40,8 @@ impl MemoryClock for SystemMemoryClock {
 pub trait MemoryContextProvider: Send + Sync {
     fn execution_location(&self) -> ExecutionLocation;
 
-    /// `subject` limits retrieval to memories about one person; `None` covers everyone.
+    /// `subject` limits retrieval to memories about one person; `None` covers everyone, and then
+    /// other people's memories have to share a word with the query.
     fn retrieve(
         &self,
         turn_id: TurnId,

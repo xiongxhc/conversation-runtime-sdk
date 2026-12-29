@@ -371,7 +371,8 @@ impl MemoryStore for SqliteMemoryStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_error)?;
         let (retention_kind, expires_at, session_id) = retention_columns(&retention)?;
-        let state = if current.kind().requires_approval()
+        // An approval covers the words it was given for, whatever the kind.
+        let state = if (current.kind().requires_approval() || current.approval().is_some())
             && current.state() == MemoryState::Active
             && content_changed
         {

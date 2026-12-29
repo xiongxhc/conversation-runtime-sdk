@@ -726,7 +726,7 @@ impl MemoryRetrievalRequest {
     }
 
     /// Limits retrieval to memories about one person. Without it every subject's
-    /// memories are candidates.
+    /// memories are candidates, other people's only when they share a word with the query.
     pub const fn with_subject(mut self, subject: PersonId) -> Self {
         self.subject = Some(subject);
         self

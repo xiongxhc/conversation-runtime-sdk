@@ -133,6 +133,64 @@ fn identity_and_relationship_require_confirmed_revision_checked_approval() {
 }
 
 #[test]
+fn a_fact_that_was_approved_waits_again_once_its_words_change() {
+    let temporary = tempdir().unwrap();
+    let store = SqliteMemoryStore::initialize(temporary.path().join("runtime.sqlite3")).unwrap();
+    let noted = store
+        .create(draft(MemoryKind::Semantic, MemoryRetention::UntilDeleted).awaiting_approval())
+        .unwrap();
+    let approve = |revision, at| {
+        store
+            .approve(
+                noted.id(),
+                MemoryApproval::new("confirm:1", "local-user", timestamp(at), revision).unwrap(),
+            )
+            .unwrap()
+    };
+    let edit = |revision, content: Option<&str>, confidence, at| {
+        store
+            .edit(
+                noted.id(),
+                MemoryPatch::new(
+                    revision,
+                    content.map(str::to_owned),
+                    confidence,
+                    None,
+                    timestamp(at),
+                    provenance(MemoryProvenanceKind::UserEdited, "memory-control", at),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+    };
+
+    let approved = approve(noted.revision(), 1_100);
+    let surer = edit(
+        approved.revision(),
+        None,
+        Some(MemoryConfidence::new(950).unwrap()),
+        1_200,
+    );
+    assert_eq!(surer.state(), MemoryState::Active);
+    assert_eq!(surer.approval(), approved.approval());
+
+    let reworded = edit(surer.revision(), Some("Something else"), None, 1_300);
+    assert_eq!(reworded.state(), MemoryState::Candidate);
+    assert_eq!(reworded.approval(), None);
+    let request =
+        MemoryRetrievalRequest::new(TurnId::new(1), "something", timestamp(1_400), 8, 8_192)
+            .unwrap()
+            .with_background();
+    let found = store.retrieve(request, &NeverCancelled).unwrap();
+    assert!(found.items().is_empty());
+
+    assert_eq!(
+        approve(reworded.revision(), 1_500).state(),
+        MemoryState::Active
+    );
+}
+
+#[test]
 fn working_memory_cannot_be_pinned_and_other_pins_restore_retention() {
     let temporary = tempdir().unwrap();
     let database = temporary.path().join("runtime.sqlite3");

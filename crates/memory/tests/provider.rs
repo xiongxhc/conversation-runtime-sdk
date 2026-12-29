@@ -5,8 +5,8 @@ use conversation_memory::{
     SqliteMemoryContextProvider, SqliteMemoryStore,
 };
 use conversation_protocol::{
-    ExecutionLocation, MemoryConfidence, MemoryDraft, MemoryKind, MemoryProvenance,
-    MemoryProvenanceKind, MemoryRetention, TurnId, UnixTimestampMillis,
+    ExecutionLocation, MemoryConfidence, MemoryContextItem, MemoryDraft, MemoryKind,
+    MemoryProvenance, MemoryProvenanceKind, MemoryRetention, TurnId, UnixTimestampMillis,
 };
 use tempfile::tempdir;
 use tokio_util::sync::CancellationToken;
@@ -108,9 +108,9 @@ async fn provider_scopes_retrieval_to_one_subject() {
         ))
         .unwrap()
         .id();
-    let draft = |content: &str, subject: PersonId| {
+    let draft_of = |kind, retention, content: &str, subject: PersonId| {
         MemoryDraft::new(
-            MemoryKind::Semantic,
+            kind,
             content,
             MemoryProvenance::new(
                 MemoryProvenanceKind::UserProvided,
@@ -122,13 +122,30 @@ async fn provider_scopes_retrieval_to_one_subject() {
             .unwrap(),
             MemoryConfidence::new(900).unwrap(),
             timestamp(1_000),
-            MemoryRetention::UntilDeleted,
+            retention,
         )
         .unwrap()
         .with_subject(subject)
     };
+    let draft = |content, subject| {
+        draft_of(
+            MemoryKind::Semantic,
+            MemoryRetention::UntilDeleted,
+            content,
+            subject,
+        )
+    };
     store.create(draft("tea at noon", PersonId::OWNER)).unwrap();
     let jacks = store.create(draft("tea with lemon", jack)).unwrap();
+    let working = MemoryRetention::working(timestamp(3_000));
+    store
+        .create(draft_of(
+            MemoryKind::Working,
+            working,
+            "is on the phone",
+            jack,
+        ))
+        .unwrap();
     let provider = SqliteMemoryContextProvider::new(store, Arc::new(FixedClock(timestamp(2_000))));
 
     let scoped = provider
@@ -150,7 +167,38 @@ async fn provider_scopes_retrieval_to_one_subject() {
         .await
         .unwrap();
 
-    assert_eq!(scoped.items().len(), 1);
     assert_eq!(scoped.items()[0].memory_id(), jacks.id());
-    assert_eq!(everyone.items().len(), 2);
+    let contents = |items: &[MemoryContextItem]| {
+        items
+            .iter()
+            .map(|item| item.content().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        contents(scoped.items()),
+        ["tea with lemon", "is on the phone"]
+    );
+    assert_eq!(
+        contents(everyone.items()),
+        ["tea with lemon", "tea at noon"]
+    );
+
+    // A greeting shares no word with any of it, and finds only general facts: the owner's when
+    // nobody said who is speaking.
+    for (subject, found, left_out) in [
+        (None, &["tea at noon"][..], 2),
+        (Some(jack), &["is on the phone", "tea with lemon"][..], 0),
+    ] {
+        let greeting = provider
+            .retrieve(
+                TurnId::new(8),
+                "hello there".to_owned(),
+                subject,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(contents(greeting.items()), found);
+        assert_eq!(greeting.trace().exclusions().by_relevance(), left_out);
+    }
 }

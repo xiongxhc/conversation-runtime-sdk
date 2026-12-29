@@ -125,6 +125,9 @@ test(
 
       assert.equal(chat.requestBodies().length, 3, "expected one language request per turn");
       const finalMessages = extractUserAndAssistantMessages(chat.requestBodies()[2]);
+      // The guidance for this turn stands above what was said, in the same message.
+      const asked = finalMessages.at(-1)!;
+      asked.content = asked.content.split("\n\n").at(-1)!;
       assert.deepEqual(
         subsequenceStartingAt(finalMessages, "user", "first typed request"),
         [

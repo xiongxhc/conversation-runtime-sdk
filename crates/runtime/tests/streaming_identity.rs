@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 struct SubjectRecorder {
     inner: SqliteMemoryContextProvider,
-    subjects: Mutex<Vec<Option<PersonId>>>,
+    subjects: Mutex<Vec<PersonId>>,
 }
 
 impl MemoryContextProvider for SubjectRecorder {
@@ -38,7 +38,7 @@ impl MemoryContextProvider for SubjectRecorder {
         &self,
         turn_id: TurnId,
         query: String,
-        subject: Option<PersonId>,
+        subject: PersonId,
         cancellation: CancellationToken,
     ) -> MemoryProviderFuture<'_> {
         self.subjects.lock().unwrap().push(subject);
@@ -215,7 +215,7 @@ async fn an_identified_turn_is_tagged_guided_and_scoped() {
         guidance.contains(&format!("Today is {today}.")),
         "{guidance}"
     );
-    assert_eq!(*harness.memory.subjects.lock().unwrap(), vec![Some(chris)]);
+    assert_eq!(*harness.memory.subjects.lock().unwrap(), [chris]);
 }
 
 #[tokio::test]
@@ -336,7 +336,7 @@ async fn cancellation_during_identification_reaches_the_embedder() {
 }
 
 #[tokio::test]
-async fn turns_without_a_voice_request_are_unchanged() {
+async fn turns_without_a_voice_request_are_the_owners() {
     let harness = harness(Duration::from_millis(500));
 
     let events = run(&harness, 1, "hello", false).await;
@@ -345,6 +345,6 @@ async fn turns_without_a_voice_request_are_unchanged() {
         event,
         RuntimeEvent::SpeakerIdentified { .. } | RuntimeEvent::IdentityLate { .. }
     )));
-    assert_eq!(*harness.memory.subjects.lock().unwrap(), vec![None]);
+    assert_eq!(*harness.memory.subjects.lock().unwrap(), [PersonId::OWNER]);
     assert_eq!(harness.language.requests()[0].input().speaker(), None);
 }

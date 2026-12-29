@@ -533,9 +533,10 @@ With `[speaker_identity]`, a spoken turn reads the memories of the person its vo
 confirmed and nobody's when the voice is unsure. Notes follow the same rule, with one
 exception a deployment can choose: from `owner_note_score` up, what is said in a turn
 whose best match is the owner is noted for the owner and waits for approval. The turn
-still reads nothing, and the name stays unsure. Without `[speaker_identity]` nobody says
-who is speaking: other people's memories are found only by a shared word, and general
-facts are the owner's.
+still reads nothing, and the name stays unsure. Typed turns, and every turn without
+`[speaker_identity]`, are the owner's: they read and add to the owner's memories only.
+The conversation's history is shared by everyone in it, so whoever speaks next can ask
+about a reply that used someone's memories.
 
 ## Streaming Speech Boundary
 

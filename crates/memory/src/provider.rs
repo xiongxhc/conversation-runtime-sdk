@@ -40,13 +40,12 @@ impl MemoryClock for SystemMemoryClock {
 pub trait MemoryContextProvider: Send + Sync {
     fn execution_location(&self) -> ExecutionLocation;
 
-    /// `subject` limits retrieval to memories about one person; `None` covers everyone, and then
-    /// other people's memories have to share a word with the query.
+    /// Finds memories about one person, and never anyone else's.
     fn retrieve(
         &self,
         turn_id: TurnId,
         query: String,
-        subject: Option<PersonId>,
+        subject: PersonId,
         cancellation: CancellationToken,
     ) -> MemoryProviderFuture<'_>;
 }
@@ -97,7 +96,7 @@ impl MemoryContextProvider for SqliteMemoryContextProvider {
         &self,
         turn_id: TurnId,
         query: String,
-        subject: Option<PersonId>,
+        subject: PersonId,
         cancellation: CancellationToken,
     ) -> MemoryProviderFuture<'_> {
         let store = self.store.clone();
@@ -118,11 +117,8 @@ impl MemoryContextProvider for SqliteMemoryContextProvider {
                         MemoryStoreErrorKind::Conflict,
                         "memory retrieval request is invalid",
                     )
-                })?;
-                let request = match subject {
-                    Some(subject) => request.with_subject(subject),
-                    None => request,
-                }
+                })?
+                .with_subject(subject)
                 .with_background();
                 store.retrieve(request, &TokenCancellation(cancellation))
             });

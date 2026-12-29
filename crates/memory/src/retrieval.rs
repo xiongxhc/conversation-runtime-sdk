@@ -1,6 +1,6 @@
 use conversation_protocol::{
     MemoryContextItem, MemoryKind, MemoryRecord, MemoryRetrievalReason, MemoryRetrievalRequest,
-    MemoryRetrievalTrace, MemoryTraceExclusions, PersonId,
+    MemoryRetrievalTrace, MemoryTraceExclusions,
 };
 
 use crate::{MemoryStoreError, MemoryStoreResult};
@@ -59,8 +59,6 @@ pub(crate) struct RankedSelection {
 /// nothing matched, at most half of the item limit otherwise, so an unrelated fact never
 /// crowds out a related one. What someone pinned and who the person is keep up to a quarter of
 /// the limit, so a question full of common words does not push out their name.
-///
-/// A request without a subject finds other people's records only by a shared word.
 pub(crate) fn select_records(
     records: Vec<MemoryRecord>,
     request: &MemoryRetrievalRequest,
@@ -108,7 +106,6 @@ pub(crate) fn select_records(
     );
     let mut ranked = Vec::new();
     let mut background = Vec::new();
-    let mut excluded_by_relevance = 0;
     for (record, overlap) in candidates.into_iter().zip(overlaps) {
         let weight = overlap.weight;
         let reason = if record.pinned() && overlap.matched() {
@@ -117,9 +114,6 @@ pub(crate) fn select_records(
             MemoryRetrievalReason::ExactPhrase
         } else if overlap.matched() {
             MemoryRetrievalReason::SharedTerm
-        } else if request.subject().is_none() && record.subject() != PersonId::OWNER {
-            excluded_by_relevance += 1;
-            continue;
         } else if record.kind() == MemoryKind::Working {
             MemoryRetrievalReason::RecentWorking
         } else {
@@ -181,7 +175,7 @@ pub(crate) fn select_records(
     }
 
     room.items += kept;
-    excluded_by_relevance += background.len();
+    let mut excluded_by_relevance = background.len();
     if request.background() {
         if !selected.is_empty() {
             room.items = room.items.min(request.maximum_items() / 2);

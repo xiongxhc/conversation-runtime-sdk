@@ -768,7 +768,7 @@ impl MemoryContextProvider for FailingMemoryProvider {
         &self,
         _turn_id: TurnId,
         _query: String,
-        _subject: Option<conversation_protocol::PersonId>,
+        _subject: conversation_protocol::PersonId,
         _cancellation: CancellationToken,
     ) -> MemoryProviderFuture<'_> {
         Box::pin(async { Err(MemoryStoreError::cancelled()) })
@@ -801,7 +801,7 @@ impl MemoryContextProvider for PanicOnceMemoryProvider {
         &self,
         turn_id: TurnId,
         query: String,
-        subject: Option<conversation_protocol::PersonId>,
+        subject: conversation_protocol::PersonId,
         cancellation: CancellationToken,
     ) -> MemoryProviderFuture<'_> {
         if !self.panicked.swap(true, Ordering::AcqRel) {
@@ -816,7 +816,7 @@ impl MemoryContextProvider for PanicOnceMemoryProvider {
 
 struct SubjectRecordingProvider {
     inner: SqliteMemoryContextProvider,
-    subjects: StdMutex<Vec<Option<conversation_protocol::PersonId>>>,
+    subjects: StdMutex<Vec<conversation_protocol::PersonId>>,
 }
 
 impl MemoryContextProvider for SubjectRecordingProvider {
@@ -828,7 +828,7 @@ impl MemoryContextProvider for SubjectRecordingProvider {
         &self,
         turn_id: TurnId,
         query: String,
-        subject: Option<conversation_protocol::PersonId>,
+        subject: conversation_protocol::PersonId,
         cancellation: CancellationToken,
     ) -> MemoryProviderFuture<'_> {
         self.subjects.lock().unwrap().push(subject);
@@ -866,20 +866,14 @@ fn subject_recording_runtime(
 }
 
 #[tokio::test]
-async fn text_turns_retrieve_only_the_owners_memories_with_identity_enabled() {
-    let (_temporary, provider, runtime) = subject_recording_runtime(true);
-    let mut events = start_turn(&runtime, "question").await;
-    drain_with_timeout(&mut events).await;
-    assert_eq!(
-        *provider.subjects.lock().unwrap(),
-        vec![Some(conversation_protocol::PersonId::OWNER)]
-    );
-}
-
-#[tokio::test]
-async fn text_turns_without_identity_retrieve_every_subject() {
-    let (_temporary, provider, runtime) = subject_recording_runtime(false);
-    let mut events = start_turn(&runtime, "question").await;
-    drain_with_timeout(&mut events).await;
-    assert_eq!(*provider.subjects.lock().unwrap(), vec![None]);
+async fn text_turns_retrieve_only_the_owners_memories() {
+    for identity in [true, false] {
+        let (_temporary, provider, runtime) = subject_recording_runtime(identity);
+        let mut events = start_turn(&runtime, "question").await;
+        drain_with_timeout(&mut events).await;
+        assert_eq!(
+            *provider.subjects.lock().unwrap(),
+            [conversation_protocol::PersonId::OWNER]
+        );
+    }
 }

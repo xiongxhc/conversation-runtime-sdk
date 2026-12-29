@@ -726,14 +726,15 @@ impl MemoryRetrievalRequest {
     }
 
     /// Limits retrieval to memories about one person. Without it every subject's
-    /// memories are candidates, other people's only when they share a word with the query.
+    /// memories are candidates.
     pub const fn with_subject(mut self, subject: PersonId) -> Self {
         self.subject = Some(subject);
         self
     }
 
     /// Fills the room the matches leave with general facts, so a question that shares no word
-    /// with a memory ("what do you know about me?") still finds the person.
+    /// with a memory ("what do you know about me?") still finds the person. Name the person with
+    /// [`with_subject`](Self::with_subject): without one the facts are about anybody.
     pub const fn with_background(mut self) -> Self {
         self.background = true;
         self

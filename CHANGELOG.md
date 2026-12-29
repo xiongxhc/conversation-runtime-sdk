@@ -60,8 +60,8 @@ only fixes defects.
 
 - What a person said is remembered when they interrupt the answer, when it fails, when they close the
   app during it, and when they speak again before the previous exchange was read.
-- Without `[speaker_identity]`, a turn that shares no word with another person's working notes no longer
-  retrieves them.
+- Without `[speaker_identity]`, a turn finds the owner's memories only. Before, it could also find what
+  was noted about other people in the same store.
 
 ## 0.3.0 — 2026-12-28
 

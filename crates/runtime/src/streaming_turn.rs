@@ -618,9 +618,9 @@ async fn run_streaming_turn(
         }
     }
 
-    // Without identity every subject's memories are candidates; with it, only the identified
-    // speaker's, and none at all on a turn whose speaker is someone new or unsure.
-    let mut memory_scope = Some(None);
+    // Without identity every turn is the owner's; with it, a turn reads the memories of the
+    // speaker its voice confirmed, and none when the speaker is someone new or unsure.
+    let mut memory_subject = Some(PersonId::OWNER);
     if let Some((identity, request)) = voice {
         let identity_cancellation = work_cancellation.child_token();
         let mut identification = identity.identify(request, identity_cancellation.clone());
@@ -684,12 +684,10 @@ async fn run_streaming_turn(
             Err(error) => return adapter_failure(turn_id, RuntimeStage::Memory, error),
         };
         *speaker.lock().expect("speaker tag lock poisoned") = Some(tag);
-        memory_scope = identified
-            .and_then(|identified| identified.memory_subject)
-            .map(Some::<PersonId>);
+        memory_subject = identified.and_then(|identified| identified.memory_subject);
     }
 
-    if let (Some(memory_provider), Some(subject)) = (memory_provider, memory_scope) {
+    if let (Some(memory_provider), Some(subject)) = (memory_provider, memory_subject) {
         let memory_cancellation = work_cancellation.child_token();
         let mut retrieval = memory_provider.retrieve(
             turn_id,

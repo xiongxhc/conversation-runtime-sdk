@@ -109,12 +109,24 @@ local model (`qwen4-35b`, Q4_K_M, temperature 0), judged by the number of notes:
 
 The first two answered plain facts ("I live in ...", "remember I'm allergic to ...")
 with an empty list. The one miss of the third wrote two correct notes where one was
-expected. The 19 exchanges were also used to choose the wording, so they are not an
-independent test of it. On 15 further exchanges, in Chinese, English and Arabic, written
-after the wording was fixed, 14 came out as wanted; the other gave three notes for one
-fact. One of the English facts was noted in Chinese. With a closing reminder about the
-language, 10 of 11 notes from 11 mixed-language exchanges used the person's language. A
-call takes 0.6 to 6 seconds on that machine.
+expected.
+
+A review the same day led to three more changes, each chosen on its own small set, same
+model and temperature:
+
+| Question | Exchanges | Before | After |
+|---|---|---|---|
+| Is a note in the person's language, whatever the known facts are in? The last line of the prompt names English and Chinese. | 15 | 13 | 15 |
+| Does a fact in the companion's reply stay out? The newest reply is no longer shown. | 6 | 3 | 6 |
+| Is "next Tuesday" the right day? The next two weeks are listed with their weekdays. | 14 | 12 | 14 |
+
+With all of them in place: 19 of 19 on the first set; 14 of 15 on exchanges in Chinese,
+English and Arabic written after the first wording was fixed, the other gaining a second,
+true note; 8 of 8 on corrections and facts that are true again; and 13 of 14 dates, the
+other vague ("around late January" for "in three weeks"). Every set was looked at while
+the wording was still being changed, so these numbers show that it does what it was made
+for, not how it does on other people's words. A call takes 0.6 to 6 seconds on that
+machine.
 
 ## Deletion Boundary
 

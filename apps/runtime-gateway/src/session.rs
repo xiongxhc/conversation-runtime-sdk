@@ -8085,7 +8085,7 @@ mod tests {
         assert_eq!(probe.requests().len(), 1, "one exchange, read once");
         assert!(probe.requests()[0]
             .transcript()
-            .contains("person: i am allergic to peanuts\nassistant: partial"));
+            .contains(r#"{"person": "i am allergic to peanuts"}"#));
         assert_eq!(store.list(timestamp(10_000)).unwrap().len(), 1);
     }
 

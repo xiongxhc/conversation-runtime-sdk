@@ -185,6 +185,24 @@ describe("talking", () => {
     expect(tinted("Unmute")).toBe(false);
     expect(screen.queryByText("Start talking to interrupt")).toBeNull();
   });
+
+  it("leaves the focus where the person put it while voice was still ending", async () => {
+    const session = new FakeSession(speaking());
+    const stopping = deferred<undefined>();
+    session.stopVoice.mockImplementation(() => stopping.promise);
+    renderApp({ session });
+    await ready();
+    fireEvent.click(button("End"));
+    act(() => session.emit(speaking({ session: "stopping" })));
+    act(() => message().focus());
+    await act(async () => {
+      session.emit(configuredVoiceState({ turns: said }));
+      stopping.resolve(undefined);
+    });
+    // On the pearl, the next space would turn the microphone on again.
+    expect(document.activeElement).toBe(message());
+    expect(session.startVoice).not.toHaveBeenCalled();
+  });
 });
 
 describe("captions and background", () => {

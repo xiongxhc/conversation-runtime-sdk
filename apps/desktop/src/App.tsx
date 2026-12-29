@@ -114,7 +114,8 @@ export function App({
       setConnection({
         session,
         draft: keptDraft.current,
-        openChatId: options.openChatId ?? pastChatOnScreen.current,
+        // What is being read stays; it is known only while the last workspace is still there.
+        openChatId: pastChatOnScreen.current ?? options.openChatId,
         run: requestId,
       });
       keptDraft.current = "";
@@ -148,8 +149,13 @@ export function App({
         initialDraft={connection.draft}
         // Another connection is another conversation: nothing of the last one may stay behind.
         key={connection.run}
-        onChangeSetup={() => leaveFor("setup")}
-        onCancelNewChat={() => {
+        onChangeSetup={() => {
+          // A new chat may be on its way.
+          cancel();
+          leaveFor("setup");
+        }}
+        onCancelNewChat={(draft) => {
+          keptDraft.current = draft;
           cancel();
           leaveFor("launch");
         }}

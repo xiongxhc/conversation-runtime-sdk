@@ -329,6 +329,48 @@ describe("a new chat", () => {
     await waitFor(() => expect(document.activeElement).toBe(message()));
     expect(connect).toHaveBeenCalledTimes(2);
   });
+
+  it("stays off when it is cancelled while the old one is still closing, and keeps the draft", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const first = new FakeSession(finished);
+    const closing = deferred<undefined>();
+    first.close.mockImplementation(() => closing.promise);
+    const connect = vi.fn().mockResolvedValueOnce(first).mockResolvedValue(new FakeSession(localState()));
+    renderApp({ connectSession: connect });
+    await ready();
+    type("Half a thought");
+    fireEvent.click(button("New chat"));
+    act(() => vi.advanceTimersByTime(3_000));
+    fireEvent.click(button("Cancel"));
+    await act(async () => {
+      closing.resolve(undefined);
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    expect(connect).toHaveBeenCalledOnce();
+    expect(screen.getByRole("heading", { name: "I'm off" })).toBeTruthy();
+    fireEvent.click(button("Start"));
+    await ready();
+    expect(message().value).toBe("Half a thought");
+  });
+
+  it("gives way to Change setup", async () => {
+    const pending = deferred<DesktopSession>();
+    const late = new FakeSession(localState());
+    const connect = vi.fn().mockResolvedValueOnce(new FakeSession(finished)).mockReturnValueOnce(pending.promise);
+    renderApp({ connectSession: connect });
+    await ready();
+    fireEvent.click(button("New chat"));
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    fireEvent.click(button("Memory"));
+    fireEvent.click(button("Change setup"));
+    expect(await screen.findByRole("heading", { name: "Let's get started" })).toBeTruthy();
+
+    await act(async () => pending.resolve(late));
+
+    expect(screen.getByRole("heading", { name: "Let's get started" })).toBeTruthy();
+    expect(late.close).toHaveBeenCalledOnce();
+  });
 });
 
 describe("what can be opened", () => {

@@ -62,7 +62,7 @@ flowchart LR
   loopback plaintext is test-only and non-loopback requires TLS plus the
   session-scoped credential.
 - **Desktop reference app:** owns setup presentation, explicit microphone
-  intent, Voice Focus preferences, accessibility behavior, and app transcript
+  intent, voice room preferences, accessibility behavior, and app transcript
   history. It consumes only the browser-safe SDK and does not import runtime,
   provider, sidecar, or SQLite internals.
 
@@ -297,11 +297,11 @@ same language adapter, quality controller, optional memory provider, and bounded
 completed history, and receive monotonic runtime-owned identifiers. Partial ASR
 hypotheses are transient UI data and never enter model context or persisted
 desktop history. A recoverable voice failure can leave typed chat available;
-fatal gateway failure returns the app to setup.
+after a fatal gateway failure the chat stays on screen and offers a restart.
 
 Loading a valid optional `[voice]` subtree advertises the capability but performs
-no microphone access, sidecar spawn, or provider request. Entering Voice Focus
-also performs no capture. Only explicit `Start voice` sends the start command;
+no microphone access, sidecar spawn, or provider request. Only an explicit press
+of the desktop's voice control sends the start command;
 the UI shows requesting permission until the managed sidecar acknowledges active
 capture. Composer focus requests and awaits capture pause before typed send,
 then resumes only after that typed turn is terminal and the same voice session

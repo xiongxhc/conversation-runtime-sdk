@@ -15,8 +15,8 @@ subjective voice quality, or ten-minute continuity.
 - Commit only a content-free summary such as pass, fail, skipped, elapsed range,
   and failure stage.
 - Confirm the session reports `LocalOnly` and every STT, LLM, TTS, audio, tool,
-  memory, and telemetry component is local or disabled before selecting
-  `Start voice`.
+  memory, and telemetry component is local or disabled before pressing the
+  pearl. The **Private** menu shows it.
 - Do not continue if the app or gateway silently selects a remote provider.
 
 ## Local Run Record
@@ -51,13 +51,14 @@ Do not commit the completed local record.
 
 ## Interaction Checklist
 
-- [ ] Entering Voice Focus does not access the microphone.
-- [ ] Start voice requests permission and reaches Listening.
+- [ ] The window can be dragged by its top edge, and its buttons cover nothing.
+- [ ] Opening the app, a chat, Memory, or Personality does not access the microphone.
+- [ ] Pressing the pearl requests permission and reaches Listening.
 - [ ] One spoken turn appears in the same transcript as a typed turn.
 - [ ] Speech during playback audibly interrupts the old generation.
-- [ ] Stop voice and exit waits until microphone/playback stop.
-- [ ] Keep voice running leaves a visible microphone indicator.
-- [ ] Cancel remains in Voice Focus.
+- [ ] End waits until microphone/playback stop.
+- [ ] Back to chat keeps voice on, with a visible voice bar.
+- [ ] The voice bar opens the room again, and ends voice from the chat.
 - [ ] Composer focus pauses capture before typed send.
 - [ ] Typed terminal resumes capture when no draft remains.
 - [ ] App close leaves no gateway or sidecar child.
@@ -70,8 +71,8 @@ Do not commit the completed local record.
       does not break typed chat.
 - [ ] Disconnecting or changing the input device produces a visible stage-specific
       failure rather than a false Listening state.
-- [ ] Voice Focus Stop failure remains visible and retryable.
-- [ ] Background voice can be stopped or returned to Focus from Conversation.
+- [ ] A failed End stays visible and can be tried again.
+- [ ] Voice that stops by itself while the chat is open says so in the chat.
 - [ ] Partial transcript text disappears after finalization and is absent from
       reopened History.
 - [ ] Soft Aurora, Silk, Threads, Prism, Orb, Still Gradient, and None render;

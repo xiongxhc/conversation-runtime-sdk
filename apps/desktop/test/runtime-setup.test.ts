@@ -81,13 +81,13 @@ describe("TauriRuntimeSetupClient", () => {
     });
     const client = new TauriRuntimeSetupClient(native.invoke);
 
-    await expect(client.prepareConnection(endpoint, "first-local")).resolves.toEqual({
+    await expect(client.prepareConnection(endpoint, "first-local", { memory: true })).resolves.toEqual({
       gatewayPath: "/Applications/Conversation Runtime.app/Contents/Resources/conversation-runtime-gateway",
       configPath: "/Users/tester/Library/Application Support/runtime.toml",
     });
     expect(native.calls).toEqual([
       { command: "runtime_setup_defaults", args: {} },
-      { command: "prepare_runtime_config", args: { endpoint, model: "first-local" } },
+      { command: "prepare_runtime_config", args: { endpoint, model: "first-local", memory: true } },
     ]);
   });
 

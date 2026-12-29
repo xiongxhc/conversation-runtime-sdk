@@ -82,8 +82,8 @@ persona and quality decisions, optional memory, and cancellation across typed
 and spoken turns. The gateway is the reference host: it loads private
 configuration, composes adapters, and owns child-process cleanup. The desktop
 is a reference application: it owns presentation, explicit microphone intent,
-Focus preferences, and its own transcript history. Entering Voice Focus never
-starts capture; only `Start voice` does. No layer silently falls back to a
+the look of the voice room, and its own transcript history. Only pressing the
+pearl starts capture. No layer silently falls back to a
 remote provider. A meeting session that explicitly selects `online` stays online
 if a provider fails; it stops response work and, where configured, keeps local
 encrypted capture rather than silently selecting an offline substitute.

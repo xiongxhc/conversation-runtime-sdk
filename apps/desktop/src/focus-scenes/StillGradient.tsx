@@ -14,7 +14,7 @@ export function StillGradient({ intensity }: FocusSceneProps) {
       style={
         {
           background:
-            "radial-gradient(circle at 20% 20%, rgba(104, 156, 255, 0.62), transparent 48%), radial-gradient(circle at 80% 70%, rgba(182, 113, 255, 0.48), transparent 52%), #10131d",
+            "radial-gradient(circle at 20% 20%, rgba(95, 183, 156, 0.5), transparent 48%), radial-gradient(circle at 80% 70%, rgba(156, 196, 207, 0.34), transparent 52%), #17211e",
           inset: 0,
           opacity: boundedIntensity,
           pointerEvents: "none",

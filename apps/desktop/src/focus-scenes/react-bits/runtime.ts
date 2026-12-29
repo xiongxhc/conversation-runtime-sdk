@@ -22,14 +22,14 @@ export interface SceneResourceTracker {
 }
 
 export const voiceStateColors: Record<VoiceVisualState, string> = {
-  idle: "#b8a3de",
-  requesting_permission: "#b8a3de",
-  listening: "#8ed6d0",
-  thinking: "#b8a3de",
-  speaking: "#eaa58d",
-  interrupted: "#f6f3ec",
-  paused: "#777b82",
-  error: "#777b82",
+  idle: "#7fb7a4",
+  requesting_permission: "#7fb7a4",
+  listening: "#7fcdb6",
+  thinking: "#9cc4cf",
+  speaking: "#f3b271",
+  interrupted: "#eaf2ee",
+  paused: "#74827c",
+  error: "#74827c",
 };
 
 export function clampIntensity(intensity: number): number {

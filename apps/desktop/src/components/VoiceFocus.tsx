@@ -1,202 +1,141 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { focusScenes, resolveScene } from "../focus-scenes/registry.js";
 import type { VoiceVisualState } from "../focus-scenes/types.js";
 import type { Preferences } from "../preferences/preferences.js";
 import type { VoiceSessionState } from "../runtime/conversation-session.js";
-import { PrivacyStatus, type ComponentStatusSnapshot } from "./PrivacyStatus.js";
+import { Icon, type IconName } from "./Icon.js";
+import { Pearl, type PearlState } from "./Pearl.js";
 
 export interface VoiceFocusProps {
-  controlError?: string;
-  mode: "live" | "preview";
-  capture: VoiceSessionState["capture"];
-  components: ComponentStatusSnapshot;
-  devices?: VoiceSessionState["devices"];
-  lastHeardTranscript?: string;
+  /** What the person is saying or has just said. */
+  heard: string;
+  /** What the companion is saying. */
+  reply: string;
   preferences: Preferences;
+  /** What went wrong, in words. */
+  problem?: string;
+  /** Does again what failed. */
+  retry?: () => void;
   reducedMotion: boolean;
-  runtimeError?: string;
-  session: VoiceSessionState["session"];
-  state: VoiceVisualState;
-  suspended: boolean;
-  transcript: string;
-  onExit(): void;
+  toast?: string;
+  voice: VoiceSessionState;
+  onBack(): void;
+  onEnd(): void;
+  onMute(muted: boolean): void;
   onPreferencesChange(preferences: Preferences): void;
-  onRetryControl?(): void;
-  onStart(): void;
-  onStop(): void;
 }
 
 export function VoiceFocus({
-  controlError,
-  mode,
-  capture,
-  components,
-  devices,
-  lastHeardTranscript,
+  heard,
   preferences,
+  problem,
   reducedMotion,
-  runtimeError,
-  session,
-  state,
-  suspended,
-  transcript,
-  onExit,
+  reply,
+  retry,
+  toast,
+  voice,
+  onBack,
+  onEnd,
+  onMute,
   onPreferencesChange,
-  onRetryControl,
-  onStart,
-  onStop,
 }: VoiceFocusProps) {
-  const [transcriptVisible, setTranscriptVisible] = useState(
-    preferences.rememberTranscriptVisibility && preferences.transcriptVisible,
-  );
-  const exitButton = useRef<HTMLButtonElement>(null);
-  const onExitRef = useRef(onExit);
-  const suspendedRef = useRef(suspended);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const captions = useRef<HTMLDivElement>(null);
+  const onBackRef = useRef(onBack);
   const scene = resolveScene(preferences.focusScene);
-  const visualState = mode === "preview" ? "idle" : state;
-  const orbitalMotion = reducedMotion || ![
-    "listening",
-    "thinking",
-    "speaking",
-  ].includes(visualState)
-    ? "static"
-    : "looping";
+  const captionsShown = captionsVisible(preferences);
+  const muted = voice.capture === "paused";
+  const running = voice.session === "active";
 
   // Before the next key press can arrive, so it never meets the previous state.
   useLayoutEffect(() => {
-    onExitRef.current = onExit;
-  }, [onExit]);
-  useLayoutEffect(() => {
-    suspendedRef.current = suspended;
-  }, [suspended]);
-
+    onBackRef.current = onBack;
+  }, [onBack]);
   useEffect(() => {
-    exitButton.current?.focus();
+    backButton.current?.focus();
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !suspendedRef.current) onExitRef.current();
+      if (event.key === "Escape") onBackRef.current();
     };
     document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("keydown", escape);
-    };
+    return () => document.removeEventListener("keydown", escape);
   }, []);
-
-  const updatePreferences = (changes: Partial<Preferences>) => {
-    onPreferencesChange({ ...preferences, ...changes });
-  };
+  // A long answer is read from its end, where the voice is heading.
+  useLayoutEffect(() => {
+    const element = captions.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [captionsShown, heard, reply]);
 
   return (
-    <section
-      aria-label="Voice Focus"
-      aria-hidden={suspended || undefined}
-      aria-modal={suspended ? undefined : "true"}
-      className="voice-focus"
-      data-state={visualState}
-      inert={suspended}
-      role="dialog"
-    >
-      <div className="focus-scene" aria-hidden="true">
+    <section aria-label="Voice" aria-modal="true" className="voice" data-scene={scene.id} data-state={voice.visual} role="dialog">
+      <div aria-hidden="true" className="voice-scene">
         <scene.Renderer
           intensity={preferences.focusIntensity}
           reducedMotion={reducedMotion}
-          state={visualState}
+          state={voice.visual}
         />
       </div>
 
-      <header className="focus-persistent-controls">
-        <button className="focus-exit" id="voice-focus-exit" onClick={onExit} ref={exitButton} type="button">
-          Exit Focus
+      <header className="voice-head" data-tauri-drag-region="">
+        <button className="button button-quiet" onClick={onBack} ref={backButton} type="button">
+          <Icon name="back" />
+          Back to chat
         </button>
-        <PrivacyStatus
-          className="focus-privacy"
-          components={components}
-        />
-        {mode === "live" && (capture !== "stopped" || session === "stopping") ? (
-          <span
-            className="focus-microphone-indicator"
-            data-capture={visualState === "error" ? "error" : capture}
-          >
-            {microphoneLabel(capture, session, visualState)}
-          </span>
-        ) : null}
       </header>
 
-      <div className="voice-presence-area">
-        {mode === "preview" ? (
-          <p className="focus-preview-label">Visual preview — no live voice session</p>
-        ) : null}
-        <div className="voice-presence-visual">
-          {!scene.integratesVoicePresence ? (
-            <>
-              <div
-                aria-hidden="true"
-                className="voice-locality-trace"
-                data-cadence={visualState}
-                data-motion={orbitalMotion}
-                data-route={visualState === "error" ? "broken" : "continuous"}
-              >
-                <span data-orbit-segment="1" />
-                <span data-orbit-segment="2" />
-                <span data-orbit-segment="3" />
-                <span data-orbit-segment="4" />
-              </div>
-              <div
-                aria-hidden="true"
-                className="voice-presence-orb"
-                data-voice-presence="separate"
-              />
-            </>
-          ) : null}
-        </div>
-        <p aria-live="polite" className="voice-state-label">
-          {stateLabel(visualState)}
-        </p>
-        {mode === "live" && devices ? (
-          <div aria-label="Active audio devices" className="focus-device-status">
-            <span>Input: {devices.inputLabel}</span>
-            <span>Output: {devices.outputLabel}</span>
+      <div className="voice-room">
+        {scene.integratesVoicePresence ? <div className="voice-scene-space" /> : (
+          <Pearl moving size="var(--voice-pearl)" state={pearlState(voice)} />
+        )}
+        <p aria-live="polite" className="voice-state">{voiceStateLabel(voice)}</p>
+        {problem ? (
+          <div className="voice-problem">
+            <p role="alert">{problem}</p>
+            {retry ? <button className="button" onClick={retry} type="button">Try again</button> : null}
           </div>
         ) : null}
-        {mode === "live" && (session === "idle" || session === "error") ? (
-          <button className="focus-start-voice" onClick={onStart} type="button">
-            {session === "error" ? "Retry voice" : "Start voice"}
-          </button>
-        ) : null}
-        {mode === "live" && session !== "idle" && session !== "error" ? (
-          <button className="focus-stop-voice" disabled={session === "stopping"} onClick={onStop} type="button">
-            Stop voice
-          </button>
-        ) : null}
-        {visualState === "error" ? (
-          <p className="focus-state-guidance">
-            {session === "active"
-              ? "Temporary voice issue. The session is still active; speak again or stop voice."
-              : "Voice session needs attention. Retry locally or exit Focus and review setup."}
-          </p>
-        ) : null}
-        {visualState === "error" && lastHeardTranscript ? (
-          <p className="focus-last-heard">
-            Last heard: “{lastHeardTranscript}”
-          </p>
-        ) : null}
-        {runtimeError ? <p className="voice-control-error" role="alert">{runtimeError}</p> : null}
-        {controlError ? <p className="voice-control-error" role="alert">{controlError}</p> : null}
-        {controlError && onRetryControl ? (
-          <button className="focus-retry-control" onClick={onRetryControl} type="button">Retry voice control</button>
-        ) : null}
+        <div className="voice-captions" data-shown={captionsShown || undefined} ref={captions}>
+          {captionsShown && (heard || reply) ? (
+            <div aria-label="Captions" role="group">
+              {heard ? <p className="voice-heard">{heard}</p> : null}
+              {reply ? <p>{reply}</p> : null}
+            </div>
+          ) : null}
+        </div>
       </div>
 
-      <div
-        className="focus-secondary-controls"
-        data-secondary-controls=""
-        data-visible="true"
-      >
-        <label>
-          <span>Scene</span>
+      <footer className="voice-foot">
+        <p className="voice-device">{voice.devices ? voice.devices.inputLabel : null}</p>
+        <div className="voice-controls">
+          <VoiceControl
+            disabled={!running || (voice.capture !== "listening" && !muted)}
+            icon={muted ? "micOff" : "mic"}
+            label={muted ? "Unmute" : "Mute"}
+            onPress={() => onMute(!muted)}
+          />
+          <VoiceControl
+            icon="captions"
+            label="Captions"
+            onPress={() => onPreferencesChange({
+              ...preferences,
+              rememberTranscriptVisibility: true,
+              transcriptVisible: !captionsShown,
+            })}
+            pressed={captionsShown}
+          />
+          <VoiceControl
+            danger
+            disabled={voice.session === "stopping"}
+            icon="end"
+            label={voice.session === "stopping" ? "Ending…" : "End"}
+            onPress={onEnd}
+          />
+        </div>
+        <label className="voice-background">
+          <span>Background</span>
           <select
-            aria-label="Scene"
-            onChange={(event) => updatePreferences({
+            onChange={(event) => onPreferencesChange({
+              ...preferences,
               focusScene: event.target.value as Preferences["focusScene"],
             })}
             value={preferences.focusScene}
@@ -206,67 +145,75 @@ export function VoiceFocus({
             ))}
           </select>
         </label>
-        <label className="focus-checkbox">
-          <input
-            checked={preferences.rememberTranscriptVisibility}
-            onChange={(event) => updatePreferences({
-              rememberTranscriptVisibility: event.target.checked,
-              transcriptVisible: event.target.checked ? transcriptVisible : false,
-            })}
-            type="checkbox"
-          />
-          <span>Remember transcript visibility</span>
-        </label>
-        <button
-          className="focus-transcript-toggle"
-          onClick={() => {
-            const nextVisible = !transcriptVisible;
-            setTranscriptVisible(nextVisible);
-            if (preferences.rememberTranscriptVisibility) {
-              updatePreferences({ transcriptVisible: nextVisible });
-            }
-          }}
-          type="button"
-        >
-          {transcriptVisible ? "Hide transcript" : "Show transcript"}
-        </button>
-      </div>
-
-      {transcriptVisible ? (
-        <section aria-label="Voice transcript" className="focus-transcript-sheet">
-          <p>{transcript || "Transcript is empty."}</p>
-        </section>
-      ) : null}
+      </footer>
+      {toast ? <p className="voice-toast floating" role="status">{toast}</p> : null}
     </section>
   );
 }
 
-function stateLabel(state: VoiceVisualState): string {
-  if (state === "requesting_permission") return "Requesting microphone permission";
-  return `${state.charAt(0).toUpperCase()}${state.slice(1)}`;
+function VoiceControl({
+  danger = false,
+  disabled = false,
+  icon,
+  label,
+  onPress,
+  pressed,
+}: {
+  danger?: boolean;
+  disabled?: boolean;
+  icon: IconName;
+  label: string;
+  onPress(): void;
+  pressed?: boolean;
+}) {
+  return (
+    <button
+      aria-pressed={pressed}
+      className="voice-control"
+      data-danger={danger || undefined}
+      disabled={disabled}
+      onClick={onPress}
+      type="button"
+    >
+      <span className="voice-control-face"><Icon name={icon} /></span>
+      {label}
+    </button>
+  );
 }
 
-function microphoneLabel(
-  capture: VoiceSessionState["capture"],
-  session: VoiceSessionState["session"],
-  state: VoiceVisualState,
-): string {
-  if (state === "error" && session !== "active") {
-    return "Microphone needs attention";
-  }
-  if (session === "stopping") return "Microphone stopping";
-  switch (capture) {
-    case "starting":
-      return "Microphone starting";
-    case "listening":
-      return "Microphone listening";
-    case "pausing":
-      return "Microphone pausing";
+/** Until the person has chosen, captions show: they are how you see that you were heard. */
+export function captionsVisible(preferences: Preferences): boolean {
+  return !preferences.rememberTranscriptVisibility || preferences.transcriptVisible;
+}
+
+export function voiceStateLabel(voice: VoiceSessionState): string {
+  if (voice.session === "stopping") return "Ending";
+  if (voice.session === "error" && voice.sessionId === undefined) return "Voice is off";
+  if (voice.session === "idle" || voice.session === "starting") return "Starting";
+  if (voice.capture === "paused" || voice.capture === "pausing") return "Paused";
+  const labels: Record<VoiceVisualState, string> = {
+    error: "Listening",
+    idle: "Listening",
+    interrupted: "Listening",
+    listening: "Listening",
+    paused: "Paused",
+    requesting_permission: "Starting",
+    speaking: "Speaking",
+    thinking: "Thinking",
+  };
+  return labels[voice.visual];
+}
+
+export function pearlState(voice: VoiceSessionState): PearlState {
+  if (voice.visual === "error") return "error";
+  if (voice.session !== "active") return "idle";
+  if (voice.capture === "paused" || voice.capture === "pausing") return "paused";
+  switch (voice.visual) {
+    case "speaking":
+    case "thinking":
     case "paused":
-      return "Microphone paused";
-    case "resuming":
-      return "Microphone resuming";
+      return voice.visual;
     default:
-      return "Microphone inactive";
+      return "listening";
   }
 }

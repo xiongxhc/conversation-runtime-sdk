@@ -38,7 +38,8 @@ export interface RuntimeSetupClient {
   discoverModels(endpoint: string): Promise<string[]>;
   checkLatency(endpoint: string, model: string): Promise<LocalModelLatency>;
   cancelLatencyCheck(): Promise<void>;
-  prepareConnection(endpoint: string, model: string): Promise<RuntimePaths>;
+  /** `memory` decides whether the configuration it writes remembers things between chats. */
+  prepareConnection(endpoint: string, model: string, options: { memory: boolean }): Promise<RuntimePaths>;
 }
 
 type LatencyResponse =
@@ -79,11 +80,16 @@ export class TauriRuntimeSetupClient implements RuntimeSetupClient {
     }).catch(() => undefined);
   }
 
-  async prepareConnection(endpoint: string, model: string): Promise<RuntimePaths> {
+  async prepareConnection(
+    endpoint: string,
+    model: string,
+    { memory }: { memory: boolean },
+  ): Promise<RuntimePaths> {
     const defaults = await this.call<{ gatewayPath: string }>("runtime_setup_defaults", {});
     const prepared = await this.call<{ configPath: string }>("prepare_runtime_config", {
       endpoint,
       model,
+      memory,
     });
     return { gatewayPath: defaults.gatewayPath, configPath: prepared.configPath };
   }

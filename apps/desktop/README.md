@@ -1,15 +1,22 @@
 # Desktop Reference App
 
-This macOS Tauri reference app exercises the public browser-safe runtime SDK
-against the compiled local gateway. It supports local text chat, explicit local
-voice sessions, shared typed/spoken conversation state, app-owned transcript
-history, optional runtime-memory inspection/approval/deletion, persona update,
-and Voice Focus scenes.
+A macOS app (Tauri) for talking with a companion that runs on this Mac, by
+voice or by typing. It is built only on the public browser-safe SDK and the
+compiled local gateway, so it also shows how to write a client.
 
-The desktop is a reference application, not the SDK boundary. It owns UI state,
-setup paths, Focus preferences, and transcript-history presentation. The public
-SDK owns protocol validation and lifecycle handles; the Rust runtime owns turn
-identifiers, context, persona/quality decisions, optional memory, and
+| Screen | What it does |
+| --- | --- |
+| First run | Finds the models Ollama has on this Mac, asks which one to use and whether to remember things between chats, then starts. |
+| Chat | Opens by itself on later runs. Past chats are in the sidebar by day, and **New chat** begins with an empty context. |
+| Voice | Press the pearl. The microphone starts and the voice room opens with live captions. |
+| Memory | Everything the companion knows about you, with a delete for each line and an answer for the ones it is unsure of. |
+| Personality | Four ways of talking to choose from, sliders for the finer points, and the ones you saved yourself. |
+| **Private**, top right | The model in use, whether voice and memory are on, where chats are saved, **Change setup** and **Disconnect**. |
+
+The desktop is a reference application, not the SDK boundary. It owns what is
+on screen, the setup paths, the look of the voice room, and the saved chats.
+The public SDK owns protocol validation and lifecycle handles; the Rust runtime
+owns turn identifiers, context, persona/quality decisions, optional memory, and
 cancellation; the gateway owns private configuration and child cleanup.
 
 ## Run from a Clean Checkout
@@ -50,9 +57,9 @@ printf '%s/conversation-voice-sidecar\n' "$(swift build -c release \
 ```
 
 Configuration loading validates voice paths and policy but does not access the
-microphone, spawn the sidecar, or contact providers. The app requests capture
-only after explicit `Start voice`. Local-only status is enforced and there is
-no silent fallback to a remote provider.
+microphone, spawn the sidecar, or contact providers. The app asks for the
+microphone only when you press the pearl. Local-only status is enforced and
+there is no silent fallback to a remote provider.
 
 Launch the native development app:
 
@@ -60,7 +67,9 @@ Launch the native development app:
 npm run desktop:dev
 ```
 
-In setup, enter these two absolute paths:
+The first screen offers the models it finds in Ollama. To use the configuration
+from above instead, open **More options** and, under **Use my own
+configuration**, enter these two absolute paths:
 
 ```text
 <repository>/target/debug/conversation-runtime-gateway
@@ -75,47 +84,52 @@ printf 'Gateway: %s\nConfig: %s\n' \
   "$PRIVATE_GATEWAY_CONFIG"
 ```
 
+The app keeps the paths and connects by itself from then on. **Change setup** in
+the **Private** menu brings this screen back.
+
 The gateway can connect before the configured loopback language service is
 running, but the service must be available before the first text or spoken turn.
 
 ## Voice Behavior
 
-- Entering `Voice Focus` never starts the microphone. Select `Start voice` to
-  request permission and wait for the sidecar's capture acknowledgement.
-- Typed and finalized spoken turns appear in one transcript and use one bounded
-  runtime context. Partial ASR text is display-only and is not persisted.
+- Pressing the pearl starts the microphone and opens the voice room. Nothing
+  else starts it. The room says it is waiting for permission until the sidecar
+  confirms that it is listening.
+- Typed and finalized spoken turns appear in one chat and use one bounded
+  runtime context. Partial ASR text is display-only and is not saved.
 - Focusing the composer pauses capture before typed send. Send remains disabled
   until pause is acknowledged. Capture resumes only after that typed turn is
   terminal, the draft is empty, and the same voice session still owns the pause.
-- `Exit Focus` offers Stop, Keep, and Cancel. Keep returns to Conversation with
-  a visible microphone status; Stop waits for voice cleanup; Cancel remains in
-  Focus.
+- **Back to chat** leaves voice on. A bar above the message field then shows its
+  state, with **Open** and **End**. **End** stops the microphone and waits for
+  voice cleanup; if that fails, the reason stays in sight with another try.
 - Speaking during playback produces barge-in lifecycle state and cancels old
   generation, synthesis, queued audio, and active playback in the runtime.
-- Recoverable voice failures leave typed chat usable and expose retry. Fatal
-  gateway failures return to setup.
+- Recoverable voice failures leave typed chat usable and offer another try, in
+  the room or in the chat, wherever you are. When the runtime itself stops, the
+  chat stays on screen with **Restart** and **Change setup**.
 - App close uses bounded voice and gateway cleanup rather than silently leaving
   the sidecar running.
 
-When voice is not configured, `Preview Voice Focus` remains available without
-capture. Soft Aurora is the default; Silk, Threads, Prism, Orb, Still Gradient,
-and None are also selectable. Transcript visibility is hidden by default and
-can be remembered explicitly. Reduced-motion uses static fallbacks.
+Without a configured voice the pearl is not offered and the app is a text chat.
+Captions are shown until you turn them off, and the choice is remembered. The
+room is plain by default; Soft Aurora, Silk, Threads, Prism, Orb, and Still
+Gradient can be its background. Reduced-motion uses static fallbacks.
 
 ## History and Memory
 
-Conversation transcripts are stored by the native app in
-`conversations.sqlite3` under the operating system's private app-data directory.
-The exact resolved path is shown at the bottom of `History`. History is separate
-from runtime semantic memory, and opening a saved transcript is read-only: it
-does not restore a provider session or change the model's active context.
+Chats are stored by the native app in `conversations.sqlite3` under the
+operating system's private app-data directory. The exact path is in the
+**Private** menu. Chats are separate from runtime semantic memory, and opening a
+past chat is read-only: it does not restore a provider session or change the
+model's active context.
 
-Sessions can be revision-safely deleted from either the list or detail view.
-**Continue as new conversation** checks the saved source revision, leaves that
-source immutable, and creates a separately persisted branch. It copies only the
-latest whole completed nonblank exchanges that fit all three limits: 16 pairs,
-32,768 UTF-8 content bytes, and 16 KiB for each individual user or assistant
-message. It never truncates, summarizes, compresses, or skips across an
+A chat can be deleted from the sidebar or from its own page, against the
+revision that was shown. **Continue this chat** checks the saved source
+revision, leaves that source immutable, and creates a separately persisted
+branch. It copies only the latest whole completed nonblank exchanges that fit
+all three limits: 16 pairs, 32,768 UTF-8 content bytes, and 16 KiB for each
+individual user or assistant message. It never truncates, summarizes, compresses, or skips across an
 oversized gap. The copied context is labelled separately from new live turns;
 future turns use the currently connected model, current response persona, and
 currently active and eligible memory policy.
@@ -126,17 +140,20 @@ The runtime exposes only the last opaque context-seed operation ID for
 reconciliation. Deleting the source later does not delete or mutate its copied
 branch context.
 
-Runtime memory is opt-in. Initialize a chosen SQLite database explicitly with
-`conversation-memory-probe`, then configure its absolute path in the gateway.
-The desktop neither creates that database nor automatically captures
-conversations into it. `Memory` appears only when the gateway reports enabled
-local memory and `memory_inspection`. The desktop reads summaries
-and records through the public SDK, approves candidate memories, and deletes
-records with their expected revision; it has no runtime SQLite access. Settings
-loads and updates the runtime persona through the same public SDK surface.
-Typed SDK tests cover those commands separately from the compiled
-SDK-to-gateway smoke; compiled public-SDK persona and memory mutation coverage
-is present.
+Runtime memory is opt-in. On the first run it is the switch **Remember things
+between chats**; with your own configuration, initialize a chosen SQLite
+database with `conversation-memory-probe` and put its absolute path in the
+gateway configuration. **Memory** appears only when the gateway reports enabled
+local memory and `memory_inspection`.
+
+When the runtime reports that it stored something, the chat shows the line with
+**Forget**, or with **Keep** and **Don't keep** when it needs an answer. The
+runtime lists memories only between replies and while voice is off, so the
+voice room says no more than that something new was remembered, and the lines
+appear in the chat once voice ends. The desktop reads, approves, and deletes
+records through the public SDK, always against the revision that was shown, and
+has no runtime SQLite access. **Personality** loads and updates the runtime
+persona through the same public SDK surface.
 
 ## Protocol Compatibility
 
@@ -164,13 +181,12 @@ continuity.
 ## Open Work
 
 - Additional runtime-memory management beyond candidate approval and deletion.
-- Model setup and benchmark UI.
+- A person's look at the redesigned screens in the native window: light and
+  dark, 600 px wide, 200% zoom, keyboard only, and VoiceOver.
 - Packaging, signing, notarization, installation, and upgrade validation.
-- Native data-mutating Session deletion/continuation, typed and spoken
-  follow-up, branch reopening, source-deletion survival, restart reconciliation,
-  and v1-unavailable disclosure. A fresh debug bundle has received a
-  non-destructive inspection of the controls, confirmation/cancel focus, and
-  continuation preview.
+- Native deletion and continuation of real chats, typed and spoken follow-up,
+  branch reopening, source-deletion survival, restart reconciliation, and
+  v1-unavailable disclosure.
 - Native microphone, playback, GPU-scene, ten-minute, first-audible,
   audible-stop, and 30-sample acoustic acceptance.
 

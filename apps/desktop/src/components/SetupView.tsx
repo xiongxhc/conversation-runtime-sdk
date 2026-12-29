@@ -43,6 +43,8 @@ export function SetupView({
   const [step, setStep] = useState<Step>("looking");
   const [latency, setLatency] = useState<LatencyOutcome>();
   const [problem, setProblem] = useState<string>();
+  /** Not a fault: a part that has to be there first, and most people do not have it yet. */
+  const [needsOllama, setNeedsOllama] = useState(false);
   const [origin, setOrigin] = useState<Origin>("model");
   const latestLook = useRef(0);
   const memoryHintId = useId();
@@ -54,6 +56,7 @@ export function SetupView({
     const run = ++latestLook.current;
     setStep("looking");
     setProblem(undefined);
+    setNeedsOllama(false);
     setLatency(undefined);
     try {
       const found = await setupClient.discoverModels(endpoint);
@@ -64,7 +67,8 @@ export function SetupView({
     } catch (caught) {
       if (run !== latestLook.current) return;
       setModels(undefined);
-      setProblem(setupGuidance(caught));
+      if (isOllamaMissing(caught)) setNeedsOllama(true);
+      else setProblem(setupGuidance(caught));
     }
     setStep("idle");
   };
@@ -130,13 +134,13 @@ export function SetupView({
       <div className="welcome-drag" data-tauri-drag-region="" />
       <section aria-labelledby="setup-title" className="welcome-column">
         <Pearl moving={step === "looking" || connecting} size={104} state="idle" />
-        <h1 id="setup-title">Let&apos;s get you talking</h1>
+        <h1 id="setup-title">Let&apos;s get started</h1>
         <p className="quiet">Everything runs on this Mac. Nothing you say leaves it.</p>
 
         {saved ? (
           <div className="welcome-saved">
             <button
-              className="button"
+              className="button button-main"
               disabled={busy && step !== "looking"}
               onClick={() => {
                 setOrigin("saved");
@@ -144,7 +148,7 @@ export function SetupView({
               }}
               type="button"
             >
-              {connecting && origin === "saved" ? "Starting…" : "Start with your current setup"}
+              {connecting && origin === "saved" ? "Starting…" : "Keep my current setup"}
             </button>
             {origin === "saved" ? cancel : null}
             {origin === "saved" ? connectionProblem : null}
@@ -175,6 +179,12 @@ export function SetupView({
             </fieldset>
           ) : null}
           {problem ? <p className="problem" role="alert">{problem}</p> : null}
+          {needsOllama ? (
+            <p className="welcome-need" role="status">
+              I need Ollama, the app that runs the model on this Mac. Get it from{" "}
+              <span className="address">ollama.com</span> or open it, then look again.
+            </p>
+          ) : null}
           {step !== "looking" && !(models && models.length > 0) ? (
             <button className="button button-main" disabled={busy} onClick={() => void look()} type="button">
               Look again
@@ -203,10 +213,21 @@ export function SetupView({
               />
             </div>
             <div className="welcome-actions">
-              <button className="button button-main" disabled={busy} onClick={() => void start()} type="button">
-                {step === "preparing" || (connecting && origin === "model") ? "Starting…" : "Start"}
+              <button
+                aria-describedby={saved ? `${memoryHintId}-replaces` : undefined}
+                className={saved ? "button" : "button button-main"}
+                disabled={busy}
+                onClick={() => void start()}
+                type="button"
+              >
+                {step === "preparing" || (connecting && origin === "model")
+                  ? "Starting…"
+                  : saved ? "Use this model instead" : "Start"}
               </button>
               {origin === "model" ? cancel : null}
+              {saved ? (
+                <p className="quiet" id={`${memoryHintId}-replaces`}>This replaces your current setup.</p>
+              ) : null}
             </div>
             {origin === "model" ? connectionProblem : null}
           </>
@@ -235,6 +256,7 @@ export function SetupView({
                   setModel(undefined);
                   setLatency(undefined);
                   setProblem(undefined);
+                  setNeedsOllama(false);
                   setStep("idle");
                 }}
                 spellCheck={false}
@@ -342,17 +364,22 @@ function formatDuration(milliseconds: number): string {
   return `${(milliseconds / 1_000).toFixed(1)} s`;
 }
 
+function isOllamaMissing(error: unknown): boolean {
+  return error instanceof RuntimeSetupError && [
+    "provider_unavailable",
+    "provider_spawn_failed",
+    "provider_exited_before_ready",
+    "provider_startup_cancelled",
+    "model_discovery_failed",
+  ].includes(error.category);
+}
+
 function setupGuidance(error: unknown): string {
+  if (isOllamaMissing(error)) return "I can't reach Ollama any more. Open it, then try again.";
   const category = error instanceof RuntimeSetupError ? error.category : "unknown";
   switch (category) {
     case "invalid_endpoint":
       return "The model address must be on this Mac, such as http://127.0.0.1:11434.";
-    case "provider_unavailable":
-    case "provider_spawn_failed":
-    case "provider_exited_before_ready":
-    case "provider_startup_cancelled":
-    case "model_discovery_failed":
-      return "I can't find Ollama on this Mac. Install it from ollama.com, or start it, then look again.";
     case "provider_startup_timeout":
       return "Ollama is taking too long to start. Give it a moment, then look again.";
     case "benchmark_failed":

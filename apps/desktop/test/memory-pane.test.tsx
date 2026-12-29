@@ -76,7 +76,7 @@ describe("the memory page", () => {
     expect(screen.getByText("What I know about you. It stays on this Mac.")).toBeTruthy();
     const inside = (name: string) => within(screen.getByRole("region", { name })).getAllByRole("listitem").map((item) => item.textContent);
     expect(inside("Should I remember this?")).toEqual([expect.stringContaining("Xiaoyu")]);
-    expect(inside("About you")).toEqual([expect.stringContaining("coffee"), expect.stringMatching(/Chen.*Pinned/)]);
+    expect(inside("About you")).toEqual([expect.stringContaining("coffee"), expect.stringMatching(/^Is called Chen(?!.*Pinned)/)]);
     expect(inside("People")).toEqual([expect.stringContaining("Jack")]);
     expect(inside("Recent")).toEqual([expect.stringContaining("Melbourne")]);
     expect(row("An old plan").closest("details")?.open).toBe(false);

@@ -28,7 +28,7 @@ describe("TauriConversationHistoryStore", () => {
       () => 1_725_000_000_000,
     );
 
-    expect(await store.storagePath()).toBe("/private/history.sqlite3");
+    await store.reveal();
     expect(await store.list()).toEqual([{ ...conversation, turns: undefined }]);
     expect(await store.get("conversation-1")).toEqual(conversation);
     expect(await store.save(write)).toEqual({ revision: "2" });
@@ -40,7 +40,7 @@ describe("TauriConversationHistoryStore", () => {
     ).toEqual({ revision: "2" });
 
     expect(calls).toEqual([
-      ["history_storage_info"],
+      ["reveal_conversation_history"],
       ["list_conversation_history"],
       ["get_conversation_history", { id: "conversation-1" }],
       ["save_conversation_history", { conversation: write }],
@@ -116,8 +116,8 @@ function switchValue(
   prepared: PreparedContinuation,
 ): unknown {
   switch (command) {
-    case "history_storage_info":
-      return { databasePath: "/private/history.sqlite3" };
+    case "reveal_conversation_history":
+      return undefined;
     case "list_conversation_history":
       return [{ ...conversation, turns: undefined }];
     case "get_conversation_history":

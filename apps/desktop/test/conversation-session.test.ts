@@ -1045,6 +1045,38 @@ describe("ConversationSession", () => {
     await session.close();
     expect(transport.closeCalls).toBe(1);
   });
+
+  it("goes on speaking while the microphone is muted, and stops saying so once the sound is over", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = connectedVoiceTransport();
+      const session = await ConversationSession.connect(transport);
+      await session.startVoice();
+      const now = () => vi.advanceTimersByTimeAsync(0);
+      transport.voiceEvent({
+        type: "voice_session_started",
+        session_id: "1",
+        privacy: { privacy_mode: "local_only", components: localVoiceStatus.components },
+      });
+      transport.voiceEvent({ type: "voice_transcript_final", session_id: "1", turn_id: "1", text: "Hello" });
+      transport.voiceTurnEvent(1n, { type: "text_completed", turn_id: "1", text: "Hi there" });
+      transport.voiceEvent({ type: "voice_playback", session_id: "1", generation_id: "1", state: "rendered" });
+      await now();
+      expect(session.state.voice.visual).toBe("speaking");
+
+      transport.voiceEvent({ type: "voice_capture_paused", session_id: "1" });
+      await now();
+      expect(session.state.voice).toMatchObject({ capture: "paused", visual: "speaking" });
+
+      transport.voiceTurnEvent(1n, { type: "turn_completed", turn_id: "1" });
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(session.state.voice.visual).toBe("speaking");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(session.state.voice).toMatchObject({ capture: "paused", visual: "paused" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 function connectedTransport(): InMemoryTransport {

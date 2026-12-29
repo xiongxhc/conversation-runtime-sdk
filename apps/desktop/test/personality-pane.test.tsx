@@ -59,6 +59,10 @@ describe("the personality page", () => {
     await show(new FakeSession(localState()));
     expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Companion/ }).checked).toBe(true);
     for (const name of [/^Straight answers/, /^Brainstorm/, /^Listener/]) expect(screen.getByRole("radio", { name })).toBeTruthy();
+    // The finer points are there for whoever looks for them.
+    const fine = screen.getByText("Fine-tune").closest("details")!;
+    expect(fine.open).toBe(false);
+    fine.open = true;
     const warmth = screen.getByLabelText("Warmth");
     expect(warmth).toHaveProperty("value", "70");
     expect(warmth.getAttribute("aria-valuetext")).toBe("70 of 100, from cool to warm");
@@ -71,20 +75,25 @@ describe("the personality page", () => {
   it("saves only a real change, and remembers it for the next start", async () => {
     const session = new FakeSession(localState());
     const { applied, latest } = await show(session);
-    expect(button("Save").disabled).toBe(true);
+    const noSave = () => expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    noSave();
     set("Warmth", 90);
+    expect(screen.getByText("This starts a new chat. Your memories stay.")).toBeTruthy();
+    // Outside the part that scrolls, so it is in sight wherever the change was made.
+    expect(button("Save").closest(".page")).toBeNull();
     set("Warmth", 70);
-    expect(button("Save").disabled).toBe(true);
+    noSave();
     set("Warmth", 90);
     fireEvent.click(screen.getByRole("radio", { name: /^Listener/ }));
     fireEvent.click(button("Save"));
 
     const chosen = personaState({ mode: "reflective", warmth: 90 });
     expect(session.updatePersona).toHaveBeenCalledWith(chosen);
-    expect(await screen.findByText("Saved. The next chat starts fresh.")).toBeTruthy();
+    expect(await screen.findByText("Saved. A new chat has started.")).toBeTruthy();
     expect(applied).toHaveBeenCalledWith({ fresh: true });
     expect(latest.preferences).toMatchObject({ activePresetName: null, persona: chosen });
-    expect(button("Save").disabled).toBe(true);
+    noSave();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Personality" })));
   });
 
   it("keeps the draft when saving fails", async () => {
@@ -221,7 +230,7 @@ describe("the chosen personality in the app", () => {
     await screen.findByLabelText("Warmth");
     set("Warmth", 5);
     fireEvent.click(button("Save"));
-    await screen.findByText("Saved. The next chat starts fresh.");
+    await screen.findByText("Saved. A new chat has started.");
     fireEvent.click(button("New chat"));
     expect(screen.queryByText("Old answer")).toBeNull();
     expect(session.close).not.toHaveBeenCalled();

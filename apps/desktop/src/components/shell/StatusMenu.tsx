@@ -6,8 +6,7 @@ import type { Availability } from "./Sidebar.js";
 export interface StatusReading {
   label: string;
   value: string;
-  /** The exact name or place behind the plain words. */
-  detail?: string;
+  action?: { label: string; onSelect(): void };
 }
 
 export interface StatusMenuProps {
@@ -17,10 +16,10 @@ export interface StatusMenuProps {
   local: boolean;
   readings: readonly StatusReading[];
   changeSetup: Availability & { onSelect(): void };
-  disconnect: Availability & { onSelect(): void };
+  turnOff: Availability & { onSelect(): void };
 }
 
-export function StatusMenu({ attention, changeSetup, disconnect, local, readings }: StatusMenuProps) {
+export function StatusMenu({ attention, changeSetup, local, readings, turnOff }: StatusMenuProps) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -45,7 +44,7 @@ export function StatusMenu({ attention, changeSetup, disconnect, local, readings
   }, [open]);
 
   const label = attention ? "Needs attention" : local ? "Private" : "Not fully private";
-  const reason = [changeSetup, disconnect].find((action) => !action.enabled && action.reason)?.reason;
+  const reason = [changeSetup, turnOff].find((action) => !action.enabled && action.reason)?.reason;
   return (
     <div
       className="status"
@@ -70,7 +69,7 @@ export function StatusMenu({ attention, changeSetup, disconnect, local, readings
         <div aria-label={label} className="status-panel floating" id={panelId} role="group">
           <h2>
             {attention
-              ? "The assistant is not running"
+              ? "I am not running"
               : local
                 ? "Everything stays on this Mac"
                 : "Some parts run outside this Mac"}
@@ -81,7 +80,11 @@ export function StatusMenu({ attention, changeSetup, disconnect, local, readings
                 <dt>{reading.label}</dt>
                 <dd>
                   {reading.value}
-                  {reading.detail ? <span className="status-detail">{reading.detail}</span> : null}
+                  {reading.action ? (
+                    <button className="button status-action" onClick={reading.action.onSelect} type="button">
+                      {reading.action.label}
+                    </button>
+                  ) : null}
                 </dd>
               </div>
             ))}
@@ -97,11 +100,11 @@ export function StatusMenu({ attention, changeSetup, disconnect, local, readings
             </button>
             <button
               className="button button-quiet"
-              disabled={!disconnect.enabled}
-              onClick={disconnect.onSelect}
+              disabled={!turnOff.enabled}
+              onClick={turnOff.onSelect}
               type="button"
             >
-              Disconnect
+              Turn off
             </button>
           </div>
           {reason ? <p className="quiet status-reason">{reason}</p> : null}

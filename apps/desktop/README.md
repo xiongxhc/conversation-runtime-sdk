@@ -10,8 +10,9 @@ compiled local gateway, so it also shows how to write a client.
 | Chat | Opens by itself on later runs. Past chats are in the sidebar by day, and **New chat** begins with an empty context. |
 | Voice | Press the pearl. The microphone starts and the voice room opens with live captions. |
 | Memory | Everything the companion knows about you, with a delete for each line and an answer for the ones it is unsure of. |
-| Personality | Four ways of talking to choose from, sliders for the finer points, and the ones you saved yourself. |
-| **Private**, top right | The model in use, whether voice and memory are on, where chats are saved, **Change setup** and **Disconnect**. |
+| Personality | Four ways of talking to choose from, sliders for the finer points under **Fine-tune**, and the ones you saved yourself. |
+| Appearance | Three looks for the whole app, chosen by their pearl. Light or dark follows the Mac. |
+| **Private**, top right | The model in use, whether voice, memory, and the microphone are on, **Show in Finder** for the saved chats, **Change setup**, and **Turn off**. |
 
 The desktop is a reference application, not the SDK boundary. It owns what is
 on screen, the setup paths, the look of the voice room, and the saved chats.
@@ -100,9 +101,11 @@ running, but the service must be available before the first text or spoken turn.
 - Focusing the composer pauses capture before typed send. Send remains disabled
   until pause is acknowledged. Capture resumes only after that typed turn is
   terminal, the draft is empty, and the same voice session still owns the pause.
-- **Back to chat** leaves voice on. A bar above the message field then shows its
-  state, with **Open** and **End**. **End** stops the microphone and waits for
+- **Back to chat** leaves voice on. A bar at the bottom of every page then shows
+  its state, with **Back to voice** and **End**. **End** stops the microphone and waits for
   voice cleanup; if that fails, the reason stays in sight with another try.
+- The room says "Speaking" while a reply is spoken, also when you are muted.
+  Nothing reports the end of playback, so it can say so up to two seconds longer.
 - Speaking during playback produces barge-in lifecycle state and cancels old
   generation, synthesis, queued audio, and active playback in the runtime.
 - Recoverable voice failures leave typed chat usable and offer another try, in
@@ -119,8 +122,8 @@ Gradient can be its background. Reduced-motion uses static fallbacks.
 ## History and Memory
 
 Chats are stored by the native app in `conversations.sqlite3` under the
-operating system's private app-data directory. The exact path is in the
-**Private** menu. Chats are separate from runtime semantic memory, and opening a
+operating system's private app-data directory. **Show in Finder** in the
+**Private** menu opens the place. Chats are separate from runtime semantic memory, and opening a
 past chat is read-only: it does not restore a provider session or change the
 model's active context.
 
@@ -139,6 +142,12 @@ and revision-checked `preparing`, `confirmed`, or `unconfirmed` recovery state.
 The runtime exposes only the last opaque context-seed operation ID for
 reconciliation. Deleting the source later does not delete or mutate its copied
 branch context.
+
+**New chat**, **Restart**, **Change setup**, and **Turn off** store what was said
+first. A chat that could not be stored is tried once more; if that fails too, the
+app stays and offers to go on without saving. Deleting the current chat starts
+the runtime anew, as soon as no reply and no voice runs, so that the runtime
+forgets it as well.
 
 Runtime memory is opt-in. On the first run it is the switch **Remember things
 between chats**; with your own configuration, initialize a chosen SQLite

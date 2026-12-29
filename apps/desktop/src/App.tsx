@@ -214,9 +214,9 @@ function connectionGuidance(error: unknown): string {
       case "startup":
         return "The runtime program could not start. Check that the file in your setup is there and may be run, and that the configuration file can be read.";
       case "busy":
-        return "Another assistant is still open. Close it, then try again.";
+        return "I am still open somewhere else. Close that one, then try again.";
       default:
-        return "The assistant could not be opened. Check the runtime program and the configuration file in your setup.";
+        return "I could not start. Check the runtime program and the configuration file in your setup.";
     }
   }
   if (error instanceof NotLocalOnlyError) {
@@ -224,7 +224,7 @@ function connectionGuidance(error: unknown): string {
   }
   const message = error instanceof Error ? error.message : "";
   if (/stdout ended|process exited|before ready/i.test(message)) {
-    return "The assistant stopped before it was ready. Make sure Ollama is running and your configuration file is correct, then try again.";
+    return "I stopped before I was ready. Make sure Ollama is open and your configuration file is correct, then try again.";
   }
-  return "The assistant could not start. Make sure Ollama is running, then try again.";
+  return "I could not start. Try again, or change the setup.";
 }

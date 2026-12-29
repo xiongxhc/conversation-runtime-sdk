@@ -117,6 +117,9 @@
 .round-send:disabled { background: var(--glaze); color: var(--quiet); }
 .round-stop { background: var(--glaze); color: var(--ink); }
 .round-stop:hover { background: var(--line); }
+.round-talk { position: relative; }
+/* The pearl is light in both themes, so the sign on it is always dark. */
+.round-talk .icon { color: var(--light-ink); height: 18px; inset: 0; margin: auto; position: absolute; width: 18px; }
 .round-talk .pearl { transition: transform 0.2s ease; }
 .round-talk:hover:not([aria-disabled]) .pearl { transform: scale(1.07); }
 .round-talk[aria-disabled] { filter: grayscale(0.7); opacity: 0.6; }

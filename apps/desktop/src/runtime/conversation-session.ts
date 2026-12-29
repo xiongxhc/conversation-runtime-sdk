@@ -73,6 +73,8 @@ type SessionListener = (state: ConversationSessionState) => void;
 
 const voiceCleanupTimeoutMs = 2_000;
 const lastHeardTranscriptCharacters = 160;
+/** The player holds back this much sound at most. Nothing reports the end of a reply being spoken. */
+const playbackTailMs = 2_000;
 
 /** The runtime sends something off this Mac, or does not say that it does not. */
 export class NotLocalOnlyError extends Error {}
@@ -93,6 +95,7 @@ export class ConversationSession {
   private voiceStartPromise: Promise<void> | undefined;
   private voiceEventsPromise: Promise<void> | undefined;
   private voiceStopPromise: Promise<void> | undefined;
+  private playbackTail: ReturnType<typeof setTimeout> | undefined;
 
   private constructor(
     private readonly client: RuntimeClient,
@@ -374,6 +377,7 @@ export class ConversationSession {
   }
 
   private async closeSession(): Promise<void> {
+    clearTimeout(this.playbackTail);
     await withTimeout(this.stopVoice(), voiceCleanupTimeoutMs);
     if (this.phase !== "failed") this.phase = "closed";
     this.activeTurn = undefined;
@@ -482,10 +486,10 @@ export class ConversationSession {
         };
         break;
       case "voice_capture_paused":
-        this.voice = { ...this.voice, capture: "paused", visual: "paused" };
+        this.voice = { ...this.voice, capture: "paused", visual: this.unlessSpeaking("paused") };
         break;
       case "voice_capture_resumed":
-        this.voice = { ...this.voice, capture: "listening", visual: "listening" };
+        this.voice = { ...this.voice, capture: "listening", visual: this.unlessSpeaking("listening") };
         break;
       case "voice_activity":
         if (!this.voice.error) {
@@ -602,9 +606,26 @@ export class ConversationSession {
     if (this.activeTurn !== state) {
       return;
     }
+    if (this.activeTurnSource === "voice") {
+      clearTimeout(this.playbackTail);
+      this.playbackTail = setTimeout(() => this.endSpeaking(), playbackTailMs);
+    }
     this.activeTurn = undefined;
     this.activeTurnSource = undefined;
     this.phase = "ready";
+  }
+
+  /** A reply goes on being spoken while the microphone is muted or turned on again. */
+  private unlessSpeaking(visual: "paused" | "listening"): VoiceSessionState["visual"] {
+    return this.voice.visual === "speaking" ? "speaking" : visual;
+  }
+
+  private endSpeaking(): void {
+    if (this.voice.visual !== "speaking" || this.activeTurn) {
+      return;
+    }
+    this.voice = { ...this.voice, visual: this.voice.capture === "paused" ? "paused" : "listening" };
+    this.publish();
   }
 
   private ensureReady(): void {

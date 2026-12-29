@@ -56,7 +56,7 @@ export interface ChatProps {
   onChange(value: string): void;
   onFocus(): void;
   onOpenMemory(): void;
-  /** Absent while the assistant cannot answer. */
+  /** Says the same again. Absent while that is not possible. */
   onRetry?: (turnId: string) => void;
   onSend(): void;
   onStop(): void;
@@ -155,9 +155,13 @@ export function Chat({
           // Read aloud once per reply by the line below, not word by word as it is written.
           <div aria-busy={streaming} aria-label="Messages" aria-live="off" className="turns" role="log">
             {linesAfter(undefined)}
-            {turns.map((turn) => (
+            {turns.map((turn, index) => (
               <Fragment key={turn.id}>
-                <TurnView live onRetry={onRetry ? () => onRetry(turn.id) : undefined} turn={turn} />
+                <TurnView
+                  live
+                  onRetry={onRetry && index === turns.length - 1 ? () => onRetry(turn.id) : undefined}
+                  turn={turn}
+                />
                 {linesAfter(turn.id)}
               </Fragment>
             ))}
@@ -225,6 +229,7 @@ export function Chat({
               type="button"
             >
               <Pearl size={36} />
+              <Icon name="mic" />
             </button>
           ) : null}
         </form>
@@ -257,7 +262,7 @@ function EmptyChat({ starting, talk, typed }: { starting: boolean; talk: ChatPro
         type="button"
       >
         <Pearl moving size="clamp(112px, 24vh, 184px)" />
-        <span>{starting ? "Getting a new chat ready" : "Tap to talk"}</span>
+        <span>{starting ? "Getting a new chat ready" : "Click to talk"}</span>
       </button>
       <p className="quiet">or type below</p>
     </div>
@@ -285,7 +290,7 @@ export function TurnView({ live = false, onRetry, turn }: {
       {turn.state === "completed" && !turn.reply ? <p className="turn-note">No reply</p> : null}
       {turn.state === "failed" ? (
         <div className="turn-problem">
-          <p role={live ? "alert" : undefined}>{turn.problem ?? "This reply could not be finished."}</p>
+          <p role={live ? "alert" : undefined}>{turn.problem ?? "I could not finish this reply."}</p>
           {onRetry ? <button className="button" onClick={onRetry} type="button">Try again</button> : null}
         </div>
       ) : null}

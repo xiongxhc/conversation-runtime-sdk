@@ -83,7 +83,7 @@ describe("starting the app", () => {
     act(() => vi.advanceTimersByTime(3_000));
     fireEvent.click(button("Cancel"));
 
-    expect(await screen.findByRole("heading", { name: "Not connected" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "I'm off" })).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(button("Start"));
     expect(await screen.findByLabelText("Message")).toBeTruthy();
@@ -104,9 +104,9 @@ describe("starting the app", () => {
   });
 
   it.each([
-    [new Error("gateway stdout ended before ready"), /stopped before it was ready.*Ollama is running/],
+    [new Error("gateway stdout ended before ready"), /I stopped before I was ready.*Ollama is open/],
     [new RuntimeOpenError("startup", "private detail"), /runtime program could not start/],
-    [new RuntimeOpenError("unknown", "private detail"), /could not be opened/],
+    [new RuntimeOpenError("unknown", "private detail"), /I could not start\. Check the runtime program/],
     [new Error("private detail"), /could not start/],
   ])("explains a failed start in plain words and tries again: %s", async (failure, text) => {
     const connect = vi.fn().mockRejectedValueOnce(failure).mockResolvedValueOnce(new FakeSession(localState()));
@@ -123,7 +123,7 @@ describe("starting the app", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Change setup" }));
 
-    expect(screen.getByRole("heading", { name: "Let's get you talking" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Let's get started" })).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByLabelText("Runtime program")).toHaveProperty("value", savedPaths.gatewayPath);
   });
@@ -244,9 +244,9 @@ describe("leaving and failing", () => {
     const { connect } = renderApp({ session });
     await openPrivateMenu();
 
-    fireEvent.click(button("Disconnect"));
+    fireEvent.click(button("Turn off"));
 
-    expect(await screen.findByRole("heading", { name: "Not connected" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "I'm off" })).toBeTruthy();
     expect(screen.getByText("Nothing is running.")).toBeTruthy();
     expect(session.close).toHaveBeenCalledOnce();
     expect(connect).toHaveBeenCalledOnce();
@@ -264,7 +264,7 @@ describe("leaving and failing", () => {
     fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Evening" } });
     fireEvent.click(button("Save as"));
     fireEvent.click(button("Private"));
-    fireEvent.click(button("Disconnect"));
+    fireEvent.click(button("Turn off"));
     fireEvent.click(await screen.findByRole("button", { name: "Start" }));
     await ready();
 
@@ -279,16 +279,16 @@ describe("leaving and failing", () => {
     session.close.mockRejectedValue(new Error("native close detail"));
     renderApp({ session });
     await openPrivateMenu();
-    fireEvent.click(button("Disconnect"));
+    fireEvent.click(button("Turn off"));
 
-    expect((await screen.findByRole("alert")).textContent).toContain("The assistant did not stop cleanly.");
+    expect((await screen.findByRole("alert")).textContent).toContain("I did not stop cleanly.");
     expect(button("Needs attention")).toBeTruthy();
     fireEvent.change(message(), { target: { value: "Keep this draft" } });
     fireEvent.submit(message().closest("form")!);
     expect(session.send).not.toHaveBeenCalled();
     expect(message().value).toBe("Keep this draft");
     for (const name of ["Send", "New chat", "Memory", "Personality"]) expect(isOff(name)).toBe(true);
-    expect(screen.getAllByText("Restart the assistant first.").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Restart me first.").length).toBeGreaterThan(0);
   });
 
   it("restarts directly after a failure and brings the interrupted chat back", async () => {
@@ -307,7 +307,7 @@ describe("leaving and failing", () => {
       turns: [conversationTurn(1n, "Before the crash", "Yes")],
     })));
 
-    expect((await screen.findByRole("alert")).textContent).toContain("The assistant stopped working.");
+    expect((await screen.findByRole("alert")).textContent).toContain("I stopped working.");
     expect(screen.queryByText(/gateway exited/)).toBeNull();
     fireEvent.click(button("Restart"));
 
@@ -334,7 +334,7 @@ describe("leaving and failing", () => {
     expect(await screen.findByRole("group", { name: "Continued from branch" })).toBeTruthy();
     await waitFor(() => expect(button("Change setup").disabled).toBe(false));
     fireEvent.click(button("Change setup"));
-    expect(await screen.findByRole("heading", { name: "Let's get you talking" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Let's get started" })).toBeTruthy();
     expect(session.close).toHaveBeenCalledOnce();
   });
 
@@ -347,7 +347,7 @@ describe("leaving and failing", () => {
 
     for (const name of ["Send", "New chat", "Memory", "Personality"]) expect(isOff(name)).toBe(true);
     fireEvent.click(button("Private"));
-    expect(button("Disconnect").disabled).toBe(true);
+    expect(button("Turn off").disabled).toBe(true);
     fireEvent.submit(message().closest("form")!);
     expect(session.send).not.toHaveBeenCalled();
 
@@ -360,18 +360,18 @@ describe("leaving and failing", () => {
 });
 
 describe("what must not be lost on the way out", () => {
-  const ways = ["New chat", "Restart", "Change setup", "Disconnect"] as const;
+  const ways = ["New chat", "Restart", "Change setup", "Turn off"] as const;
   const said = [conversationTurn(1n, "Last words", "Heard")];
 
   /** Presses the way out, and tells whether the app has left the chat behind. */
   function leaving(way: (typeof ways)[number], connect: ReturnType<typeof vi.fn>) {
     return {
       press() {
-        if (way === "Disconnect" || way === "Change setup") fireEvent.click(button("Private"));
+        if (way === "Turn off" || way === "Change setup") fireEvent.click(button("Private"));
         fireEvent.click(button(way));
       },
-      done: () => way === "Disconnect"
-        ? screen.queryByRole("heading", { name: "Not connected" }) !== null
+      done: () => way === "Turn off"
+        ? screen.queryByRole("heading", { name: "I'm off" }) !== null
         : way === "Change setup"
           ? screen.queryByRole("heading", { name: /^Let's get/ }) !== null
           : connect.mock.calls.length === 2,
@@ -507,7 +507,7 @@ describe("on every page", () => {
     const save = historyStore.pauseNextSave();
     act(() => session.emit(localState({ turns: [conversationTurn(1n, "Hello", "Hi")] })));
     fireEvent.click(button("Private"));
-    fireEvent.click(button("Disconnect"));
+    fireEvent.click(button("Turn off"));
     expect(screen.queryByText(/new chat ready/)).toBeNull();
     expect(within(screen.getByRole("log")).getByText("Hi")).toBeTruthy();
     await act(async () => save.resolve());

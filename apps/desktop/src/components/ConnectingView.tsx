@@ -36,7 +36,7 @@ export function ConnectingView({ connecting, problem, onCancel, onChangeSetup, o
         </>
       ) : (
         <>
-          <h1>Not connected</h1>
+          <h1>{problem ? "I'm not running" : "I'm off"}</h1>
           {problem ? <p className="problem" role="alert">{problem}</p> : <p className="quiet">Nothing is running.</p>}
           <div className="welcome-actions">
             <button className="button button-main" onClick={onStart} type="button">

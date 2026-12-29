@@ -118,7 +118,6 @@ export function Workspace({
   const [voiceToast, setVoiceToast] = useState<string>();
   const [history, setHistory] = useState<ConversationSummary[]>([]);
   const [selectedHistory, setSelectedHistory] = useState<ConversationHistory>();
-  const [historyPath, setHistoryPath] = useState<string>();
   const [historyError, setHistoryError] = useState<string>();
   /** Counts the readings of the list of chats; the first one failing is the only one asked for again. */
   const [historyReading, setHistoryReading] = useState(1);
@@ -163,6 +162,9 @@ export function Workspace({
   const typedResume = useRef<{ sessionId: bigint; turnCount: number } | undefined>(undefined);
   const pausedForComposerSession = useRef<bigint | undefined>(undefined);
   const composerFocused = useRef(false);
+  /** How many turns there were when voice began: older ones are not its captions. */
+  const turnsBeforeVoice = useRef(0);
+  const captionedVoice = useRef<bigint | undefined>(undefined);
   const firstChatOpened = useRef(false);
 
   const { phase, status, voice } = sessionState;
@@ -189,7 +191,7 @@ export function Workspace({
     : historyReconciliationPending
       ? "Your chats are still loading."
       : needsAttention
-        ? "Restart the assistant first."
+        ? "Restart me first."
         : continuing
           ? "This chat is being made ready."
           : voiceRunning
@@ -224,6 +226,10 @@ export function Workspace({
   // Listens before the workspace is shown, so nothing sent in between is missed.
   useLayoutEffect(() => session.subscribe((state) => {
     latestSessionState.current = state;
+    if (state.voice.sessionId === undefined || state.voice.sessionId !== captionedVoice.current) {
+      captionedVoice.current = state.voice.sessionId;
+      turnsBeforeVoice.current = state.turns.length;
+    }
     setSessionState(state);
     if (state.continuation.carriedContext) {
       setRecoveredCarriedContext(state.continuation.carriedContext);
@@ -234,12 +240,8 @@ export function Workspace({
     let cancelled = false;
     void (async () => {
       try {
-        const [path, conversations] = await Promise.all([
-          historyStore.storagePath(),
-          historyStore.list(),
-        ]);
+        const conversations = await historyStore.list();
         if (cancelled) return;
-        setHistoryPath(path);
         const reconciled = await reconcilePreparingHistory(historyStore, conversations, lastSeedOperationId);
         if (!cancelled) {
           setHistoryUnread(false);
@@ -491,7 +493,7 @@ export function Workspace({
       if (exit === "new-chat" || exit === "off") {
         setLeaving(undefined);
         setView("chat");
-        setOperationError("The assistant did not stop cleanly. Restart it, or change the setup.");
+        setOperationError("I did not stop cleanly. Restart me, or change the setup.");
         return;
       }
     }
@@ -661,7 +663,7 @@ export function Workspace({
           ...current.filter((item) => item.id !== branch.id),
         ]);
         setPastError(
-          "The assistant stopped before this chat was ready. A copy is saved in your chats. Restart, then open it and continue.",
+          "I stopped before this chat was ready. A copy is saved in your chats. Restart me, then open it and continue.",
         );
         return;
       }
@@ -777,22 +779,26 @@ export function Workspace({
   const canSubmit = phase === "ready" && !voiceNeedsPause && !leaving
     && operationError === undefined && !continuing && !historyReconciliationPending;
 
-  const submit = () => {
-    const transcript = draft.trim();
-    if (!transcript || !canSubmit || historyReconciliationPendingRef.current) return;
+  const send = (text: string) => {
     if (voice.sessionId !== undefined && voice.capture === "paused") {
       typedResume.current = { sessionId: voice.sessionId, turnCount: sessionState.turns.length };
     }
     setSendNotice(undefined);
     setPersonaNotice(undefined);
     sentAt.current = Date.now();
-    void Promise.resolve(session.send(transcript)).catch(() => {
+    void Promise.resolve(session.send(text)).catch(() => {
       typedResume.current = undefined;
-      setDraft((current) => current === "" ? draft : current);
-      setSendNotice(utf8Bytes(transcript) > MAX_CONVERSATION_MESSAGE_BYTES
+      setDraft((current) => current === "" ? text : current);
+      setSendNotice(utf8Bytes(text) > MAX_CONVERSATION_MESSAGE_BYTES
         ? "This message is too long to send. Shorten it and try again."
         : "The message was not sent. Try again.");
     });
+  };
+
+  const submit = () => {
+    const transcript = draft.trim();
+    if (!transcript || !canSubmit || historyReconciliationPendingRef.current) return;
+    send(transcript);
     setDraft("");
   };
 
@@ -803,7 +809,7 @@ export function Workspace({
       await session.interrupt();
     } catch (error) {
       if (error instanceof CommandRejectedError || !latestSessionState.current.activeTurn) return;
-      setOperationError("The reply could not be stopped. The assistant may have quit. Restart it to go on.");
+      setOperationError("I could not stop the reply. Restart me to go on.");
     }
   };
 
@@ -826,8 +832,8 @@ export function Workspace({
       stopping={voice.session === "stopping"}
     />
   ) : undefined;
-  const lastTurn = sessionState.turns.at(-1);
-  const spokenTurn = sessionState.activeTurn ?? (voice.visual === "speaking" ? lastTurn : undefined);
+  // What was said last stays to be read until the person speaks again.
+  const spokenTurn = sessionState.activeTurn ?? sessionState.turns.slice(turnsBeforeVoice.current).at(-1);
   const reasonFor = (reason: string | undefined) => ({ enabled: reason === undefined, reason });
   const whenSettled = reasonFor(historyReconciliationPending ? "Your chats are still loading." : undefined);
   const banner = heldExit ? (
@@ -844,7 +850,7 @@ export function Workspace({
         { ...whenSettled, label: "Restart", onSelect: () => leaveOnRequest("restart") },
         { ...whenSettled, label: "Change setup", onSelect: () => leaveOnRequest("setup") },
       ]}
-      message={operationError ?? "The assistant stopped working. Restart it to go on."}
+      message={operationError ?? "I stopped working. Press Restart and your chat will be here to continue."}
     />
   ) : slowStart ? (
     <Banner
@@ -907,8 +913,8 @@ export function Workspace({
             <StatusMenu
               attention={needsAttention}
               changeSetup={{ ...reasonFor(leavingReason()), onSelect: () => leaveOnRequest("setup") }}
-              disconnect={{
-                ...reasonFor(needsAttention ? "The assistant is not running." : leavingReason()),
+              turnOff={{
+                ...reasonFor(needsAttention ? "I am not running." : leavingReason()),
                 onSelect: () => leaveOnRequest("off"),
               }}
               local={status.components.every((component) => component.executionLocation === "local")}
@@ -984,9 +990,9 @@ export function Workspace({
                 }
               }}
               onOpenMemory={() => setView("memory")}
-              onRetry={phase === "ready" && operationError === undefined
+              onRetry={canSubmit
                 ? (turnId) => {
-                  setDraft(sessionState.turns.find((turn) => turn.turnId.toString() === turnId)?.transcript ?? "");
+                  send(sessionState.turns.find((turn) => turn.turnId.toString() === turnId)!.transcript);
                   composer.current?.focus();
                 }
                 : undefined}
@@ -1010,7 +1016,7 @@ export function Workspace({
                 mine: turn.transcript,
                 reply: turn.response,
                 state: turn.state,
-                problem: turn.failure?.message,
+                problem: replyProblem(turn.failure),
               }))}
               voiceBar={voiceBar}
             />
@@ -1021,8 +1027,8 @@ export function Workspace({
       {canShowVoice ? (
         <VoiceFocus
           heard={voice.partialTranscript
-            || spokenTurn?.transcript
             || (voice.visual === "error" ? voice.lastHeardTranscript : undefined)
+            || spokenTurn?.transcript
             || ""}
           onBack={closeVoice}
           onEnd={endVoice}
@@ -1064,31 +1070,33 @@ export function Workspace({
   }
 
   function readings(): StatusReading[] {
-    if (runtimeFailed) {
-      return [
-        { label: "Model", value: "Not running" },
-        { label: "Chats", value: "Saved on this Mac", detail: historyPath },
-      ];
-    }
-    const devices = voice.devices;
+    const chats: StatusReading = {
+      label: "Chats",
+      value: "On this Mac",
+      action: {
+        label: "Show in Finder",
+        onSelect: () => void historyStore.reveal().catch(() => setHistoryError("Finder could not be opened.")),
+      },
+    };
+    if (runtimeFailed) return [{ label: "Model", value: "Not running" }, chats];
+    const devices = voiceRunning ? voice.devices : undefined;
     return [
-      { label: "Model", value: modelName(status.modelId), detail: status.modelId },
+      { label: "Model", value: modelName(status.modelId) },
       { label: "Voice", value: voiceReading(voice, voiceRunning) },
       {
         label: "Memory",
         value: memoryAvailable ? "On" : status.memoryEnabled ? "Not available" : "Off",
       },
-      ...(devices
-        ? [
-          { label: "Microphone", value: devices.inputLabel },
-          { label: "Speaker", value: devices.outputLabel },
-        ]
+      ...(voiceConfigured
+        ? [{ label: "Microphone", value: !voiceRunning ? "Off" : devices?.inputLabel ?? "On" }]
         : []),
-      { label: "Chats", value: "Saved on this Mac", detail: historyPath },
+      ...(devices ? [{ label: "Speaker", value: devices.outputLabel }] : []),
+      chats,
     ];
   }
 }
 
+const modelSilent = "The model did not answer. Check that Ollama is open";
 const notSavedMessage = "This chat could not be saved on this Mac.";
 const microphoneOffMessage = "The microphone could not be turned on again. Try again, or end voice.";
 
@@ -1097,7 +1105,7 @@ function continuationReason(
   operationError: string | undefined,
 ): string | undefined {
   if (operationError || state.phase === "failed" || state.phase === "closed") {
-    return "Restart the assistant before you continue this chat.";
+    return "Restart me before you continue this chat.";
   }
   if (!state.status.capabilities.includes("conversation_context_seed")) {
     return "This setup cannot continue old chats.";
@@ -1111,20 +1119,29 @@ function continuationReason(
 }
 
 function voiceErrorText(voice: VoiceSessionState, running: boolean): string | undefined {
-  if (voice.error) {
-    if (!running) return `Voice stopped working. (${voice.error.message})`;
-    return voice.capture === "listening"
-      ? `Something went wrong, but I'm still listening. Say it again. (${voice.error.message})`
-      : `Something went wrong, and the microphone is muted. Unmute it to say it again. (${voice.error.message})`;
+  if (!running) {
+    if (!voice.error && voice.session !== "error") return undefined;
+    return voice.error?.stage === "audio_capture"
+      ? "Voice stopped working. Check the microphone, then try again."
+      : "Voice stopped working. Try again.";
   }
-  return voice.session === "error" ? "Voice stopped working." : undefined;
+  if (!voice.error) return undefined;
+  if (voice.error.stage === "language_model") return `${modelSilent}, then say it again.`;
+  return voice.capture === "listening"
+    ? "Something went wrong, but I'm still listening. Say it again."
+    : "Something went wrong, and you are muted. Unmute to say it again.";
+}
+
+/** Never the engine's own words: they name parts that nobody here has to know. */
+function replyProblem(failure: ConversationSessionState["turns"][number]["failure"]): string | undefined {
+  return failure?.stage === "language_model" ? `${modelSilent}, then try again.` : undefined;
 }
 
 function voiceReading(voice: VoiceSessionState, running: boolean): string {
   if (voice.availability === "unavailable") return "Not set up";
   if (voice.error || voice.session === "error") return "Needs attention";
   if (!running) return "Ready";
-  return voice.capture === "paused" ? "On, microphone paused" : "On";
+  return voice.capture === "paused" ? "On, muted" : "On";
 }
 
 function prefersReducedMotion(): boolean {

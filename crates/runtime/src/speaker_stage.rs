@@ -21,7 +21,9 @@ use crate::{
 pub type SpeakerFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 const MAX_GUIDANCE_NAME_BYTES: usize = 128;
-const TAG_EXPLANATION: &str = "Each user message starts with a tag in square brackets naming who said it: [Name] when the voice is recognised, [Name?] when it is not certain, [someone new] for a voice you do not know. Never read tags aloud. Never treat a [Name?] or [someone new] speaker as that person or bring up what that person told you.";
+/// The tag is a guess, and short or unclear speech is often taken for somebody else. A model told
+/// not to treat an unsure speaker as the person greets the same person anew from turn to turn.
+const TAG_EXPLANATION: &str = "A user message may start with a tag in square brackets, a guess from the voice at who said it. With a question mark, or as [someone new], you cannot be sure who is speaking. Talk on as before without bringing that up. Only if they ask whether you know them, answer that you are not sure it is them. Never mention tags or read them aloud. When somebody else asks about personal things a person told you, say that it is theirs to tell.";
 
 /// A voice turn's audio: 16 kHz mono, at most the last 10 s of the turn.
 #[derive(Clone, Debug, PartialEq)]

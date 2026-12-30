@@ -55,6 +55,9 @@ only fixes defects.
 - The length of a reply is also given to the model as a count of words and characters. The model is
   told the day, and to reply in the person's language unless its instructions say otherwise.
 - A quality event still reports at most 32 history messages, so released clients keep working.
+- The model is told to answer what the person says now, to go along with a change of subject, and to
+  keep a greeting short. In a spoken turn it is also told that the reply is heard, so that it leaves out
+  lists, headings, bold and emoji.
 
 ### Fixed
 
@@ -67,6 +70,12 @@ only fixes defects.
   app says that it heard you when an answer takes long.
 - A voice sidecar that stops because it has no permission is reported with that reason on a busy machine
   too.
+- After an interruption a local model often went on with the reply it was stopped in, even when the
+  person only said "hi". The guidance began with "Resume"; it now says to leave the rest unsaid unless
+  the person asks for it.
+- With `[speaker_identity]`, the companion no longer greets the same person as a stranger when a turn is
+  short or unclear: the model is told that an unsure tag is a guess. It no longer asks "are you Jack?"
+  while the voice fits the owner nearly as well, within `margin`.
 - Deleting a chat, a memory or a person also wipes the words from the database file. SQLite had kept them
   there as free space. What an earlier version deleted is wiped when the file is next opened.
 

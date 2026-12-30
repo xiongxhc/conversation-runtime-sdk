@@ -114,6 +114,25 @@ now stands inside the person's message, marked as not said by them:
 The guidance is English, and one Chinese first message in 18 was answered in English. With the
 sentence that asks for the person's language it was none in 18.
 
+## Following the person
+
+A person asks how to make ice cream, cuts the answer off with "hi", then asks how to cook bacon. With
+speaker identity on, short speech is often tagged as somebody else, so "hi" came with the tag of an
+unknown voice or of another person. `qwen4-35b`, in Chinese and English, with one deployment's persona:
+
+| Replies that went wrong | Before | Now |
+|---|---|---|
+| "hi": went on with the old answer, or treated the person as a stranger | 14 of 32 | 0 of 32 |
+| The bacon question: came back to the ice cream, or changed language | 9 of 32 | 0 of 32 |
+| An unsure voice told who it is when it asks "do you know who I am?" | 1 of 32 | 1 of 32 |
+
+"Go on", "how much sugar?" and "back to the ice cream, can I skip the eggs?" were still answered from
+the conversation, in all of 30 replies. Three things made the difference: the guidance no longer says
+"resume", it says to follow a change of subject, and an unsure tag is explained as a guess.
+
+An instruction does not keep a secret. Asked by an unknown voice what somebody had just said about their
+health, the model told it in 12 of 12 replies before and 7 of 8 now.
+
 ## Privacy Boundary
 
 Quality events and CLI metrics expose only content-free state such as selected

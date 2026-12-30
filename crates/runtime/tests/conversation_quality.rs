@@ -713,11 +713,37 @@ fn the_reply_length_is_given_in_seconds_words_and_characters() {
 
     assert!(resolved.turn_guidance().starts_with(
         "Finish this reply within 8 seconds of speech: at most 16 English words or 28 Chinese \
-         characters, in complete sentences."
+         characters, in complete sentences, and much less when little was asked."
     ));
     assert!(resolved
         .turn_guidance()
         .contains("reply in the language of the person's message."));
+}
+
+#[test]
+fn a_reply_that_was_cut_off_stays_unsaid_unless_the_person_asks_for_it() {
+    let mut controller = controller();
+    controller
+        .resolve_turn(TurnId::new(1), "How do I make ice cream?", None)
+        .unwrap()
+        .unwrap();
+    controller
+        .interrupt_turn(TurnId::new(1), "Warm two cups of cream")
+        .unwrap();
+
+    let next = controller
+        .resolve_turn(TurnId::new(2), "hi", None)
+        .unwrap()
+        .unwrap();
+
+    assert!(next
+        .turn_guidance()
+        .contains("leave the rest of it unsaid unless they ask for it."));
+    // A model reads "resume" as a request to go on.
+    assert!(!next.turn_guidance().contains("Resume"));
+    assert!(next
+        .standing_guidance()
+        .contains("return to the old subject only when they do."));
 }
 
 #[test]

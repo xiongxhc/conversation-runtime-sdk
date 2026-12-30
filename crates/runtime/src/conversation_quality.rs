@@ -568,7 +568,10 @@ fn standing_guidance(persona: &PersonaProfile, mode: ConversationMode) -> String
             "directness={}, intimacy={}, verbosity={}, follow_up_frequency={}. ",
             "Intimacy may shape tone only when supported by shared context and reciprocity; ",
             "intimacy never authorizes affection by itself. ",
-            "Use {} mode."
+            "Use {} mode. ",
+            "Talk the way people talk. Answer what the person says now. When they change the ",
+            "subject, go along with it: do not remark on it, and return to the old subject only ",
+            "when they do. A greeting gets a short greeting back."
         ),
         persona.warmth().get(),
         persona.humor().get(),
@@ -590,7 +593,8 @@ fn turn_guidance(decision: &QualityDecision, relationship: &str) -> String {
     let mut guidance = format!(
         concat!(
             "Finish this reply within {} seconds of speech: at most {} English words or {} ",
-            "Chinese characters, in complete sentences. Use {} pace and {} directness. ",
+            "Chinese characters, in complete sentences, and much less when little was asked. ",
+            "Use {} pace and {} directness. ",
             "Follow-up policy is {}. Silence may remain without filler. {} ",
             // This text is English and comes last; without the sentence some replies were too.
             "Unless told otherwise, reply in the language of the person's message."
@@ -622,7 +626,10 @@ fn turn_guidance(decision: &QualityDecision, relationship: &str) -> String {
         .signals()
         .contains(&ConversationSignal::Interrupted)
     {
-        guidance.push_str(" Resume only what the user currently requests.");
+        // Not "resume": a model then goes on with the reply it was stopped in.
+        guidance.push_str(
+            " They cut your last answer short: leave the rest of it unsaid unless they ask for it.",
+        );
     }
     guidance
 }

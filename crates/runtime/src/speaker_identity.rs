@@ -281,7 +281,7 @@ impl SpeakerIdentitySession {
         let identity = match claim {
             Some(name) => self.claim(&evidence, name, embedding, &turn)?,
             None => {
-                let can_ask = can_enrol && !probably_owner;
+                let can_ask = can_enrol && !probably_owner && !self.fits_owner_too(&scores);
                 let mut identity = self.identify(&evidence, embedding, &turn, can_ask);
                 if identity.note_subject.is_none() && probably_owner {
                     identity.note_subject = Some(PersonId::OWNER);
@@ -607,6 +607,18 @@ impl SpeakerIdentitySession {
             memory_subject: Some(person),
             note_subject: Some(person),
         }
+    }
+
+    /// Somebody else fits best, but the owner is too close behind to tell the two apart. Asking
+    /// this voice whether it is that person would mostly be asking the owner.
+    fn fits_owner_too(&self, scores: &[(PersonId, f32)]) -> bool {
+        let Some(&(best, best_score)) = scores.first() else {
+            return false;
+        };
+        best != PersonId::OWNER
+            && scores.iter().any(|&(person, score)| {
+                person == PersonId::OWNER && best_score - score < self.policy.margin
+            })
     }
 
     fn unsure_as(&self, person: Option<PersonId>) -> TurnIdentity {

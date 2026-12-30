@@ -406,8 +406,9 @@ fn with(
 #[test]
 fn guidance_covers_each_outcome_and_question() {
     let explanation = identity_guidance(None);
-    assert!(explanation.contains("Never read tags aloud."));
+    assert!(explanation.contains("Never mention tags or read them aloud."));
     assert_eq!(explanation.lines().count(), 1);
+    assert!(explanation.contains("Talk on as before without bringing that up."));
 
     let denied = identity_guidance(Some(&with(
         Some(ClaimOutcome::Denied {

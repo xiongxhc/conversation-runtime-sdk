@@ -208,7 +208,7 @@ async fn an_identified_turn_is_tagged_guided_and_scoped() {
         Some(&SpeakerTag::person(Some("Chris"), true))
     );
     let guidance = request.input().turn_guidance().unwrap();
-    assert!(guidance.contains("Never read tags aloud."));
+    assert!(guidance.contains("Never mention tags or read them aloud."));
     let today = conversation_model_adapters::today();
     assert!(
         guidance.contains(&format!("Today is {today}.")),

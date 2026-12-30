@@ -536,7 +536,14 @@ whose best match is the owner is noted for the owner and waits for approval. The
 still reads nothing, and the name stays unsure. Typed turns, and every turn without
 `[speaker_identity]`, are the owner's: they read and add to the owner's memories only.
 The conversation's history is shared by everyone in it, so whoever speaks next can ask
-about a reply that used someone's memories.
+about a reply that used someone's memories. The model is told that such things are
+theirs to tell, but a local model passed them on all the same: start a new
+conversation before somebody else takes over.
+
+The model sees who said each spoken turn as a tag. Short or unclear speech is often taken
+for somebody else, so it is told to talk on as before when a tag is unsure, and to vouch
+for nobody. It asks an unsure voice whether it is a certain person once a session, and
+never while the voice fits the owner nearly as well, within `margin`.
 
 ## Streaming Speech Boundary
 

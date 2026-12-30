@@ -412,6 +412,37 @@ async fn a_question_about_an_interrupted_reply_reaches_the_model_with_that_reply
 }
 
 #[tokio::test]
+async fn only_a_spoken_turn_is_told_that_its_reply_is_spoken() {
+    let language = Arc::new(MockGenerationLanguageModel::new(["Hello.", "Hello."]));
+    let runtime = StreamingTurnRuntime::new(
+        context(),
+        language.clone(),
+        Arc::new(MockStreamingSpeechSynthesizer::new([])),
+        Arc::new(MockContinuousAudioOutput::new()),
+    );
+
+    for source in [
+        ConversationTurnSource::Text,
+        ConversationTurnSource::Voice {
+            session_id: SessionId::new(1),
+        },
+    ] {
+        let mut turn = runtime.start_turn(source, "hello").await.unwrap();
+        let _ = drain(&mut turn).await;
+    }
+
+    let told: Vec<_> = language
+        .requests()
+        .iter()
+        .map(|request| {
+            let guidance = request.input().turn_guidance().unwrap();
+            guidance.contains("It is spoken aloud, so use no lists")
+        })
+        .collect();
+    assert_eq!(told, [false, true]);
+}
+
+#[tokio::test]
 async fn words_spoken_before_the_reply_started_are_not_forgotten() {
     let language = Arc::new(MockGenerationLanguageModel::new(["#"]));
     let runtime = StreamingTurnRuntime::new(

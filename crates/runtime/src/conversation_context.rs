@@ -41,6 +41,7 @@ impl ConversationTurnIdentity {
 
 pub struct PreparedConversationTurn {
     identity: ConversationTurnIdentity,
+    source: ConversationTurnSource,
     transcript: String,
     resolved: ResolvedConversationQuality,
 }
@@ -58,9 +59,19 @@ impl PreparedConversationTurn {
         &self.transcript
     }
 
-    /// The guidance for this turn, with the day it is.
+    /// The guidance for this turn, with whether its reply is heard and the day it is.
     pub(crate) fn turn_guidance(&self) -> String {
-        format!("{} Today is {}.", self.resolved.turn_guidance(), today())
+        let spoken = match self.source {
+            ConversationTurnSource::Text => "",
+            ConversationTurnSource::Voice { .. } => {
+                " It is spoken aloud, so use no lists, headings, bold or emoji."
+            }
+        };
+        format!(
+            "{}{spoken} Today is {}.",
+            self.resolved.turn_guidance(),
+            today()
+        )
     }
 }
 
@@ -189,6 +200,7 @@ impl ConversationContext {
         match resolved {
             Ok(Some(resolved)) => Ok(PreparedConversationTurn {
                 identity,
+                source,
                 transcript,
                 resolved,
             }),

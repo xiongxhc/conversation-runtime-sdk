@@ -971,6 +971,29 @@ fn a_probable_owner_is_not_asked_who_they_are() {
     assert_eq!(fixture.named("chris"), vec![PersonId::OWNER]);
 }
 
+/// Unclear speech of the owner's often fits somebody else a little better.
+#[test]
+fn nobody_else_is_asked_about_while_the_voice_fits_the_owner_nearly_as_well() {
+    let fixture = Fixture::new();
+    owner_with_voice(&fixture, None);
+    let jack = fixture.person("Jack", &JACK, true);
+    let mut session = fixture.session(1);
+
+    let either = session
+        .observe(turn("hi", None, Some(&[0.64, 0.7, 0.0, 0.316]), 2_000))
+        .unwrap();
+    assert_eq!(person_of(&either), Some(jack));
+    assert_eq!(either.question, None);
+
+    let not_the_owner = session
+        .observe(turn("hi", None, Some(&[0.0, 0.7, 0.0, 0.714]), 2_000))
+        .unwrap();
+    assert!(matches!(
+        not_the_owner.question,
+        Some(IdentityQuestion::IsThisPerson { person, .. }) if person == jack
+    ));
+}
+
 #[test]
 fn the_owner_never_gains_a_spoken_alias() {
     let fixture = Fixture::new();

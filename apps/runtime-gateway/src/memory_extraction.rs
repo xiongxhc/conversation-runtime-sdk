@@ -606,9 +606,10 @@ struct Write {
 }
 
 impl Write {
-    /// Writes the notes, skipping any the subject's memories already hold, and stopping once
-    /// there are as many records as retrieval scans: past that every turn would fail. Candidates
-    /// count, since approving one makes it retrievable. `None` when the store cannot be read.
+    /// Writes the notes, giving those the subject's memories already hold their new day, and
+    /// adding no more once there are as many records as retrieval scans: past that every turn
+    /// would fail. Candidates count, since approving one makes it retrievable. `None` when the
+    /// store cannot be read.
     fn notes(&self, notes: Vec<Note>, known: &[MemoryRecord]) -> Option<MemoryExtractedCounts> {
         let held = self
             .store
@@ -634,7 +635,7 @@ impl Write {
             }
             if same.is_empty() && counts.created as usize >= room {
                 eprintln!("memory extraction skipped a note: the store holds as many as it can");
-                break;
+                continue;
             }
             let Some(draft) = self.draft(note) else {
                 continue;
@@ -663,8 +664,15 @@ impl Write {
         if !self.certain || local_day(old.provenance().source_timestamp()) == local_day(self.now) {
             return;
         }
-        let expires = old.kind() == MemoryKind::Episodic && old.retention().expires_at().is_some();
-        let retention = expires.then(|| self.event_retention()).flatten();
+        // An event gets its time anew, unless it already has longer.
+        let retention = old
+            .retention()
+            .expires_at()
+            .filter(|_| old.kind() == MemoryKind::Episodic)
+            .and_then(|end| {
+                self.event_retention()
+                    .filter(|again| again.expires_at() > Some(end))
+            });
         let patch = self.provenance(note).and_then(|provenance| {
             MemoryPatch::new(
                 old.revision(),
@@ -992,7 +1000,8 @@ mod tests {
         let jack = create_jack(&store);
         let model = MockGenerationLanguageModel::new([concat!(
             r#"[{"kind":"semantic","content":"the last fact","explicit":false,"confidence":700},"#,
-            r#"{"kind":"semantic","content":"one too many","explicit":false,"confidence":700}]"#
+            r#"{"kind":"semantic","content":"one too many","explicit":false,"confidence":700},"#,
+            r#"{"kind":"semantic","content":"fact 1","explicit":false,"confidence":700}]"#
         )]);
         let (extractor, mut counts) = extractor_for(&store, Arc::new(model), settings(3, 90));
         let owner_records = || {
@@ -1005,6 +1014,9 @@ mod tests {
         extractor.observe_exchange(said(1, PersonId::OWNER, "facts", "noted"));
         assert_eq!(next_counts(&mut counts).await.created, 1);
         assert_eq!(owner_records(), MAX_MEMORY_SCAN_RECORDS);
+        let repeated = store.list(timestamp(NOW)).unwrap().remove(0);
+        assert_eq!(repeated.content(), "fact 1");
+        assert_eq!(repeated.provenance().source_timestamp(), timestamp(NOW));
         wait_for_idle(&extractor).await;
         extractor.observe_exchange(said(2, PersonId::OWNER, "facts", "noted"));
         wait_for_idle(&extractor).await;
@@ -1023,7 +1035,7 @@ mod tests {
 
         // Another person's records are counted on their own.
         extractor.observe_exchange(said(4, jack, "facts", "noted"));
-        assert_eq!(next_counts(&mut counts).await.created, 2);
+        assert_eq!(next_counts(&mut counts).await.created, 3);
     }
 
     #[tokio::test]
@@ -1246,19 +1258,25 @@ mod tests {
             store.edit(drink.id(), patch.unwrap()).unwrap()
         };
         assert_eq!(reworded.state(), MemoryState::Candidate);
-        let event = MemoryDraft::new(
-            MemoryKind::Episodic,
-            "ran a marathon",
-            provenance(MemoryProvenanceKind::UserProvided, 1_000),
-            MemoryConfidence::new(900).unwrap(),
-            timestamp(1_000),
-            MemoryRetention::until(timestamp(NOW + 1)),
-        );
-        let event = store.create(event.unwrap()).unwrap();
+        let in_days = |days: i64| timestamp(NOW + days * MILLIS_PER_DAY);
+        let event = |content: &str, end| {
+            let draft = MemoryDraft::new(
+                MemoryKind::Episodic,
+                content,
+                provenance(MemoryProvenanceKind::UserProvided, 1_000),
+                MemoryConfidence::new(900).unwrap(),
+                timestamp(1_000),
+                MemoryRetention::until(end),
+            );
+            store.create(draft.unwrap()).unwrap()
+        };
+        let short = event("ran a marathon", in_days(1));
+        let long = event("sailed to Bergen", in_days(400));
         let model = MockGenerationLanguageModel::new([concat!(
             r#"[{"kind":"semantic","content":"lives in Oslo","explicit":true,"confidence":900},"#,
             r#"{"kind":"semantic","content":"likes green tea","explicit":true,"confidence":900},"#,
-            r#"{"kind":"episodic","content":"ran a marathon","explicit":true,"confidence":900}]"#
+            r#"{"kind":"episodic","content":"ran a marathon","explicit":true,"confidence":900},"#,
+            r#"{"kind":"episodic","content":"sailed to Bergen","explicit":true,"confidence":900}]"#
         )]);
         let (extractor, mut counts) = extractor_for(&store, Arc::new(model), settings(3, 90));
 
@@ -1267,7 +1285,7 @@ mod tests {
 
         assert!(counts.try_recv().is_err(), "none of it is news");
         let now = timestamp(NOW);
-        assert_eq!(store.list(now).unwrap().len(), 3);
+        assert_eq!(store.list(now).unwrap().len(), 4);
         let again = store.inspect(home.id(), now).unwrap();
         assert_eq!(again.state(), MemoryState::Active);
         assert_eq!(again.approval(), home.approval());
@@ -1276,9 +1294,11 @@ mod tests {
             again.provenance().kind(),
             MemoryProvenanceKind::UserProvided
         );
-        let ninety_days = timestamp(NOW + 90 * MILLIS_PER_DAY);
-        let event = store.inspect(event.id(), now).unwrap();
-        assert_eq!(event.retention().expires_at(), Some(ninety_days));
+        for (event, end) in [(short, in_days(90)), (long, in_days(400))] {
+            let event = store.inspect(event.id(), now).unwrap();
+            assert_eq!(event.provenance().source_timestamp(), now);
+            assert_eq!(event.retention().expires_at(), Some(end));
+        }
         // Words the person changed wait for them, and a pin is theirs to take away.
         assert_eq!(store.inspect(reworded.id(), now).unwrap(), reworded);
     }

@@ -858,8 +858,7 @@ impl FakeOllamaServer {
             match mode {
                 ServerMode::Complete { response_count } => {
                     for _ in 0..response_count {
-                        let (mut stream, _) = listener.accept().await.unwrap();
-                        let body = read_request(&mut stream).await;
+                        let (mut stream, body) = accept_chat(&listener).await;
                         if let Ok(body) = serde_json::from_slice(&body) {
                             task_bodies.lock().unwrap().push(body);
                         }
@@ -869,8 +868,7 @@ impl FakeOllamaServer {
                     }
                 }
                 ServerMode::HoldOpen => {
-                    let (mut stream, _) = listener.accept().await.unwrap();
-                    read_request(&mut stream).await;
+                    let (mut stream, _) = accept_chat(&listener).await;
                     task_requests.fetch_add(1, Ordering::SeqCst);
                     task_request_notify.notify_waiters();
                     write_open_response(&mut stream).await;
@@ -1006,6 +1004,21 @@ impl Condition {
             }
             notified.await;
         }
+    }
+}
+
+/// The next request for an answer. A voice session also asks for the model to be loaded, which is
+/// answered here and not counted.
+async fn accept_chat(listener: &TcpListener) -> (TcpStream, Vec<u8>) {
+    loop {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let body = read_request(&mut stream).await;
+        let loads = serde_json::from_slice::<serde_json::Value>(&body)
+            .is_ok_and(|body| body.get("messages").is_none());
+        if !loads {
+            return (stream, body);
+        }
+        write_complete_response(&mut stream).await;
     }
 }
 

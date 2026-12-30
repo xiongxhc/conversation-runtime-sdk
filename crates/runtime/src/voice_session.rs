@@ -451,7 +451,11 @@ async fn run_voice_session(run: VoiceSessionRun) -> VoiceSessionEvent {
             );
         }
     };
-    adapters.language_model.prepare();
+    // Where the host decides on every answer, a session may only be recorded, and then nothing at
+    // all goes to the model.
+    if response_mode == VoiceResponseMode::Automatic {
+        adapters.language_model.prepare();
+    }
     let VoiceIoSession {
         input,
         capture,

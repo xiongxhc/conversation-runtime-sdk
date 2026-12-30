@@ -143,9 +143,10 @@ async fn capture_finish_fails_when_the_voice_session_has_no_timed_recorder() {
     harness.shutdown(&mut events).await;
 }
 
-/// Loading a model takes longer than the first sentence, so it starts with the session.
+/// Loading a model takes longer than the first sentence, so it starts with the session. One that
+/// may only be recorded leaves the model alone.
 #[tokio::test]
-async fn a_voice_session_prepares_the_model_before_anyone_speaks() {
+async fn a_session_that_answers_prepares_the_model_before_anyone_speaks() {
     struct Prepared(MockGenerationLanguageModel, AtomicUsize);
     impl GenerationLanguageModel for Prepared {
         fn stream(
@@ -160,26 +161,35 @@ async fn a_voice_session_prepares_the_model_before_anyone_speaks() {
             self.1.fetch_add(1, Ordering::SeqCst);
         }
     }
-    let language = Arc::new(Prepared(
-        MockGenerationLanguageModel::new(["unused"]),
-        AtomicUsize::new(0),
-    ));
-    let mut harness = VoiceSessionHarness::new();
-    harness.runtime = VoiceSessionRuntime::new(
-        conversation_context(),
-        VoiceSessionAdapters::new(
-            harness.factory.clone(),
-            language.clone(),
-            Arc::new(PerTurnSpeech),
-        ),
-    );
+    for (mode, prepared) in [
+        (VoiceResponseMode::Automatic, 1),
+        (VoiceResponseMode::ExternalGate, 0),
+    ] {
+        let language = Arc::new(Prepared(
+            MockGenerationLanguageModel::new(["unused"]),
+            AtomicUsize::new(0),
+        ));
+        let mut harness = VoiceSessionHarness::new();
+        harness.runtime = VoiceSessionRuntime::new(
+            conversation_context(),
+            VoiceSessionAdapters::new(
+                harness.factory.clone(),
+                language.clone(),
+                Arc::new(PerTurnSpeech),
+            ),
+        );
 
-    let mut events = harness.start().await;
-    assert_session_started(events.recv().await);
+        let started = harness
+            .runtime
+            .start_with_response_mode(policy(), mode)
+            .await;
+        let mut events = started.unwrap();
+        assert_session_started(events.recv().await);
 
-    assert_eq!(language.1.load(Ordering::SeqCst), 1);
-    assert!(language.0.requests().is_empty());
-    harness.shutdown(&mut events).await;
+        assert_eq!(language.1.load(Ordering::SeqCst), prepared);
+        assert!(language.0.requests().is_empty());
+        harness.shutdown(&mut events).await;
+    }
 }
 
 #[tokio::test]

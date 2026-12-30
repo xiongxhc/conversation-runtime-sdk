@@ -462,6 +462,11 @@ class FakeChatServer {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
+      // A voice session asks for the model to be loaded before anyone speaks.
+      if (request.url === "/api/generate") {
+        response.end("{}");
+        return;
+      }
       const raw = Buffer.concat(chunks).toString("utf8");
       try {
         this.bodies.push(JSON.parse(raw));

@@ -1157,8 +1157,15 @@ impl FixtureServer {
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let marker = request_marker.clone();
         let worker = thread::spawn(move || {
-            let mut stream = accept_with_deadline(listener);
-            let request = read_http_request(&mut stream);
+            let (mut stream, request) = loop {
+                let mut stream = accept_with_deadline(&listener);
+                let request = read_http_request(&mut stream);
+                // A voice session asks for the model to be loaded before anyone speaks.
+                if request_target(&request) != "/api/generate" {
+                    break (stream, request);
+                }
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+            };
             std::fs::write(marker, []).unwrap();
             match response {
                 FixtureResponse::Immediate { content_type, body } => {
@@ -1493,7 +1500,7 @@ fn pcm_wav(frame_count: usize) -> Vec<u8> {
     wav
 }
 
-fn accept_with_deadline(listener: TcpListener) -> TcpStream {
+fn accept_with_deadline(listener: &TcpListener) -> TcpStream {
     let deadline = Instant::now() + CLI_DEADLINE;
     loop {
         match listener.accept() {

@@ -75,6 +75,8 @@ const voiceCleanupTimeoutMs = 2_000;
 const lastHeardTranscriptCharacters = 160;
 /** The player holds back this much sound at most. Nothing reports the end of a reply being spoken. */
 const playbackTailMs = 2_000;
+/** Words follow a sound within this time, or it was only a noise. */
+const noWordsMs = 3_000;
 
 /** The runtime sends something off this Mac, or does not say that it does not. */
 export class NotLocalOnlyError extends Error {}
@@ -95,7 +97,7 @@ export class ConversationSession {
   private voiceStartPromise: Promise<void> | undefined;
   private voiceEventsPromise: Promise<void> | undefined;
   private voiceStopPromise: Promise<void> | undefined;
-  private playbackTail: ReturnType<typeof setTimeout> | undefined;
+  private resting: ReturnType<typeof setTimeout> | undefined;
 
   private constructor(
     private readonly client: RuntimeClient,
@@ -377,7 +379,7 @@ export class ConversationSession {
   }
 
   private async closeSession(): Promise<void> {
-    clearTimeout(this.playbackTail);
+    clearTimeout(this.resting);
     await withTimeout(this.stopVoice(), voiceCleanupTimeoutMs);
     if (this.phase !== "failed") this.phase = "closed";
     this.activeTurn = undefined;
@@ -501,6 +503,8 @@ export class ConversationSession {
             this.voice = { ...this.voice, visual: "listening" };
           } else {
             this.voice = { ...this.voice, visual: "thinking" };
+            // A noise ends without words, and then no answer is coming.
+            this.restAfter(noWordsMs);
           }
         }
         break;
@@ -606,10 +610,7 @@ export class ConversationSession {
     if (this.activeTurn !== state) {
       return;
     }
-    if (this.activeTurnSource === "voice") {
-      clearTimeout(this.playbackTail);
-      this.playbackTail = setTimeout(() => this.endSpeaking(), playbackTailMs);
-    }
+    if (this.activeTurnSource === "voice") this.restAfter(playbackTailMs);
     this.activeTurn = undefined;
     this.activeTurnSource = undefined;
     this.phase = "ready";
@@ -620,8 +621,15 @@ export class ConversationSession {
     return this.voice.visual === "speaking" ? "speaking" : visual;
   }
 
-  private endSpeaking(): void {
-    if (this.voice.visual !== "speaking" || this.activeTurn) {
+  private restAfter(delayMs: number): void {
+    clearTimeout(this.resting);
+    this.resting = setTimeout(() => this.rest(), delayMs);
+  }
+
+  /** Back to listening once nothing is being answered or spoken any more. */
+  private rest(): void {
+    const busy = this.voice.visual === "speaking" || this.voice.visual === "thinking";
+    if (!busy || this.activeTurn) {
       return;
     }
     this.voice = { ...this.voice, visual: this.voice.capture === "paused" ? "paused" : "listening" };

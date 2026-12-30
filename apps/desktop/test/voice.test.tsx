@@ -187,11 +187,16 @@ describe("talking", () => {
   });
 
   it("says that it heard when an answer takes long, for example while the model loads", async () => {
-    const session = new FakeSession(speaking({ visual: "thinking" }));
+    const asked = [conversationTurn(1n, "Can you hear me?", "", "streaming")];
+    const answering = { phase: "streaming", turns: asked, activeTurn: asked[0] } as const;
+    const session = new FakeSession(speaking({ visual: "thinking" }, answering));
     renderApp({ session });
     await ready();
     fireEvent.click(button("Back to voice"));
     expect(screen.getByText("I heard you. This can take a few seconds.").dataset.late).toBe("later");
+    // After a mere noise nothing was asked.
+    act(() => session.emit(speaking({ visual: "thinking" })));
+    expect(screen.queryByText(/^I heard you/)).toBeNull();
     act(() => session.emit(speaking({ visual: "speaking" })));
     expect(screen.queryByText(/^I heard you/)).toBeNull();
   });

@@ -1077,6 +1077,35 @@ describe("ConversationSession", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(["a noise", "a failed turn", "an empty answer"])("goes back to listening when nothing is coming: %s", async (what) => {
+    vi.useFakeTimers();
+    try {
+      const transport = connectedVoiceTransport();
+      const session = await ConversationSession.connect(transport);
+      await session.startVoice();
+      transport.voiceEvent({
+        type: "voice_session_started",
+        session_id: "1",
+        privacy: { privacy_mode: "local_only", components: localVoiceStatus.components },
+      });
+      transport.voiceEvent({ type: "voice_activity", session_id: "1", activity: { type: "speech_ended", at_ms: 400 } });
+      if (what !== "a noise") {
+        transport.voiceEvent({ type: "voice_transcript_final", session_id: "1", turn_id: "1", text: "Hello" });
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(session.state.voice.visual).toBe("thinking");
+        transport.voiceTurnEvent(1n, what === "an empty answer"
+          ? { type: "turn_completed", turn_id: "1" }
+          : { type: "turn_failed", turn_id: "1", error: { kind: "adapter", stage: "language_model", message: "x", code: "adapter_failure" } });
+      }
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(session.state.voice.visual).toBe("thinking");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(session.state.voice.visual).toBe("listening");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 function connectedTransport(): InMemoryTransport {

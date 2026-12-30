@@ -1064,6 +1064,7 @@ export function Workspace({
           retry={retryVoice}
           toast={voiceToast}
           voice={voice}
+          waiting={phase === "streaming"}
         />
       ) : null}
     </>

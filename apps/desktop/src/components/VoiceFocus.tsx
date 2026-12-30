@@ -20,6 +20,8 @@ export interface VoiceFocusProps {
   reducedMotion: boolean;
   toast?: string;
   voice: VoiceSessionState;
+  /** An answer is on its way. */
+  waiting: boolean;
   onBack(): void;
   onEnd(): void;
   onMute(muted: boolean): void;
@@ -35,6 +37,7 @@ export function VoiceFocus({
   retry,
   toast,
   voice,
+  waiting,
   onBack,
   onEnd,
   onMute,
@@ -49,7 +52,7 @@ export function VoiceFocus({
   const running = voice.session === "active";
   const live = running && voice.capture === "listening";
   const label = voiceStateLabel(voice);
-  const hint = voiceHint(voice, live);
+  const hint = voiceHint(voice, live, waiting);
 
   // Before the next key press can arrive, so it never meets the previous state.
   useLayoutEffect(() => {
@@ -192,12 +195,18 @@ function VoiceControl({
 }
 
 /** What helps at this moment, and whether it is worth saying only when the moment lasts. */
-function voiceHint(voice: VoiceSessionState, live: boolean): { text: string; late?: "soon" | "later" } | undefined {
+function voiceHint(
+  voice: VoiceSessionState,
+  live: boolean,
+  waiting: boolean,
+): { text: string; late?: "soon" | "later" } | undefined {
   if (voice.session === "starting") return { text: "If macOS asks, let me use the microphone.", late: "soon" };
   if (!live) return undefined;
   if (voice.visual === "speaking") return { text: "Start talking to interrupt" };
   // The model may still be loading. Someone who hears nothing for long thinks they were not heard.
-  return voice.visual === "thinking" ? { text: "I heard you. This can take a few seconds.", late: "later" } : undefined;
+  return waiting && voice.visual === "thinking"
+    ? { text: "I heard you. This can take a few seconds.", late: "later" }
+    : undefined;
 }
 
 /** Until the person has chosen, captions show: they are how you see that you were heard. */

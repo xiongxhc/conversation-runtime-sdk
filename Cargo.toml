@@ -71,6 +71,11 @@ unsafe_code = "forbid"
 dbg_macro = "deny"
 todo = "deny"
 
+# Line tables only: backtraces keep file and line numbers, and target/ grows more slowly.
+# For variables in a debugger, build with CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
 # The voice embedding library is large when built without optimisation: it more than doubled
 # the size of every debug binary that links it, and macOS verifies a freshly built or copied
 # binary on its first launch in time that grows with its size, which the process-deadline

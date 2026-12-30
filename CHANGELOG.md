@@ -62,6 +62,11 @@ only fixes defects.
   app during it, and when they speak again before the previous exchange was read.
 - Without `[speaker_identity]`, a turn finds the owner's memories only. Before, it could also find what
   was noted about other people in the same store.
+- Speaking again while Ollama is still loading the model no longer makes the loading start over, which
+  could go on until the person gave up. The model now begins to load when voice starts, and the desktop
+  app says that it heard you when an answer takes long.
+- A voice sidecar that stops because it has no permission is reported with that reason on a busy machine
+  too.
 
 ## 0.3.0 — 2026-12-28
 

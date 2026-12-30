@@ -284,6 +284,7 @@ export function TurnView({ live = false, onRetry, turn }: {
         <p className="turn-waiting">
           <Pearl moving size={26} state="thinking" />
           <span className="visually-hidden">Thinking</span>
+          <span className="turn-late">This can take a few seconds.</span>
         </p>
       ) : null}
       {turn.state === "cancelled" ? <p className="turn-note">Stopped</p> : null}

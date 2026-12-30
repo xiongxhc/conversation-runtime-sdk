@@ -40,7 +40,8 @@
 .markdown pre { background: var(--glaze); border-radius: 12px; overflow: auto; padding: 12px 14px; }
 .markdown pre code { background: none; overflow-wrap: normal; padding: 0; white-space: pre; }
 
-.turn-waiting { line-height: 0; min-height: 26px; }
+.turn-waiting { align-items: center; display: flex; gap: var(--space-2); min-height: 26px; }
+.turn-late { animation: come-late 0.3s ease 4s both; color: var(--quiet); font-size: 14px; }
 .turn-note { color: var(--quiet); font-size: 13px; }
 .turn-problem { align-items: baseline; color: var(--danger); display: flex; flex-wrap: wrap; gap: 0 var(--space-2); }
 .turn-problem .button { color: var(--accent); }

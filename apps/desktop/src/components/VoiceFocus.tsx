@@ -49,6 +49,7 @@ export function VoiceFocus({
   const running = voice.session === "active";
   const live = running && voice.capture === "listening";
   const label = voiceStateLabel(voice);
+  const hint = voiceHint(voice, live);
 
   // Before the next key press can arrive, so it never meets the previous state.
   useLayoutEffect(() => {
@@ -90,11 +91,7 @@ export function VoiceFocus({
           <Pearl moving size="var(--voice-pearl)" state={pearlState(voice)} />
         )}
         <p aria-live="polite" className="voice-state">{label}</p>
-        <p className="voice-hint" data-late={voice.session === "starting" || undefined}>
-          {voice.session === "starting"
-            ? "If macOS asks, let me use the microphone."
-            : live && voice.visual === "speaking" ? "Start talking to interrupt" : null}
-        </p>
+        <p className="voice-hint" data-late={hint?.late} key={hint?.text}>{hint?.text}</p>
         {problem ? (
           <div className="voice-problem">
             <p role="alert">{problem}</p>
@@ -192,6 +189,15 @@ function VoiceControl({
       {label}
     </button>
   );
+}
+
+/** What helps at this moment, and whether it is worth saying only when the moment lasts. */
+function voiceHint(voice: VoiceSessionState, live: boolean): { text: string; late?: "soon" | "later" } | undefined {
+  if (voice.session === "starting") return { text: "If macOS asks, let me use the microphone.", late: "soon" };
+  if (!live) return undefined;
+  if (voice.visual === "speaking") return { text: "Start talking to interrupt" };
+  // The model may still be loading. Someone who hears nothing for long thinks they were not heard.
+  return voice.visual === "thinking" ? { text: "I heard you. This can take a few seconds.", late: "later" } : undefined;
 }
 
 /** Until the person has chosen, captions show: they are how you see that you were heard. */

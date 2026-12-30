@@ -186,6 +186,16 @@ describe("talking", () => {
     expect(screen.queryByText("Start talking to interrupt")).toBeNull();
   });
 
+  it("says that it heard when an answer takes long, for example while the model loads", async () => {
+    const session = new FakeSession(speaking({ visual: "thinking" }));
+    renderApp({ session });
+    await ready();
+    fireEvent.click(button("Back to voice"));
+    expect(screen.getByText("I heard you. This can take a few seconds.").dataset.late).toBe("later");
+    act(() => session.emit(speaking({ visual: "speaking" })));
+    expect(screen.queryByText(/^I heard you/)).toBeNull();
+  });
+
   it("leaves the focus where the person put it while voice was still ending", async () => {
     const session = new FakeSession(speaking());
     const stopping = deferred<undefined>();

@@ -51,7 +51,9 @@ describe("writing and reading", () => {
 
     act(() => session.emit(replying("Explain the tide", "")));
     expect(screen.getByText("Thinking")).toBeTruthy();
+    expect(screen.getByText("This can take a few seconds.")).toBeTruthy();
     act(() => session.emit(replying("Explain the tide", "It is **going** out")));
+    expect(screen.queryByText("This can take a few seconds.")).toBeNull();
     expect(screen.getByText("going").tagName).toBe("STRONG");
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     act(() => vi.advanceTimersByTime(400));

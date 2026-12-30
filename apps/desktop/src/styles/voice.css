@@ -44,9 +44,9 @@
 
 /* Keeps its line when there is nothing to say, so the captions do not move. */
 .voice-hint { color: var(--quiet); font-size: 15px; line-height: 1.5; margin-top: var(--space-1); min-height: 1.5em; }
-/* Most starts are over before it would be worth reading. */
-.voice-hint[data-late] { animation: voice-hint 0.3s ease 1.2s both; }
-@keyframes voice-hint { from { opacity: 0; } }
+/* Most starts and most answers come before it would be worth reading. */
+.voice-hint[data-late] { animation: come-late 0.3s ease 1.2s both; }
+.voice-hint[data-late="later"] { animation-delay: 4s; }
 
 .voice-problem { display: grid; gap: var(--space-1); justify-items: center; margin-top: var(--space-2); max-width: 520px; text-align: center; }
 

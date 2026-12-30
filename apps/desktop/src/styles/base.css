@@ -143,6 +143,9 @@ code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.9em;
   .page { padding: 0 var(--space-4) var(--space-6); }
 }
 
+/* For words that are worth reading only when a moment lasts. */
+@keyframes come-late { from { opacity: 0; } }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; scroll-behavior: auto !important; transition: none !important; }
 }

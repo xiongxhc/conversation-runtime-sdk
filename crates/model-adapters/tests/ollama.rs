@@ -1135,6 +1135,95 @@ async fn stalled_response_start_becomes_a_bounded_adapter_error() {
     assert!(output.recv().await.is_none());
 }
 
+/// Someone who hears nothing says "hello?", which ends the turn the server was loading for.
+#[tokio::test]
+async fn turns_given_up_while_the_model_loads_do_not_stop_the_loading() {
+    let server = LoadingServer::start(Duration::from_millis(400)).await;
+    let model = OllamaLanguageModel::new(
+        OllamaConfig::new("test-model")
+            .unwrap()
+            .with_endpoint(&server.endpoint)
+            .unwrap()
+            .with_num_ctx(8_192)
+            .unwrap()
+            .with_keep_alive("5m"),
+    );
+    for turn in 1..=2 {
+        let cancellation = CancellationToken::new();
+        let request = LanguageModelRequest::new(TurnId::new(turn), "hello?");
+        let mut output = model.stream(request, cancellation.clone());
+        sleep(Duration::from_millis(100)).await;
+        cancellation.cancel();
+        assert!(output.recv().await.is_none());
+    }
+
+    server.wait_until_loaded().await;
+    let request = LanguageModelRequest::new(TurnId::new(3), "hello?");
+    let mut output = model.stream(request, CancellationToken::new());
+    assert_eq!(output.recv().await.unwrap().unwrap(), "hi");
+
+    let requests = server.requests.lock().await;
+    let targets: Vec<_> = requests.iter().map(|(target, _)| target.as_str()).collect();
+    let mut sorted = targets.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        ["/api/chat", "/api/chat", "/api/chat", "/api/generate"]
+    );
+    let load = &requests[targets.iter().position(|t| *t == "/api/generate").unwrap()].1;
+    assert_eq!(
+        *load,
+        serde_json::json!({
+            "model": "test-model",
+            "keep_alive": "5m",
+            "options": {"num_ctx": 8_192},
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_model_slower_than_the_start_timeout_still_gets_loaded() {
+    let server = LoadingServer::start(Duration::from_millis(300)).await;
+    let model = OllamaLanguageModel::new(
+        OllamaConfig::new("test-model")
+            .unwrap()
+            .with_endpoint(&server.endpoint)
+            .unwrap()
+            .with_response_start_timeout(Duration::from_millis(50))
+            .unwrap(),
+    );
+    let ask = |turn| {
+        let request = LanguageModelRequest::new(TurnId::new(turn), "hello?");
+        model.stream(request, CancellationToken::new())
+    };
+
+    let error = ask(1).recv().await.unwrap().unwrap_err();
+    assert!(error.message().contains("did not start"));
+
+    server.wait_until_loaded().await;
+    assert!(ask(2).recv().await.unwrap().is_ok());
+}
+
+#[tokio::test]
+async fn preparing_loads_the_model_once_and_ahead_of_the_first_turn() {
+    use conversation_model_adapters::GenerationLanguageModel;
+    let server = LoadingServer::start(Duration::from_millis(100)).await;
+    let config = OllamaConfig::new("test-model").unwrap();
+    let model = OllamaLanguageModel::new(config.with_endpoint(&server.endpoint).unwrap());
+
+    model.prepare();
+    model.prepare();
+    server.wait_until_loaded().await;
+
+    let requests = server.requests.lock().await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].0, "/api/generate");
+    assert_eq!(
+        requests[0].1,
+        serde_json::json!({"model": "test-model", "options": {}})
+    );
+}
+
 #[tokio::test]
 async fn first_body_chunk_uses_the_response_start_timeout() {
     let server = FakeOllamaServer::delayed_first_chunk(
@@ -1225,6 +1314,58 @@ fn rejects_empty_models_and_invalid_endpoints() {
         .unwrap()
         .with_num_ctx(0)
         .is_err());
+}
+
+/// Loads its model as Ollama does: only for as long as the request that needs it stays open.
+struct LoadingServer {
+    endpoint: String,
+    loaded: Arc<AtomicBool>,
+    requests: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+impl LoadingServer {
+    async fn start(takes: Duration) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = Self {
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+            loaded: Arc::default(),
+            requests: Arc::default(),
+        };
+        let (loaded, requests) = (server.loaded.clone(), server.requests.clone());
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (loaded, requests) = (loaded.clone(), requests.clone());
+                tokio::spawn(async move {
+                    let (body, target) = read_request(&mut stream).await;
+                    requests.lock().await.push((target, body));
+                    if !loaded.load(Ordering::Acquire) {
+                        tokio::select! {
+                            _ = sleep(takes) => loaded.store(true, Ordering::Release),
+                            _ = wait_for_connection_close(&mut stream) => return,
+                        }
+                    }
+                    let answer = concat!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+                        r#"{"message":{"role":"assistant","content":"hi"},"done":true}"#,
+                        "\n"
+                    );
+                    let _ = stream.write_all(answer.as_bytes()).await;
+                });
+            }
+        });
+        server
+    }
+
+    async fn wait_until_loaded(&self) {
+        timeout(Duration::from_secs(5), async {
+            while !self.loaded.load(Ordering::Acquire) {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the model was never loaded");
+    }
 }
 
 struct FakeOllamaServer {
@@ -1433,11 +1574,7 @@ enum Response {
     },
 }
 
-async fn read_request_json(
-    mut stream: TcpStream,
-    response: Response,
-    connection_reaped: Arc<ConnectionReaped>,
-) -> (Value, String) {
+async fn read_request(stream: &mut TcpStream) -> (Value, String) {
     let mut request = Vec::new();
     let mut buffer = [0_u8; 1024];
     let header_end = loop {
@@ -1477,7 +1614,15 @@ async fn read_request_json(
         .nth(1)
         .unwrap()
         .to_owned();
+    (request_json, request_target)
+}
 
+async fn read_request_json(
+    mut stream: TcpStream,
+    response: Response,
+    connection_reaped: Arc<ConnectionReaped>,
+) -> (Value, String) {
+    let (request_json, request_target) = read_request(&mut stream).await;
     match response {
         Response::Streaming {
             chunks,

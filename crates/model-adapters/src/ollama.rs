@@ -1,4 +1,6 @@
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use conversation_protocol::MAX_HISTORY_BYTES;
@@ -19,6 +21,8 @@ const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const DEFAULT_MAX_ASSISTANT_CONTENT_BYTES: usize = 64 * 1024;
 const DEFAULT_RESPONSE_START_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_RESPONSE_CHUNK_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longer than any model should take to load, so a server that hangs is asked again one day.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_GENERATION_TOKENS_PER_SPOKEN_SECOND: usize = 4;
 /// Window kept for the reply. A turn's reply is capped by its spoken length long before this.
 const MAX_REPLY_RESERVE_TOKENS: usize = 1_024;
@@ -217,6 +221,8 @@ impl OllamaConfig {
 pub struct OllamaLanguageModel {
     client: reqwest::Client,
     config: OllamaConfig,
+    /// A request to load the model is on its way.
+    loading: Arc<AtomicBool>,
 }
 
 impl OllamaLanguageModel {
@@ -235,7 +241,34 @@ impl OllamaLanguageModel {
                 .build()
                 .expect("Ollama HTTP client configuration is valid"),
             config,
+            loading: Arc::default(),
         }
+    }
+
+    /// Asks the server to load the model, apart from any turn.
+    ///
+    /// Ollama stops loading when the request that needed the model goes away. Someone who says
+    /// "hello?" while they wait for the first answer ends their turn, so without this the model
+    /// never finishes loading and they never get one.
+    fn load(&self) {
+        if self.loading.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let model = self.clone();
+        tokio::spawn(async move {
+            let request = LoadRequest {
+                model: &model.config.model,
+                keep_alive: model.config.keep_alive.as_deref(),
+                options: LoadOptions {
+                    num_ctx: model.config.num_ctx,
+                },
+            };
+            let url = api_url(&model.config.endpoint, "generate");
+            // The next turn finds the model loaded, or says what is wrong.
+            let sent = model.client.post(url).json(&request).send();
+            let _ = tokio::time::timeout(LOAD_TIMEOUT, sent).await;
+            model.loading.store(false, Ordering::Release);
+        });
     }
 
     pub fn stream_chat(
@@ -245,11 +278,10 @@ impl OllamaLanguageModel {
     ) -> OllamaChatStream {
         let (sender, receiver) = mpsc::channel(STREAM_BUFFER_SIZE);
         let (metrics_sender, metrics_receiver) = oneshot::channel();
-        let client = self.client.clone();
-        let config = self.config.clone();
+        let model = self.clone();
 
         tokio::spawn(async move {
-            match run_chat(client, config, request, cancellation.clone(), &sender).await {
+            match run_chat(model, request, cancellation.clone(), &sender).await {
                 Ok(ChatOutcome::Completed(metrics)) if !cancellation.is_cancelled() => {
                     let _ = metrics_sender.send(Ok(metrics));
                 }
@@ -392,27 +424,38 @@ impl GenerationLanguageModel for OllamaLanguageModel {
 
         receiver
     }
+
+    fn prepare(&self) {
+        self.load();
+    }
 }
 
 async fn run_chat(
-    client: reqwest::Client,
-    config: OllamaConfig,
+    model: OllamaLanguageModel,
     request: LanguageModelRequest,
     cancellation: CancellationToken,
     sender: &mpsc::Sender<Result<String, AdapterError>>,
 ) -> Result<ChatOutcome, AdapterError> {
-    let chat_url = chat_url(&config.endpoint);
-    let chat_request = ChatRequest::new(&config, request.input())?;
+    let config = &model.config;
+    let chat_url = api_url(&config.endpoint, "chat");
+    let chat_request = ChatRequest::new(config, request.input())?;
     let response_start_deadline = tokio::time::Instant::now() + config.response_start_timeout;
+    // Whoever stops waiting here may have been waiting for the model to load.
     let mut response = tokio::select! {
         biased;
-        _ = cancellation.cancelled() => return Ok(ChatOutcome::Cancelled),
+        _ = cancellation.cancelled() => {
+            model.load();
+            return Ok(ChatOutcome::Cancelled);
+        }
         result = tokio::time::timeout_at(
             response_start_deadline,
-            client.post(chat_url).json(&chat_request).send(),
+            model.client.post(chat_url).json(&chat_request).send(),
         ) => {
             result
-                .map_err(|_| AdapterError::new("Ollama response did not start before the timeout"))?
+                .map_err(|_| {
+                    model.load();
+                    AdapterError::new("Ollama response did not start before the timeout")
+                })?
                 .map_err(|_| AdapterError::new("Ollama request failed"))?
         }
     };
@@ -535,19 +578,13 @@ enum RecordOutcome {
     ReceiverClosed,
 }
 
-fn chat_url(endpoint: &reqwest::Url) -> reqwest::Url {
-    let mut chat_url = endpoint.clone();
+fn api_url(endpoint: &reqwest::Url, call: &str) -> reqwest::Url {
+    let mut url = endpoint.clone();
     let base_path = endpoint.path().trim_end_matches('/');
-    let path = if base_path.is_empty() {
-        "/api/chat".to_owned()
-    } else {
-        format!("{base_path}/api/chat")
-    };
-
-    chat_url.set_path(&path);
-    chat_url.set_query(None);
-    chat_url.set_fragment(None);
-    chat_url
+    url.set_path(&format!("{base_path}/api/{call}"));
+    url.set_query(None);
+    url.set_fragment(None);
+    url
 }
 
 async fn send_error(
@@ -564,6 +601,22 @@ async fn send_error(
         _ = cancellation.cancelled() => {}
         _ = sender.send(Err(error)) => {}
     }
+}
+
+/// A request without a prompt only loads the model. The window has to be the one the chat asks
+/// for, or the server loads it a second time.
+#[derive(serde::Serialize)]
+struct LoadRequest<'a> {
+    model: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keep_alive: Option<&'a str>,
+    options: LoadOptions,
+}
+
+#[derive(serde::Serialize)]
+struct LoadOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    num_ctx: Option<usize>,
 }
 
 #[derive(serde::Serialize)]

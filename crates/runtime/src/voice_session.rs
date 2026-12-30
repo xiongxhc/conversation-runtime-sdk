@@ -451,6 +451,7 @@ async fn run_voice_session(run: VoiceSessionRun) -> VoiceSessionEvent {
             );
         }
     };
+    adapters.language_model.prepare();
     let VoiceIoSession {
         input,
         capture,

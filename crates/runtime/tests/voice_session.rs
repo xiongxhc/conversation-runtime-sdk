@@ -143,6 +143,45 @@ async fn capture_finish_fails_when_the_voice_session_has_no_timed_recorder() {
     harness.shutdown(&mut events).await;
 }
 
+/// Loading a model takes longer than the first sentence, so it starts with the session.
+#[tokio::test]
+async fn a_voice_session_prepares_the_model_before_anyone_speaks() {
+    struct Prepared(MockGenerationLanguageModel, AtomicUsize);
+    impl GenerationLanguageModel for Prepared {
+        fn stream(
+            &self,
+            request: GenerationLanguageRequest,
+            cancellation: CancellationToken,
+        ) -> mpsc::Receiver<Result<GenerationTextDelta, AdapterError>> {
+            self.0.stream(request, cancellation)
+        }
+
+        fn prepare(&self) {
+            self.1.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let language = Arc::new(Prepared(
+        MockGenerationLanguageModel::new(["unused"]),
+        AtomicUsize::new(0),
+    ));
+    let mut harness = VoiceSessionHarness::new();
+    harness.runtime = VoiceSessionRuntime::new(
+        conversation_context(),
+        VoiceSessionAdapters::new(
+            harness.factory.clone(),
+            language.clone(),
+            Arc::new(PerTurnSpeech),
+        ),
+    );
+
+    let mut events = harness.start().await;
+    assert_session_started(events.recv().await);
+
+    assert_eq!(language.1.load(Ordering::SeqCst), 1);
+    assert!(language.0.requests().is_empty());
+    harness.shutdown(&mut events).await;
+}
+
 #[tokio::test]
 async fn active_audio_devices_are_published_as_session_status() {
     let harness = VoiceSessionHarness::new();

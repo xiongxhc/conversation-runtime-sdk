@@ -94,4 +94,8 @@ pub trait GenerationLanguageModel: Send + Sync {
         request: GenerationLanguageRequest,
         cancellation: CancellationToken,
     ) -> mpsc::Receiver<Result<GenerationTextDelta, AdapterError>>;
+
+    /// A conversation is about to start. A model that has to be loaded first can begin now, so
+    /// the first answer does not wait for all of it. Returns at once; a problem shows in `stream`.
+    fn prepare(&self) {}
 }

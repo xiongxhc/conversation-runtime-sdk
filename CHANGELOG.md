@@ -67,6 +67,8 @@ only fixes defects.
   app says that it heard you when an answer takes long.
 - A voice sidecar that stops because it has no permission is reported with that reason on a busy machine
   too.
+- Deleting a chat, a memory or a person also wipes the words from the database file. SQLite had kept them
+  there as free space. What an earlier version deleted is wiped when the file is next opened.
 
 ## 0.3.0 — 2026-12-28
 

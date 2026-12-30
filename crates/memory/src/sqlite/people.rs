@@ -6,7 +6,7 @@ use super::signatures::{
 };
 use super::{
     checked_timestamp, checked_unsigned, conflict_error, invalid_database_error, map_sqlite_error,
-    not_found_error, sqlite_integer, store_error, SqliteMemoryStore,
+    not_found_error, sqlite_integer, store_error, wipe_deleted, SqliteMemoryStore,
 };
 use crate::{
     EnrolmentBatch, EnrolmentSubject, MemoryStoreErrorKind, MemoryStoreResult, NewPerson,
@@ -148,7 +148,9 @@ impl PeopleStore for SqliteMemoryStore {
         transaction
             .execute("DELETE FROM people WHERE id = ?1", [id])
             .map_err(map_sqlite_error)?;
-        transaction.commit().map_err(map_sqlite_error)
+        transaction.commit().map_err(map_sqlite_error)?;
+        wipe_deleted(&connection);
+        Ok(())
     }
 
     fn merge_people(&self, from: PersonId, into: PersonId) -> MemoryStoreResult<Person> {

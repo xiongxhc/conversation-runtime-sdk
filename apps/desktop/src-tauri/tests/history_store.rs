@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+use std::fs;
 
 use conversation_desktop::history_store::{
     ContinuationState, ConversationContextExchange, ConversationHistory, ConversationHistoryStore,
@@ -171,6 +172,59 @@ fn delete_cascades_turns_after_close_and_reopen() {
         )
         .unwrap();
     assert_eq!(turn_count, 0);
+}
+
+#[test]
+fn a_deleted_chat_leaves_none_of_its_words_in_the_file() {
+    let temporary = tempfile::tempdir().unwrap();
+    let database = temporary.path().join("history.sqlite3");
+    let store = ConversationHistoryStore::open(&database).unwrap();
+    let ids = ["kept-a", "gone-a", "kept-b", "gone-b"];
+    let mut saved = [None; 4];
+    // Saved after every turn, as the app does, which has SQLite move the chats around in the
+    // file. It leaves copies behind that `secure_delete` does not overwrite.
+    for turns in 1..=10 {
+        for (id, revision) in ids.iter().zip(&mut saved) {
+            let chat = wordy_conversation(id, turns);
+            *revision = Some(store.save_revisioned(&chat, *revision).unwrap());
+        }
+    }
+
+    for (id, revision) in ids.iter().zip(saved) {
+        if id.starts_with("gone") {
+            store.delete_revisioned(id, revision.unwrap()).unwrap();
+        }
+    }
+
+    assert!(!file_holds(&database, "gone-"));
+    for id in ["kept-a", "kept-b"] {
+        let kept = store.get(id).unwrap().unwrap();
+        assert_eq!(kept.turns, wordy_conversation(id, 10).turns);
+    }
+}
+
+#[test]
+fn opening_a_file_wipes_the_chats_an_earlier_version_deleted() {
+    let temporary = tempfile::tempdir().unwrap();
+    let database = temporary.path().join("history.sqlite3");
+    let store = ConversationHistoryStore::open(&database).unwrap();
+    for id in ["kept-a", "gone-a"] {
+        let chat = wordy_conversation(id, 1);
+        store.save_revisioned(&chat, None).unwrap();
+    }
+    drop(store);
+    // The delete as it was before: SQLite only marked the rows as free space.
+    Connection::open(&database)
+        .unwrap()
+        .execute_batch("PRAGMA foreign_keys = ON; DELETE FROM conversations WHERE id = 'gone-a';")
+        .unwrap();
+    assert!(file_holds(&database, "gone-a words"));
+
+    let store = ConversationHistoryStore::open(&database).unwrap();
+
+    assert!(!file_holds(&database, "gone-"));
+    let kept = store.get("kept-a").unwrap().unwrap();
+    assert_eq!(kept.turns, wordy_conversation("kept-a", 1).turns);
 }
 
 #[test]
@@ -954,6 +1008,23 @@ fn conversation(id: &str, updated_at_ms: i64, title: &str) -> ConversationHistor
         continuation_state: None,
         turns: vec![turn("1", title, "Local answer")],
     }
+}
+
+/// A chat that names itself in its title and all through its turns.
+fn wordy_conversation(id: &str, turns: usize) -> ConversationHistory {
+    let words = format!("{id} words ").repeat(10);
+    let mut chat = conversation(id, 10, &format!("{id} title"));
+    chat.turns = (1..=turns)
+        .map(|number| turn(&number.to_string(), &words, &words))
+        .collect();
+    chat
+}
+
+fn file_holds(database: &std::path::Path, words: &str) -> bool {
+    fs::read(database)
+        .unwrap()
+        .windows(words.len())
+        .any(|window| window == words.as_bytes())
 }
 
 fn turn(turn_id: &str, transcript: &str, response: &str) -> ConversationHistoryTurn {

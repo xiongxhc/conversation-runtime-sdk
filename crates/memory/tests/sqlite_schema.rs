@@ -33,6 +33,15 @@ fn draft(kind: MemoryKind, content: &str) -> MemoryDraft {
     .unwrap()
 }
 
+/// What the store's files hold, the write-ahead log included.
+fn stored_text(database: &std::path::Path) -> String {
+    std::fs::read_dir(database.parent().unwrap())
+        .unwrap()
+        .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .collect()
+}
+
 #[test]
 fn create_list_inspect_and_edit_round_trip_typed_records() {
     let temporary = tempdir().unwrap();
@@ -147,6 +156,47 @@ fn hard_delete_removes_record_sources_and_identifier_trace_rows() {
         .query_row("SELECT count(*) FROM retrieval_items", [], |row| row.get(0))
         .unwrap();
     assert_eq!((memory_count, source_count, item_count), (0, 0, 0));
+}
+
+#[test]
+fn hard_delete_leaves_none_of_the_words_in_the_file() {
+    let temporary = tempdir().unwrap();
+    let database = temporary.path().join("runtime.sqlite3");
+    let store = SqliteMemoryStore::initialize(&database).unwrap();
+    store
+        .create(draft(MemoryKind::Semantic, "Keeps a garden"))
+        .unwrap();
+    let record = store
+        .create(draft(MemoryKind::Semantic, "Plays the cello on Sundays"))
+        .unwrap();
+
+    store.delete(record.id(), record.revision()).unwrap();
+
+    assert!(!stored_text(&database).contains("cello"));
+    assert!(stored_text(&database).contains("Keeps a garden"));
+}
+
+#[test]
+fn opening_a_file_wipes_the_memories_an_earlier_version_deleted() {
+    let temporary = tempdir().unwrap();
+    let database = temporary.path().join("runtime.sqlite3");
+    let store = SqliteMemoryStore::initialize(&database).unwrap();
+    for content in ["Keeps a garden", "Plays the cello on Sundays"] {
+        store.create(draft(MemoryKind::Semantic, content)).unwrap();
+    }
+    // The delete as it was before: SQLite only marked the row as free space.
+    Connection::open(&database)
+        .unwrap()
+        .execute_batch(
+            "PRAGMA foreign_keys = ON; DELETE FROM memories WHERE content LIKE '%cello%';",
+        )
+        .unwrap();
+    assert!(stored_text(&database).contains("cello"));
+
+    SqliteMemoryStore::open(&database).unwrap();
+
+    assert!(!stored_text(&database).contains("cello"));
+    assert!(stored_text(&database).contains("Keeps a garden"));
 }
 
 #[test]

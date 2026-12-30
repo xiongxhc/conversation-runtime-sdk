@@ -120,7 +120,7 @@ export function Sidebar({
         <li key={chat.id}>
           <div aria-label={`Delete ${title}?`} className="chat-row chat-row-ask" role="group">
             <p className="chat-row-title"><strong>{title}</strong></p>
-            <p>Delete this chat? It cannot be undone.</p>
+            <p>Delete this chat and its messages? It cannot be undone.</p>
             <div className="ask">
               <button
                 className="button button-danger"

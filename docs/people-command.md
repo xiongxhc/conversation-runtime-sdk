@@ -144,8 +144,9 @@ Standard error never carries a name, a path or a configured value.
 
 ## Deleting
 
-`delete` removes the person's voice and every memory about them. It cannot be
-undone. The owner cannot be deleted.
+`delete` removes the person's voice and every memory about them, and wipes them
+and the name from the database file. It cannot be undone. The owner cannot be
+deleted.
 
 A conversation in progress may keep recognising the deleted person until it
 ends, because a session loads people when it starts and after its own changes.

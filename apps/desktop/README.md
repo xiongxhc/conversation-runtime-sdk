@@ -128,7 +128,9 @@ past chat is read-only: it does not restore a provider session or change the
 model's active context.
 
 A chat can be deleted from the sidebar or from its own page, against the
-revision that was shown. **Continue this chat** checks the saved source
+revision that was shown. Its messages go with it: the app rebuilds the file from
+the chats that are left, right after the delete and again at each start, so the
+words are no longer in it. **Continue this chat** checks the saved source
 revision, leaves that source immutable, and creates a separately persisted
 branch. It copies only the latest whole completed nonblank exchanges that fit
 all three limits: 16 pairs, 32,768 UTF-8 content bytes, and 16 KiB for each

@@ -103,7 +103,7 @@ export function PastChat({ chat, continuing, continueChat, problem, onDelete }: 
           <p className="quiet">{formatDay(chat.updatedAtMs)}</p>
           {asking ? (
             <div aria-label={`Delete ${title}?`} className="past-ask" role="group">
-              <p>Delete this chat? It cannot be undone.</p>
+              <p>Delete this chat and its messages? It cannot be undone.</p>
               <div className="ask">
                 <button
                   className="button button-danger"

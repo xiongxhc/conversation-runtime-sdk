@@ -198,6 +198,25 @@ fn unknown_people_are_not_found() {
 }
 
 #[test]
+fn deleting_a_person_leaves_neither_name_nor_memories_in_the_file() {
+    let (_temporary, database, store) = store();
+    let jack = store
+        .create_person(new_person("Jack", "jack", false))
+        .unwrap();
+    store.create(draft("Jack likes tea", jack.id())).unwrap();
+    store
+        .create(draft("The owner likes coffee", PersonId::OWNER))
+        .unwrap();
+
+    store.delete_person(jack.id()).unwrap();
+
+    let file = std::fs::read(&database).unwrap();
+    let file = String::from_utf8_lossy(&file).to_lowercase();
+    assert!(!file.contains("jack"));
+    assert!(file.contains("the owner likes coffee"));
+}
+
+#[test]
 fn deleting_a_person_deletes_only_their_memories() {
     let (_temporary, _database, store) = store();
     let jack = store

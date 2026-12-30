@@ -131,8 +131,10 @@ machine.
 ## Deletion Boundary
 
 Hard deletion removes the memory row, provenance and approval rows, and stored
-retrieval-item references. It does not overwrite SQLite pages, WAL remnants,
-filesystem snapshots, backups, or storage-device history, so it is not a
+retrieval-item references. The store then rebuilds the database file from the rows
+that are left, so the deleted words are no longer in it. It does the same each time
+it is opened, which covers what an earlier version deleted. Neither reaches
+filesystem snapshots, backups, or storage-device history, so this is not a
 cryptographic secure-erasure claim.
 
 Deletion also cannot retract memory already copied into an in-flight provider

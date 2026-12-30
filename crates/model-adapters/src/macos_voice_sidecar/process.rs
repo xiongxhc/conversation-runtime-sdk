@@ -34,6 +34,7 @@ const FINAL_SILENCE_MS: std::ops::RangeInclusive<u64> = 200..=3_000;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const TASK_CLEANUP_TIMEOUT: Duration = Duration::from_millis(100);
+const LAST_WORDS_TIMEOUT: Duration = Duration::from_secs(1);
 const CONTROL_QUEUE_CAPACITY: usize = 16;
 const MEDIA_QUEUE_CAPACITY: usize = 100;
 const INPUT_QUEUE_CAPACITY: usize = 32;
@@ -398,8 +399,10 @@ async fn start_sidecar(
             });
         }
         Ok(StartupOutcome::Failed(error)) => (error, false),
-        Ok(StartupOutcome::Exited) => (
-            AdapterError::new("voice sidecar process exited before readiness"),
+        Ok(StartupOutcome::Exited(reason)) => (
+            reason.unwrap_or_else(|| {
+                AdapterError::new("voice sidecar process exited before readiness")
+            }),
             true,
         ),
         Ok(StartupOutcome::WaitFailed) => (
@@ -836,9 +839,27 @@ impl ProcessTasks {
 enum StartupOutcome {
     Ready,
     Failed(AdapterError),
-    Exited,
+    /// With the reason the sidecar gave, if it gave one.
+    Exited(Option<AdapterError>),
     WaitFailed,
     Cancelled,
+}
+
+/// Why the sidecar left, in its own words. It reports a failure and exits at once, so the exit can
+/// be noticed while the report is still on its way through the reader.
+async fn last_words(events: &mut mpsc::UnboundedReceiver<SupervisorEvent>) -> Option<AdapterError> {
+    tokio::time::timeout(LAST_WORDS_TIMEOUT, async {
+        loop {
+            match events.recv().await {
+                Some(SupervisorEvent::Fatal(error)) => return Some(error),
+                Some(SupervisorEvent::Eof) | None => return None,
+                Some(SupervisorEvent::Ready | SupervisorEvent::ShutdownComplete) => {}
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 async fn wait_for_ready(
@@ -859,7 +880,7 @@ async fn wait_for_ready(
             }
         },
         result = child.wait() => match result {
-            Ok(_) => StartupOutcome::Exited,
+            Ok(_) => StartupOutcome::Exited(last_words(supervisor_receiver).await),
             Err(_) => StartupOutcome::WaitFailed,
         },
     }
@@ -899,7 +920,9 @@ async fn wait_for_supervision_outcome(
         result = child.wait() => {
             match result {
                 Ok(_) => (
-                    AdapterError::new("voice sidecar process exited unexpectedly"),
+                    last_words(events).await.unwrap_or_else(|| {
+                        AdapterError::new("voice sidecar process exited unexpectedly")
+                    }),
                     true,
                     false,
                 ),
@@ -2932,6 +2955,48 @@ mod process_tests {
         );
 
         assert_eq!(result.unwrap_err().message(), "first fatal failure");
+    }
+
+    /// A sidecar without permission says so and exits at once. On a busy machine the exit is
+    /// noticed first, and the person was told of a failure without its reason.
+    #[tokio::test]
+    async fn the_reason_a_sidecar_gave_outlives_its_exit() {
+        async fn exited() -> Child {
+            let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+            child.wait().await.unwrap();
+            child
+        }
+        let late = |last: Option<&'static str>| {
+            let (sender, events) = mpsc::unbounded_channel();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let event = last.map(|reason| SupervisorEvent::Fatal(AdapterError::new(reason)));
+                let _ = sender.send(event.unwrap_or(SupervisorEvent::Eof));
+            });
+            events
+        };
+        let running = CancellationToken::new();
+
+        for (said, starting, later) in [
+            (
+                Some("no permission"),
+                Some("no permission"),
+                "no permission",
+            ),
+            (None, None, "voice sidecar process exited unexpectedly"),
+        ] {
+            let mut child = exited().await;
+            let outcome = wait_for_ready(&mut child, &mut late(said), running.clone()).await;
+            let StartupOutcome::Exited(reason) = outcome else {
+                panic!("the exit was not noticed");
+            };
+            assert_eq!(reason.as_ref().map(AdapterError::message), starting);
+
+            let (error, reaped, requested) =
+                wait_for_supervision_outcome(&mut child, &mut late(said), &running).await;
+            assert_eq!(error.message(), later);
+            assert!(reaped && !requested);
+        }
     }
 
     #[tokio::test]

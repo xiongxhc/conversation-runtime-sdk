@@ -271,17 +271,28 @@ impl OllamaLanguageModel {
         });
     }
 
+    /// One request on its own, such as a check of a model. Giving it up leaves nothing behind.
     pub fn stream_chat(
         &self,
         request: LanguageModelRequest,
         cancellation: CancellationToken,
+    ) -> OllamaChatStream {
+        self.start_chat(request, cancellation, false)
+    }
+
+    fn start_chat(
+        &self,
+        request: LanguageModelRequest,
+        cancellation: CancellationToken,
+        in_conversation: bool,
     ) -> OllamaChatStream {
         let (sender, receiver) = mpsc::channel(STREAM_BUFFER_SIZE);
         let (metrics_sender, metrics_receiver) = oneshot::channel();
         let model = self.clone();
 
         tokio::spawn(async move {
-            match run_chat(model, request, cancellation.clone(), &sender).await {
+            let running = cancellation.clone();
+            match run_chat(model, request, running, &sender, in_conversation).await {
                 Ok(ChatOutcome::Completed(metrics)) if !cancellation.is_cancelled() => {
                     let _ = metrics_sender.send(Ok(metrics));
                 }
@@ -391,7 +402,9 @@ impl GenerationLanguageModel for OllamaLanguageModel {
                     return receiver;
                 }
             };
-        let mut deltas = LanguageModel::stream(self, language_request, cancellation.clone());
+        let mut deltas = self
+            .start_chat(language_request, cancellation.clone(), true)
+            .into_delta_receiver();
 
         tokio::spawn(async move {
             loop {
@@ -435,16 +448,23 @@ async fn run_chat(
     request: LanguageModelRequest,
     cancellation: CancellationToken,
     sender: &mpsc::Sender<Result<String, AdapterError>>,
+    in_conversation: bool,
 ) -> Result<ChatOutcome, AdapterError> {
     let config = &model.config;
     let chat_url = api_url(&config.endpoint, "chat");
     let chat_request = ChatRequest::new(config, request.input())?;
     let response_start_deadline = tokio::time::Instant::now() + config.response_start_timeout;
-    // Whoever stops waiting here may have been waiting for the model to load.
+    // Whoever stops waiting before the answer starts may have waited for the model to load. In a
+    // conversation the next turn needs it too.
+    let given_up = || {
+        if in_conversation {
+            model.load();
+        }
+    };
     let mut response = tokio::select! {
         biased;
         _ = cancellation.cancelled() => {
-            model.load();
+            given_up();
             return Ok(ChatOutcome::Cancelled);
         }
         result = tokio::time::timeout_at(
@@ -453,7 +473,7 @@ async fn run_chat(
         ) => {
             result
                 .map_err(|_| {
-                    model.load();
+                    given_up();
                     AdapterError::new("Ollama response did not start before the timeout")
                 })?
                 .map_err(|_| AdapterError::new("Ollama request failed"))?

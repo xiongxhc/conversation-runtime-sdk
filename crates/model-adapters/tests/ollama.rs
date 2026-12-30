@@ -3,8 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use conversation_model_adapters::{
-    local_day, GenerationLanguageRequest, LanguageModel, LanguageModelInput, LanguageModelRequest,
-    OllamaConfig, OllamaLanguageModel, OllamaThinkingLevel, MAX_LANGUAGE_MODEL_INPUT_BYTES,
+    local_day, AdapterError, GenerationLanguageRequest, GenerationTextDelta, LanguageModel,
+    LanguageModelInput, LanguageModelRequest, OllamaConfig, OllamaLanguageModel,
+    OllamaThinkingLevel, MAX_LANGUAGE_MODEL_INPUT_BYTES,
 };
 use conversation_protocol::{
     ContextSource, ConversationMessage, ConversationMode, ConversationRole, GenerationId,
@@ -15,7 +16,7 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{mpsc, Mutex, Notify};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -1150,17 +1151,15 @@ async fn turns_given_up_while_the_model_loads_do_not_stop_the_loading() {
     );
     for turn in 1..=2 {
         let cancellation = CancellationToken::new();
-        let request = LanguageModelRequest::new(TurnId::new(turn), "hello?");
-        let mut output = model.stream(request, cancellation.clone());
+        let mut output = hello(&model, turn, &cancellation);
         sleep(Duration::from_millis(100)).await;
         cancellation.cancel();
         assert!(output.recv().await.is_none());
     }
 
     server.wait_until_loaded().await;
-    let request = LanguageModelRequest::new(TurnId::new(3), "hello?");
-    let mut output = model.stream(request, CancellationToken::new());
-    assert_eq!(output.recv().await.unwrap().unwrap(), "hi");
+    let mut output = hello(&model, 3, &CancellationToken::new());
+    assert_eq!(output.recv().await.unwrap().unwrap().delta(), "hi");
 
     let requests = server.requests.lock().await;
     let targets: Vec<_> = requests.iter().map(|(target, _)| target.as_str()).collect();
@@ -1192,16 +1191,46 @@ async fn a_model_slower_than_the_start_timeout_still_gets_loaded() {
             .with_response_start_timeout(Duration::from_millis(50))
             .unwrap(),
     );
-    let ask = |turn| {
-        let request = LanguageModelRequest::new(TurnId::new(turn), "hello?");
-        model.stream(request, CancellationToken::new())
-    };
+    let running = CancellationToken::new();
 
-    let error = ask(1).recv().await.unwrap().unwrap_err();
+    let error = hello(&model, 1, &running).recv().await;
+    let error = error.unwrap().unwrap_err();
     assert!(error.message().contains("did not start"));
 
     server.wait_until_loaded().await;
-    assert!(ask(2).recv().await.unwrap().is_ok());
+    let answer = hello(&model, 2, &running).recv().await;
+    assert!(answer.unwrap().is_ok());
+}
+
+/// The setup screen checks one model after another. A check that is cancelled must not leave its
+/// model loading while the next one is measured.
+#[tokio::test]
+async fn a_lone_request_that_is_given_up_leaves_nothing_behind() {
+    let server = LoadingServer::start(Duration::from_millis(100)).await;
+    let config = OllamaConfig::new("test-model").unwrap();
+    let model = OllamaLanguageModel::new(config.with_endpoint(&server.endpoint).unwrap());
+    let cancellation = CancellationToken::new();
+    let request = LanguageModelRequest::new(TurnId::new(1), "Reply with ready.");
+    let mut stream = model.stream_chat(request, cancellation.clone());
+    sleep(Duration::from_millis(30)).await;
+    cancellation.cancel();
+    assert!(stream.recv_delta().await.is_none());
+
+    sleep(Duration::from_millis(300)).await;
+    assert!(!server.loaded.load(Ordering::Acquire));
+    assert_eq!(server.requests.lock().await.len(), 1);
+}
+
+fn hello(
+    model: &OllamaLanguageModel,
+    turn: u64,
+    cancellation: &CancellationToken,
+) -> mpsc::Receiver<Result<GenerationTextDelta, AdapterError>> {
+    conversation_model_adapters::GenerationLanguageModel::stream(
+        model,
+        GenerationLanguageRequest::new(TurnId::new(turn), GenerationId::new(turn), "hello?"),
+        cancellation.clone(),
+    )
 }
 
 #[tokio::test]
